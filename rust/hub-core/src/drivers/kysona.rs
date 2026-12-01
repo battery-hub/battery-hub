@@ -5,7 +5,9 @@
 //! The answer arrives as an input report on the same 0xFF02 collection:
 //!   [6] capacity percent, [7] charging flag, [8..10] voltage in mV, big-endian.
 //! The receiver also answers whether it has the mouse at all (sub-command 0x03, checksum 0x4a):
-//!   [6] = 1 while connected, 0 when not. A switched-off mouse never answers the battery request.
+//!   [6] = 1 while connected, 0 when not, which includes a mouse napping about 10 s after its last
+//!   move. VXE's own app (V HUB) treats that as sleeping and keeps the last level, so it is
+//!   "mouse is asleep" here too (as on the Electron branch upgrade-electron).
 //!
 //! This first Rust slice claims only VXE's own vendor id (0x3554) and reads the input-report way.
 //! Still to port from the JS: the other brands on this chip (ATK, VGN, Pulsar, G-Wolves, Redragon
@@ -28,6 +30,7 @@ const BATTERY_REQUEST: [u8; FRAME_LENGTH] = [0x08, 0x04, 0, 0, 0, 0, 0, 0, 0, 0,
 const STATUS_REQUEST: [u8; FRAME_LENGTH] = [0x08, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x4a];
 /// "Not connected" this many times in a row; one can catch the switch moving.
 const OFF_ANSWERS: u32 = 2;
+const ASLEEP: &str = "mouse is asleep";
 const RESPONSE_TIMEOUT: Duration = Duration::from_millis(4000);
 /// This firmware often ignores a single request; poke until it answers.
 const REPOKE: Duration = Duration::from_millis(500);
@@ -50,7 +53,8 @@ pub fn parse_frame(arr: &[u8]) -> Option<Reading> {
             }
             let hi = *arr.get(8).unwrap_or(&0) as u16;
             let lo = *arr.get(9).unwrap_or(&0) as u16;
-            Some(Reading { capacity, charging: Some(capacity < 100 && arr[7] != 0), voltage_mv: Some((hi << 8) | lo) })
+            // charging only when byte 7 is 1, as ATK/VXE's own hub reads it
+            Some(Reading { capacity, charging: Some(capacity < 100 && arr[7] == 1), voltage_mv: Some((hi << 8) | lo) })
         }
         // Report 0x09 is the same answer from receivers that send it on another collection.
         0x09 => {
@@ -136,7 +140,7 @@ impl Driver for Kysona {
                     connected = Some(false);
                     off_in_a_row += 1;
                     if off_in_a_row >= OFF_ANSWERS {
-                        return Err(ReadError::Off("mouse is off".into()));
+                        return Err(ReadError::Off(ASLEEP.into()));
                     }
                 }
                 None => {}
@@ -168,6 +172,8 @@ mod tests {
         let mut charging = f;
         charging[7] = 1;
         assert_eq!(parse_frame(&charging).unwrap().charging, Some(true));
+        charging[7] = 2;
+        assert_eq!(parse_frame(&charging).unwrap().charging, Some(false));
         let mut full = f;
         full[6] = 100;
         full[7] = 1;

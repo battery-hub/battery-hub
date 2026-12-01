@@ -1,5 +1,6 @@
-// Battery Hub, Rust preview: one tray icon per supported device, like the Electron app's default
-// "perDevice" tray mode, with the same pictures. No windows yet.
+// Battery Hub, Rust preview: one tray icon per connected device, like the Electron app's
+// "perDevice" tray mode, with the same pictures. A device that isn't connected has no icon
+// (as on the Electron branch upgrade-electron). No windows yet.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::HashMap;
@@ -34,7 +35,7 @@ fn image_file(state: &DeviceState) -> String {
         Some(k) => format!("tray-{k}-"),
         None => "tray-".into(),
     };
-    match state.live() {
+    match state.shown() {
         None => format!("{prefix}offline.png"),
         Some(r) if r.charging == Some(true) => format!("{prefix}charging.png"),
         Some(r) => {
@@ -45,12 +46,10 @@ fn image_file(state: &DeviceState) -> String {
 }
 
 fn status_text(state: &DeviceState) -> String {
-    match &state.status {
-        Status::Live(r) if r.charging == Some(true) => format!("Charging, {}%", r.capacity),
-        Status::Live(r) => format!("{}%", r.capacity),
-        Status::Off(_) => "Asleep or off".into(),
-        Status::Gone => "Not connected".into(),
-        Status::Error(_) => "Not connected".into(),
+    match state.shown() {
+        Some(r) if r.charging == Some(true) => format!("Charging, {}%", r.capacity),
+        Some(r) => format!("{}%", r.capacity),
+        None => "Not connected".into(),
     }
 }
 
@@ -88,15 +87,13 @@ fn render(app: &AppHandle, states: Option<Vec<DeviceState>>) -> tauri::Result<()
 
     // (tray id, picture, tooltip, menu lines)
     let wanted: Vec<(String, String, String, Vec<String>)> = match &states {
-        Some(list) if !list.is_empty() => list
+        Some(list) if list.iter().any(|s| s.shown().is_some()) => list
             .iter()
+            .filter(|s| s.shown().is_some())
             .map(|s| {
                 let mut lines = vec![format!("{}: {}", s.name, status_text(s))];
-                if let (None, Some(last)) = (s.live(), s.last) {
-                    lines.push(format!("Last seen at {}%", last.capacity));
-                }
-                if let Status::Error(e) = &s.status {
-                    lines.push(e.clone());
+                if let Status::Off(why) = &s.status {
+                    lines.push(format!("Last level ({why})"));
                 }
                 (format!("dev:{}", s.id), image_file(s), format!("{}: {}", s.name, status_text(s)), lines)
             })
@@ -104,8 +101,8 @@ fn render(app: &AppHandle, states: Option<Vec<DeviceState>>) -> tauri::Result<()
         Some(_) => vec![(
             HUB_TRAY.into(),
             "tray-offline.png".into(),
-            "Battery Hub (Rust preview): no supported device found".into(),
-            vec!["No supported device found".into(), "Supported so far: DualSense, DualShock 4, VXE mice".into()],
+            "Battery Hub (Rust preview): no device connected".into(),
+            vec!["No supported device connected".into(), "Supported so far: DualSense, DualShock 4, VXE mice".into()],
         )],
         None => vec![(HUB_TRAY.into(), "tray-offline.png".into(), "Battery Hub: looking for devices…".into(), vec!["Looking for devices…".into()])],
     };

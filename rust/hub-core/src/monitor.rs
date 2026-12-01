@@ -32,10 +32,12 @@ pub struct DeviceState {
 }
 
 impl DeviceState {
-    /// What the tray shows: the live level, or nothing when it's not connected.
-    pub fn live(&self) -> Option<Reading> {
+    /// What the tray shows: the live level, the last level while asleep (as the vendor apps do),
+    /// or nothing when it's not connected. Devices with nothing to show get no tray icon.
+    pub fn shown(&self) -> Option<Reading> {
         match self.status {
             Status::Live(r) => Some(r),
+            Status::Off(_) => self.last,
             _ => None,
         }
     }
