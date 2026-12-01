@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use hub_core::card::Card;
 use hub_core::notifier::{now_ms, stale_days_of, Alert, Notifier};
-use hub_core::poller::{self, Command, NoHeadsets, NoWindows, WindowsSource};
+use hub_core::poller::{self, Command, WindowsSource};
+use hub_core::sources::{MchoseHeadsets, SystemWindows};
+use hub_core::system::UsbWatch;
 use hub_core::store::Store;
 use hub_core::{drivers, LogicalDevice};
 use serde_json::{json, Map, Value};
@@ -45,6 +47,8 @@ pub struct Shared {
     pub quitting: AtomicBool,
     /// When the hidden main window is freed.
     pub free_window_at: Mutex<Option<Instant>>,
+    /// usb-watch.js: HID arrivals and removals poke the poller.
+    pub usb_watch: Mutex<Option<UsbWatch>>,
 }
 
 impl Shared {
@@ -249,6 +253,9 @@ fn quit_app(app: &AppHandle) {
     shared.quitting.store(true, Ordering::SeqCst);
     shared.flyout.lock().unwrap().destroy(app);
     shared.windows.stop_watching();
+    if let Some(watch) = shared.usb_watch.lock().unwrap().take() {
+        watch.stop();
+    }
     shared.tray.lock().unwrap().destroy_all(app);
     shared.send(Command::Stop);
     app.exit(0);
@@ -447,9 +454,10 @@ async fn devices_capture(app: AppHandle, id: String) -> Result<Value, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// The calibration scan (inspector.rs); filled in when that port lands.
-fn capture(_hid: &mut hub_core::Hid, _device: &LogicalDevice, _cancel: &AtomicBool) -> Result<Value, String> {
-    Err("The calibration scan isn't in the Rust preview yet".into())
+/// The calibration scan (inspector.js capture); the renderer shows the frames as they are.
+fn capture(hid: &mut hub_core::Hid, device: &LogicalDevice, cancel: &AtomicBool) -> Result<Value, String> {
+    let frames = drivers::inspector::capture(hid, device, &mut |_| {}, cancel)?;
+    serde_json::to_value(frames).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -701,7 +709,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         )
     };
     let lang = lang::resolve_language(&language, &lang::system_locale());
-    let windows: Arc<dyn WindowsSource> = Arc::new(NoWindows);
+    let windows: Arc<dyn WindowsSource> = Arc::new(SystemWindows);
     app.manage(Shared {
         store: store.clone(),
         poller: Mutex::new(None),
@@ -712,6 +720,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         capture_cancelled: Arc::new(AtomicBool::new(false)),
         quitting: AtomicBool::new(false),
         free_window_at: Mutex::new(None),
+        usb_watch: Mutex::new(None),
     });
     // tray.js setMode: in list mode the face shows at once, even with no devices.
     if tray_enabled {
@@ -738,8 +747,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         let h = handle.clone();
         Box::new(move |dropped: Option<&str>| cards_changed(&h, dropped))
     };
-    let poller = poller::spawn(store, windows, Box::new(NoHeadsets), on_update, on_changed);
+    let poller = poller::spawn(store, windows, Box::new(MchoseHeadsets::default()), on_update, on_changed);
     *app.state::<Shared>().poller.lock().unwrap() = Some(poller.tx.clone());
+    // main.js: usbWatch.start(() => poller.onUsbChange())
+    let usb_tx = Mutex::new(poller.tx.clone());
+    let watch = UsbWatch::start(move || {
+        let _ = usb_tx.lock().unwrap().send(Command::UsbChanged);
+    });
+    *app.state::<Shared>().usb_watch.lock().unwrap() = Some(watch);
     std::mem::forget(poller); // the thread lives as long as the app; quitting sends Stop
 
     // A device with no reading sends no updates, so its old reading alert is checked on a clock;

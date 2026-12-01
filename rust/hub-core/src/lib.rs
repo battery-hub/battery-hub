@@ -25,6 +25,7 @@ pub mod identity;
 pub mod monitor;
 pub mod notifier;
 pub mod poller;
+pub mod sources;
 pub mod store;
 pub mod system;
 pub mod win;
