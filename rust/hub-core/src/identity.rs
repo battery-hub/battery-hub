@@ -1,15 +1,128 @@
-//! Device identities (port of the parts of src/main/identity.js the drivers use; the card-level
-//! functions arrive with the poller).
+//! Device identities (port of src/main/identity.js).
 //!
-//! The Bluetooth address is the proof that two connections are the same device. It is in the
-//! HID serial number on Bluetooth and in the Windows device id, and PlayStation controllers
-//! report it over USB too.
+//! One physical device can show up several ways: a DualSense on its cable and over Bluetooth, or
+//! a Bluetooth mouse both as a HID device and through Windows. Each is a "route" to the same card.
+//! The Bluetooth address is the proof they are the same device. It is in the HID serial number on
+//! Bluetooth and in the Windows device id, and PlayStation controllers report it over USB too.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::card::{Card, Link};
+use crate::LogicalDevice;
 
 /// identity.js `address(text)`: "mac:<12 lowercase hex>" for a bare 12-digit lowercase hex
 /// address, otherwise `None`.
 pub fn address(text: &str) -> Option<String> {
     let ok = text.len() == 12 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     ok.then(|| format!("mac:{text}"))
+}
+
+/// Receiver id + wireless PID.
+static RECEIVER_CHILD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^:]*:[^:]*:[^:]*:[0-9a-f]{4}$").unwrap());
+static WINDOWS_DEV: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"dev_([0-9a-f]{12})").unwrap());
+static BLE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^ble:([0-9a-f]{12})$").unwrap());
+static WINDOWS_ROUTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(bt|ble|xinput):").unwrap());
+
+/// identity.js `identityOf(device)`. `serial` is the live device's HID serial (JS `serialNumber`),
+/// or `None` for a card, whose serial is the third part of its id.
+pub fn identity_of(identity: Option<&str>, id: &str, serial: Option<&str>) -> Option<String> {
+    if let Some(i) = identity.filter(|s| !s.is_empty()) {
+        return Some(i.to_string());
+    }
+    let id = id.to_lowercase();
+    // A device on a Lightspeed receiver shares the receiver's serial with its neighbours.
+    if RECEIVER_CHILD.is_match(&id) {
+        return None;
+    }
+    if let Some(m) = WINDOWS_DEV.captures(&id).or_else(|| BLE_ID.captures(&id)) {
+        return Some(format!("mac:{}", &m[1]));
+    }
+    let serial = match serial {
+        Some(s) => s.to_lowercase(),
+        None => id.split(':').nth(2).unwrap_or("").to_string(),
+    };
+    address(&serial)
+}
+
+pub fn identity_of_card(card: &Card) -> Option<String> {
+    identity_of(card.identity.as_deref(), &card.id, None)
+}
+
+pub fn identity_of_live(device: &LogicalDevice) -> Option<String> {
+    identity_of(None, &device.id, Some(&device.serial))
+}
+
+/// identity.js `isWindowsRoute`: ids the poller reads through Windows (bt:, ble:, xinput:).
+pub fn is_windows_route(id: &str) -> bool {
+    WINDOWS_ROUTE.is_match(id)
+}
+
+/// identity.js `routesOf(card)`: ways to read a card, best first: a direct read beats what
+/// Windows last remembered.
+pub fn routes_of(card: &Card) -> Vec<Link> {
+    let mut routes = vec![Link { id: card.id.clone(), driver_id: card.driver_id.clone(), profile: card.profile.clone() }];
+    routes.extend(card.links.iter().cloned());
+    routes.sort_by_key(|r| is_windows_route(&r.id)); // stable, like Array.prototype.sort
+    routes
+}
+
+/// identity.js `keeperOf(cards)`: the card that survives a merge keeps the user's name, then the
+/// longest history (the first of equals).
+pub fn keeper_of(cards: &[Card]) -> &Card {
+    let score = |c: &Card| (if c.custom_name.as_deref().is_some_and(|s| !s.is_empty()) { 1e6 } else { 0.0 }) + c.history.len() as f64;
+    let mut best = &cards[0];
+    for c in &cards[1..] {
+        if score(c) > score(best) {
+            best = c;
+        }
+    }
+    best
+}
+
+/// identity.js `planMerges(devices)`: cards that are really one device, as (keep, drop) id lists.
+pub fn plan_merges(cards: &[Card]) -> Vec<(String, Vec<String>)> {
+    let mut groups: Vec<(String, Vec<Card>)> = Vec::new();
+    for card in cards {
+        let Some(identity) = identity_of_card(card) else { continue };
+        match groups.iter_mut().find(|(i, _)| *i == identity) {
+            Some((_, g)) => g.push(card.clone()),
+            None => groups.push((identity, vec![card.clone()])),
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|(_, g)| g.len() >= 2)
+        .map(|(_, g)| {
+            let keep = keeper_of(&g).id.clone();
+            let drop = g.iter().filter(|c| c.id != keep).map(|c| c.id.clone()).collect();
+            (keep, drop)
+        })
+        .collect()
+}
+
+/// identity.js `planReceiverMoves(devices, live)`: a Lightspeed receiver's card from before its
+/// devices got cards of their own goes to the device it was reading, the one in the lowest slot.
+/// Returns (card id, live child).
+pub fn plan_receiver_moves<'a>(cards: &[Card], live: &'a [LogicalDevice]) -> Vec<(String, &'a LogicalDevice)> {
+    let mut moves = Vec::new();
+    for parent in live.iter().filter(|d| d.expanded) {
+        let Some(card) = cards.iter().find(|c| c.id == parent.id) else { continue };
+        if card.driver_id.as_deref() != Some("hidpp") {
+            continue;
+        }
+        let prefix = format!("{}:", parent.id);
+        let children: Vec<&LogicalDevice> = live.iter().filter(|d| d.receiver.is_some() && d.id.starts_with(&prefix)).collect();
+        let Some(first) = children.iter().copied().reduce(|a, b| if b.receiver.unwrap().slot < a.receiver.unwrap().slot { b } else { a }) else {
+            continue;
+        };
+        if cards.iter().any(|c| routes_of(c).iter().any(|r| r.id == first.id)) {
+            continue; // it has a card already
+        }
+        moves.push((card.id.clone(), first));
+    }
+    moves
 }
 
 #[cfg(test)]
@@ -21,5 +134,31 @@ mod tests {
         assert_eq!(address("143a9ae2ea5c"), Some("mac:143a9ae2ea5c".into()));
         assert_eq!(address("143A9AE2EA5C"), None); // JS /^[0-9a-f]{12}$/ is case-sensitive
         assert_eq!(address("0123456789"), None);
+    }
+
+    #[test]
+    fn identities_like_identity_js() {
+        assert_eq!(identity_of(None, "1356:3302:143a9ae2ea5c", None), Some("mac:143a9ae2ea5c".into()));
+        assert_eq!(identity_of(None, "1356:3302:", Some("143A9AE2EA5C")), Some("mac:143a9ae2ea5c".into()));
+        assert_eq!(identity_of(None, r"bt:BTHLE\Dev_d228599c0140\8&1420c792&0&d228599c0140", None), Some("mac:d228599c0140".into()));
+        assert_eq!(identity_of(None, "ble:D228599C0140", None), Some("mac:d228599c0140".into()));
+        assert_eq!(identity_of(None, "1133:50503:ABCDEF012345:405f", None), None); // receiver child
+        assert_eq!(identity_of(Some("logi:1:2"), "x", None), Some("logi:1:2".into()));
+        assert_eq!(identity_of(None, "14391:24586:0123456789AB", None), Some("mac:0123456789ab".into()));
+    }
+
+    #[test]
+    fn routes_put_windows_last_and_merges_keep_names() {
+        let mut card = Card::new("bt:BTHLE\\Dev_x");
+        card.links.push(Link { id: "1133:45122:d228599c0140".into(), driver_id: Some("hidpp".into()), profile: None });
+        let r = routes_of(&card);
+        assert_eq!(r[0].id, "1133:45122:d228599c0140");
+        let mut a = Card::new("1356:3302:143a9ae2ea5c");
+        let mut b = Card::new("1356:3302:");
+        b.identity = Some("mac:143a9ae2ea5c".into());
+        b.custom_name = Some("Pad".into());
+        a.history = vec![crate::card::HistPoint { t: 1, c: 1, ch: 0 }];
+        let plans = plan_merges(&[a, b]);
+        assert_eq!(plans, vec![("1356:3302:".to_string(), vec!["1356:3302:143a9ae2ea5c".to_string()])]);
     }
 }

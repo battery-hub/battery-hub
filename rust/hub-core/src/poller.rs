@@ -1,0 +1,1053 @@
+//! The poller: reads every saved card on a timer and keeps the store up to date. Port of
+//! src/main/poller.js (with the hid-client/hid-worker split folded in: the poller thread owns
+//! every HID handle, so reads never overlap).
+//!
+//! It runs on its own thread as a small actor: the app sends [`Command`]s (poll now, restart, a
+//! USB change, headset events, or a job that needs the HID devices to itself, like a calibration
+//! scan), and the poller calls back with each updated card.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use regex::Regex;
+use std::sync::LazyLock;
+
+use crate::cable;
+use crate::card::{Card, Link};
+use crate::diagnostics::is_expected_failure;
+use crate::drivers::{self, Driver};
+use crate::history::push_history;
+use crate::identity::{self, identity_of, identity_of_card, identity_of_live, plan_merges, plan_receiver_moves, routes_of};
+use crate::notifier::now_ms;
+use crate::store::Store;
+use crate::{Hid, LogicalDevice, Profile, Reading};
+
+/// Mice and keyboards nap shortly after the last touch, and the receiver then answers as it does
+/// for a switched-off one (measured on a VXE R1 Pro: naps ~10 s after the mouse stops, and from
+/// ~30 s gives the same answers as when off). One that answered within this long is taken to be
+/// napping and keeps its normal look; after it, it really is asleep or off. Headsets don't nap.
+pub const NAP_MS: i64 = 2 * 60 * 1000;
+/// While a device naps it is looked at this often, so any moment of use is seen.
+pub const NAP_RECHECK: Duration = Duration::from_secs(15);
+/// Enumerating every HID device is slow and was crash-prone in node-hid, so the list is cached
+/// and refreshed every 5 minutes or when a read fails.
+pub const LIVE_TTL: Duration = Duration::from_secs(5 * 60);
+/// A device that keeps coming and going is read at most this often for it.
+pub const USB_POLL_GAP: Duration = Duration::from_secs(5);
+
+const TREND_WINDOW_MS: i64 = 30 * 60 * 1000;
+const TREND_GAP_MS: i64 = 20 * 60 * 1000;
+const TREND_MAX_STEP: i64 = 5;
+const TREND_MIN_RISE: i64 = 2;
+
+static STALE_PATH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)cannot open|could not read|could not (get|send) feature report").unwrap());
+static TURNED_OFF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bis off$").unwrap());
+static NOT_ANSWERING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bis not answering$").unwrap());
+static HEADSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^headset\b").unwrap());
+static TIMED_OUT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)timeout|timed out").unwrap());
+static BLE_ROUTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^ble:([0-9A-F]{12})$").unwrap());
+
+fn is_away_message(message: &str) -> bool {
+    TURNED_OFF.is_match(message) || NOT_ANSWERING.is_match(message)
+}
+
+/// poller.js `isAway`: the device's receiver or dongle says it isn't there, and that should show.
+pub fn is_away(message: &str, last_reading_at: Option<f64>, now: i64) -> bool {
+    let read = last_reading_at.filter(|t| *t != 0.0);
+    if !TURNED_OFF.is_match(message) && !(NOT_ANSWERING.is_match(message) && read.is_some()) {
+        return false;
+    }
+    if HEADSET.is_match(message) {
+        return true;
+    }
+    match read {
+        None => true,
+        Some(at) => now as f64 - at >= NAP_MS as f64,
+    }
+}
+
+/// poller.js `isNapping`: the receiver says it isn't there, but it answered recently enough.
+pub fn is_napping(message: &str, last_reading_at: Option<f64>, now: i64) -> bool {
+    let read = last_reading_at.filter(|t| *t != 0.0);
+    is_away_message(message) && !is_away(message, last_reading_at, now) && read.is_some_and(|at| (now as f64 - at) < NAP_MS as f64)
+}
+
+/// poller.js `stillAway`: a device shown as away stays that way until it answers.
+fn still_away(card: &Card, message: &str) -> bool {
+    card.is_offline() && is_away_message(card.last_error.as_deref().unwrap_or("")) && TIMED_OUT.is_match(message)
+}
+
+/// What the Windows battery sources (system-batteries.js) report for one device.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WinDevice {
+    /// "bt:<pnp id>", "ble:<MAC>" or "xinput:<n>".
+    pub id: String,
+    pub name: String,
+    /// "bluetooth" or "xinput".
+    pub kind: String,
+    pub capacity: Option<u8>,
+    pub connected: bool,
+}
+
+/// The Windows battery watcher the poller reads Windows routes from (system-batteries.js API).
+pub trait WindowsSource: Send + Sync {
+    fn has_scanned(&self) -> bool;
+    /// One scan now (blocking).
+    fn scan(&self);
+    fn list(&self) -> Vec<WinDevice>;
+    fn get(&self, id: &str) -> Option<WinDevice>;
+    fn start_watching(&self, ble_macs: Vec<String>);
+    fn stop_watching(&self);
+}
+
+/// What the MCHOSE V9 Turbo+ listener reports (monitor.js events).
+#[derive(Debug, Clone, PartialEq)]
+pub enum HeadsetMsg {
+    Reading { capacity: u8, charging: Option<bool> },
+    /// "connected", "disconnected", "off", "cable", "uncabled", ...
+    Status(String),
+}
+
+/// Starts and stops the event-driven listeners (monitor.js). Events come back to the poller as
+/// [`Command::Headset`] through the sender it is given.
+pub trait HeadsetSource: Send {
+    fn is_active(&self, id: &str) -> bool;
+    fn start(&mut self, id: &str, events: Sender<Command>);
+    fn stop_all(&mut self);
+}
+
+/// No Windows batteries (tests, or before the watcher exists).
+pub struct NoWindows;
+impl WindowsSource for NoWindows {
+    fn has_scanned(&self) -> bool {
+        true
+    }
+    fn scan(&self) {}
+    fn list(&self) -> Vec<WinDevice> {
+        Vec::new()
+    }
+    fn get(&self, _id: &str) -> Option<WinDevice> {
+        None
+    }
+    fn start_watching(&self, _ble_macs: Vec<String>) {}
+    fn stop_watching(&self) {}
+}
+
+/// No listeners.
+pub struct NoHeadsets;
+impl HeadsetSource for NoHeadsets {
+    fn is_active(&self, _id: &str) -> bool {
+        false
+    }
+    fn start(&mut self, _id: &str, _events: Sender<Command>) {}
+    fn stop_all(&mut self) {}
+}
+
+pub type UpdateFn = Box<dyn Fn(&Card) + Send>;
+pub type CardsChangedFn = Box<dyn Fn(Option<&str>) + Send>;
+pub type HidJob = Box<dyn FnOnce(&mut Hid, &[LogicalDevice]) + Send>;
+
+pub enum Command {
+    /// pollOnce. `force` (a manual Refresh) re-scans USB and Windows; `only` limits it to some
+    /// cards (the nap re-check). `reply` gets every card updated by this poll.
+    Poll { force: bool, only: Option<Vec<String>>, reply: Option<Sender<Vec<Card>>> },
+    /// poller.restart: stop the timers and listeners, poll now, and keep polling at the interval
+    /// in the store.
+    Restart,
+    /// Stop polling (the app is quitting).
+    Stop,
+    /// A HID device came or went (usb-watch).
+    UsbChanged,
+    /// An event from a headset listener for card `id`.
+    Headset { id: String, msg: HeadsetMsg },
+    /// Run something that needs the HID devices to itself (a calibration scan, the Add device
+    /// list). It gets the HID handle and a fresh device list (fresh = receivers asked again).
+    WithHid { fresh: bool, job: HidJob },
+}
+
+/// The poller thread's handle.
+pub struct PollerHandle {
+    pub tx: Sender<Command>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl PollerHandle {
+    pub fn send(&self, cmd: Command) {
+        let _ = self.tx.send(cmd);
+    }
+
+    /// Poll now (a manual Refresh) and wait for the updated cards.
+    pub fn poll_now(&self) -> Vec<Card> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Poll { force: true, only: None, reply: Some(tx) });
+        rx.recv().unwrap_or_default()
+    }
+
+    /// Run `job` on the poller thread with the HID devices to itself, and wait for its result.
+    pub fn with_hid<T: Send + 'static>(&self, fresh: bool, job: impl FnOnce(&mut Hid, &[LogicalDevice]) -> T + Send + 'static) -> Option<T> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::WithHid {
+            fresh,
+            job: Box::new(move |hid, live| {
+                let _ = tx.send(job(hid, live));
+            }),
+        });
+        rx.recv().ok()
+    }
+
+    pub fn stop(mut self) {
+        let _ = self.tx.send(Command::Stop);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Start the poller thread. It polls straight away and then every `pollIntervalSec`.
+pub fn spawn(
+    store: Arc<Mutex<Store>>,
+    windows: Arc<dyn WindowsSource>,
+    headsets: Box<dyn HeadsetSource>,
+    on_update: UpdateFn,
+    on_cards_changed: CardsChangedFn,
+) -> PollerHandle {
+    let (tx, rx) = mpsc::channel();
+    let self_tx = tx.clone();
+    let thread = std::thread::Builder::new()
+        .name("poller".into())
+        .spawn(move || {
+            let hid = match Hid::new() {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("poller: {e}");
+                    return;
+                }
+            };
+            let mut p = Poller::new(hid, store, windows, headsets, on_update, on_cards_changed, self_tx);
+            p.run(rx);
+        })
+        .expect("poller thread");
+    PollerHandle { tx, thread: Some(thread) }
+}
+
+#[derive(Debug, Clone, Default)]
+struct Attempt {
+    /// "ok", "no-candidates", "stale", "error", "pending"
+    status: &'static str,
+    reading: Option<Reading>,
+    error: Option<String>,
+    /// What Windows last remembered for a device it can't reach now.
+    remembered: Option<u8>,
+}
+
+impl Attempt {
+    fn of(status: &'static str) -> Self {
+        Attempt { status, ..Default::default() }
+    }
+    /// JS `{ ...result, ...attempt }`.
+    fn merged(self, newer: Attempt) -> Attempt {
+        Attempt {
+            status: newer.status,
+            reading: newer.reading.or(self.reading),
+            error: newer.error.or(self.error),
+            remembered: newer.remembered.or(self.remembered),
+        }
+    }
+}
+
+pub struct Poller {
+    hid: Hid,
+    store: Arc<Mutex<Store>>,
+    windows: Arc<dyn WindowsSource>,
+    headsets: Box<dyn HeadsetSource>,
+    on_update: UpdateFn,
+    on_cards_changed: CardsChangedFn,
+    self_tx: Sender<Command>,
+
+    running: bool,
+    next_poll: Option<Instant>,
+    interval: Duration,
+    nap: Option<(Instant, Vec<String>)>,
+    usb_timer: Option<Instant>,
+    last_usb_poll: Option<Instant>,
+
+    /// id -> recent (capacity, at) readings, oldest first, for guessing "charging".
+    trend: HashMap<String, Vec<(i64, i64)>>,
+    live_cache: Option<(Vec<LogicalDevice>, Instant)>,
+    want_fresh: bool,
+    /// "<device id>|<first path>" -> the identity it reported (None = refused).
+    identities: HashMap<String, Option<String>>,
+    identify_failed_at: HashMap<String, Instant>,
+    /// Headsets on their USB cable (the MCHOSE V9 Turbo+ says so).
+    headset_on_cable: HashSet<String>,
+    /// The cards updated by the poll in progress, for its reply.
+    collected: Option<Vec<Card>>,
+}
+
+impl Poller {
+    pub fn new(
+        hid: Hid,
+        store: Arc<Mutex<Store>>,
+        windows: Arc<dyn WindowsSource>,
+        headsets: Box<dyn HeadsetSource>,
+        on_update: UpdateFn,
+        on_cards_changed: CardsChangedFn,
+        self_tx: Sender<Command>,
+    ) -> Self {
+        Poller {
+            hid,
+            store,
+            windows,
+            headsets,
+            on_update,
+            on_cards_changed,
+            self_tx,
+            running: false,
+            next_poll: None,
+            interval: Duration::from_secs(60),
+            nap: None,
+            usb_timer: None,
+            last_usb_poll: None,
+            trend: HashMap::new(),
+            live_cache: None,
+            want_fresh: false,
+            identities: HashMap::new(),
+            identify_failed_at: HashMap::new(),
+            headset_on_cable: HashSet::new(),
+            collected: None,
+        }
+    }
+
+    fn cards(&self) -> Vec<Card> {
+        self.store.lock().unwrap().devices()
+    }
+
+    fn card(&self, id: &str) -> Option<Card> {
+        self.store.lock().unwrap().get(id)
+    }
+
+    fn upsert(&self, id: &str, patch: impl FnOnce(&mut Card)) -> Card {
+        self.store.lock().unwrap().upsert(id, patch)
+    }
+
+    /// poller.js `isTracked`: a read can take seconds, and the user may remove or hide a device
+    /// meanwhile; a late result must not bring it back.
+    fn is_tracked(&self, id: &str) -> bool {
+        self.card(id).is_some_and(|c| !c.hidden)
+    }
+
+    pub fn run(&mut self, rx: Receiver<Command>) {
+        self.start();
+        loop {
+            let now = Instant::now();
+            let due = [self.next_poll, self.nap.as_ref().map(|n| n.0), self.usb_timer].into_iter().flatten().min();
+            let cmd = match due {
+                Some(at) if at <= now => None,
+                Some(at) => match rx.recv_timeout(at - now) {
+                    Ok(c) => Some(c),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                },
+                None => match rx.recv() {
+                    Ok(c) => Some(c),
+                    Err(_) => break,
+                },
+            };
+            match cmd {
+                Some(Command::Stop) => {
+                    self.stop();
+                    break;
+                }
+                Some(c) => self.handle(c),
+                None => self.fire_timers(),
+            }
+        }
+    }
+
+    fn handle(&mut self, cmd: Command) {
+        match cmd {
+            Command::Poll { force, only, reply } => {
+                let updated = self.poll_once(force, only.as_deref());
+                if let Some(r) = reply {
+                    let _ = r.send(updated);
+                }
+            }
+            Command::Restart => self.start(),
+            Command::Stop => self.stop(),
+            Command::UsbChanged => self.on_usb_change(),
+            Command::Headset { id, msg } => match msg {
+                HeadsetMsg::Reading { capacity, charging } => self.on_headset_reading(&id, Reading { capacity, charging, voltage_mv: None, parts: None }),
+                HeadsetMsg::Status(state) => self.on_headset_status(&id, &state),
+            },
+            Command::WithHid { fresh, job } => {
+                if fresh {
+                    self.invalidate_live_cache();
+                }
+                let live = self.live_devices(fresh);
+                job(&mut self.hid, &live);
+            }
+        }
+    }
+
+    fn fire_timers(&mut self) {
+        let now = Instant::now();
+        if self.usb_timer.is_some_and(|t| t <= now) {
+            self.usb_timer = None;
+            self.on_usb_change();
+        }
+        if let Some((at, ids)) = self.nap.clone() {
+            if at <= now {
+                self.nap = None;
+                self.poll_once(false, Some(&ids));
+            }
+        }
+        if let Some(at) = self.next_poll {
+            if at <= Instant::now() {
+                self.poll_once(false, None);
+                // setInterval: a tick that falls inside a running poll is skipped.
+                let mut next = at + self.interval;
+                while next <= Instant::now() {
+                    next += self.interval;
+                }
+                self.next_poll = Some(next);
+            }
+        }
+    }
+
+    /// poller.js `start`: poll now, then every pollIntervalSec (at least 10 s).
+    fn start(&mut self) {
+        self.stop();
+        let secs = self.store.lock().unwrap().poll_interval_sec().max(10.0);
+        self.interval = Duration::from_secs_f64(secs);
+        self.running = true;
+        self.poll_once(false, None);
+        self.next_poll = Some(Instant::now() + self.interval);
+    }
+
+    /// poller.js `stop`.
+    fn stop(&mut self) {
+        self.running = false;
+        self.next_poll = None;
+        self.usb_timer = None;
+        self.nap = None;
+        self.headsets.stop_all();
+    }
+
+    /// poller.js `onUsbChange`: scan USB again and read the cards now, so a device switching to
+    /// its charging cable shows in seconds. Commands arrive between polls, so a change during a
+    /// poll is handled right after it, as the JS does with `usbChanged`.
+    fn on_usb_change(&mut self) {
+        self.live_cache = None;
+        if !self.running {
+            return;
+        }
+        if let Some(last) = self.last_usb_poll {
+            let ready = last + USB_POLL_GAP;
+            if ready > Instant::now() {
+                if self.usb_timer.is_none() {
+                    self.usb_timer = Some(ready);
+                }
+                return;
+            }
+        }
+        self.last_usb_poll = Some(Instant::now());
+        self.poll_once(false, None);
+    }
+
+    fn invalidate_live_cache(&mut self) {
+        self.live_cache = None;
+        self.want_fresh = true;
+        self.identify_failed_at.clear();
+    }
+
+    /// poller.js `getLiveDevices` (with hid-worker's enumerate: list, then split receivers).
+    fn live_devices(&mut self, force: bool) -> Vec<LogicalDevice> {
+        if !force {
+            if let Some((list, at)) = &self.live_cache {
+                if at.elapsed() < LIVE_TTL {
+                    return list.clone();
+                }
+            }
+        }
+        let fresh = std::mem::take(&mut self.want_fresh);
+        let list = match self.hid.list() {
+            Ok(l) => drivers::lightspeed::expand_receivers(&mut self.hid, l, fresh),
+            Err(e) => {
+                eprintln!("poller: {e}");
+                Vec::new()
+            }
+        };
+        self.live_cache = Some((list.clone(), Instant::now()));
+        list
+    }
+
+    /// poller.js `inferCharging`: a battery that climbs by at least two points within the window,
+    /// and hasn't gone down since, is being charged. A rise across a long silence or a big jump
+    /// is a battery recovering after rest, not charging. Coarse levels (multiples of 5) move by a
+    /// whole step at a time, so such a step isn't a jump.
+    fn infer_charging(&mut self, id: &str, capacity: u8, now: i64) -> bool {
+        let cap = capacity as i64;
+        let mut history = self.trend.remove(id).unwrap_or_default();
+        if let Some(&(prev_c, prev_at)) = history.last() {
+            let step = (cap - prev_c).abs();
+            let coarse = cap % 5 == 0 && prev_c % 5 == 0;
+            if now - prev_at > TREND_GAP_MS || (step > TREND_MAX_STEP && !coarse) {
+                history.clear();
+            }
+        }
+        history.retain(|&(_, at)| now - at <= TREND_WINDOW_MS);
+        history.push((cap, now));
+        let result = if history.len() < 2 {
+            false
+        } else {
+            let last = history[history.len() - 1].0;
+            last - history[0].0 >= TREND_MIN_RISE && last >= history[history.len() - 2].0
+        };
+        self.trend.insert(id.to_string(), history);
+        result
+    }
+
+    /// poller.js `clearGuessedCharging`: a guessed "charging" can't outlive the readings it came
+    /// from.
+    fn clear_guessed_charging(&mut self, id: &str) {
+        self.trend.remove(id);
+        if let Some(card) = self.card(id) {
+            if let Some(mut r) = card.last_reading {
+                if r.charging == Some(true) {
+                    r.charging = Some(false);
+                    self.upsert(id, |c| c.last_reading = Some(r));
+                }
+            }
+        }
+    }
+
+    /// poller.js `commitReading`: persist a fresh reading and send it out.
+    fn commit_reading(&mut self, id: &str, reading: Reading, notify: bool) {
+        if !self.is_tracked(id) {
+            return;
+        }
+        let now = now_ms();
+        let charging = match reading.charging {
+            Some(c) => c,
+            None => self.infer_charging(id, reading.capacity, now),
+        };
+        let history = self.card(id).map(|c| c.history).unwrap_or_default();
+        let card = self.upsert(id, |c| {
+            c.last_reading = Some(Reading { charging: Some(charging), ..reading });
+            c.last_reading_at = Some(now as f64);
+            c.last_error = None;
+            c.failed_reads = 0;
+            c.online = Some(true);
+            c.history = push_history(&history, reading.capacity, charging, now);
+        });
+        if notify {
+            self.emit(&card);
+        }
+    }
+
+    /// poller.js `commitPluggedIn`: on its cable with no level to be had: the last level, charging.
+    fn commit_plugged_in(&mut self, id: &str) {
+        if !self.is_tracked(id) {
+            return;
+        }
+        self.trend.remove(id);
+        let card = self.upsert(id, |c| {
+            match c.last_reading {
+                Some(mut last) => {
+                    last.charging = Some(last.capacity < 100);
+                    c.last_reading = Some(last);
+                    c.last_error = None;
+                }
+                None => c.last_error = Some("charging on its cable".into()),
+            }
+            c.online = Some(true);
+            c.failed_reads = 0;
+        });
+        self.emit(&card);
+    }
+
+    /// poller.js `onHeadsetStatus`.
+    fn on_headset_status(&mut self, id: &str, state: &str) {
+        if !self.is_tracked(id) {
+            return;
+        }
+        if state == "cable" {
+            self.headset_on_cable.insert(id.to_string());
+        }
+        if state == "uncabled" {
+            self.headset_on_cable.remove(id);
+        }
+        if self.headset_on_cable.contains(id) {
+            self.commit_plugged_in(id);
+            return;
+        }
+        // This headset never says it is charging; the guess starts over whenever it comes and goes.
+        if matches!(state, "connected" | "disconnected" | "off" | "uncabled") {
+            self.clear_guessed_charging(id);
+        }
+        let was_not_connected = self.card(id).and_then(|c| c.last_error).as_deref() == Some("not connected");
+        let card = self.upsert(id, |c| match state {
+            "connected" => {
+                c.online = Some(true);
+                if was_not_connected {
+                    c.last_error = None;
+                }
+            }
+            "disconnected" => {
+                c.online = Some(false);
+                c.last_error = Some("not connected".into());
+            }
+            "off" => {
+                c.online = Some(false);
+                c.last_error = Some("headset is off".into());
+            }
+            _ => c.online = Some(true),
+        });
+        self.emit(&card);
+    }
+
+    /// poller.js `onHeadsetReading`: a level from a headset on its cable is charging unless full.
+    fn on_headset_reading(&mut self, id: &str, reading: Reading) {
+        let reading = if self.headset_on_cable.contains(id) { Reading { charging: Some(reading.capacity < 100), ..reading } } else { reading };
+        self.commit_reading(id, reading, true);
+    }
+
+    /// poller.js `readOnCable`: the device on its charging cable, under its own wired id: read there.
+    /// A known cable id is taken as it answers (charging unless it says otherwise or is full); an id
+    /// that may be the receiver's is only taken when it says it is charging.
+    fn read_on_cable(&mut self, card: &Card, members: &[(LogicalDevice, Option<&'static str>, cable::Family)]) -> (Option<Reading>, bool) {
+        for (device, driver_id, family) in members {
+            let Some(driver_id) = driver_id else { continue };
+            let mut target = device.clone();
+            target.saved_as = Some(card.id.clone());
+            let driver = drivers::by_id(driver_id);
+            let Ok(reading) = driver.read_battery(&mut self.hid, &target, None) else { continue };
+            if family.cable == Some(true) {
+                let charging = reading.charging.unwrap_or(reading.capacity < 100);
+                return (Some(Reading { charging: Some(charging), ..reading }), false);
+            }
+            if reading.charging == Some(true) {
+                return (Some(reading), false);
+            }
+        }
+        (None, members.iter().any(|(_, _, f)| f.cable == Some(true)))
+    }
+
+    /// poller.js `attemptRead`: the saved id plus any live sibling the same driver recognises (the
+    /// mouse's wired charging identity), each read until one answers.
+    fn attempt_read(&mut self, card_id: &str, driver: &'static dyn Driver, profile: Option<&Profile>, live: &[LogicalDevice]) -> Attempt {
+        let exact = live.iter().find(|d| d.id == card_id).cloned();
+        // A sibling is from the same maker and isn't another card's device.
+        let vendor_id = exact.as_ref().map(|d| d.vendor_id as i64).unwrap_or_else(|| card_id.split(':').next().and_then(|v| v.parse().ok()).unwrap_or(-1));
+        let claimed: HashSet<String> =
+            self.cards().iter().filter(|c| c.id != card_id).flat_map(|c| routes_of(c).into_iter().map(|r| r.id)).collect();
+        let mut candidates: Vec<LogicalDevice> = exact.clone().into_iter().collect();
+        if driver.has_wired_identity() {
+            for d in live {
+                if d.id != card_id && d.vendor_id as i64 == vendor_id && !claimed.contains(&d.id) && driver.matches(d) {
+                    let mut sibling = d.clone();
+                    sibling.saved_as = Some(card_id.to_string());
+                    candidates.push(sibling);
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return Attempt::of("no-candidates");
+        }
+        let mut last_error = String::new();
+        for candidate in &candidates {
+            match driver.read_battery(&mut self.hid, candidate, profile) {
+                Ok(reading) => return Attempt { status: "ok", reading: Some(reading), ..Default::default() },
+                Err(e) => last_error = e,
+            }
+        }
+        // Couldn't reach the device at the path we cached: unplugged, or moved to another port.
+        let status = if STALE_PATH.is_match(&last_error) { "stale" } else { "error" };
+        Attempt { status, error: Some(last_error), ..Default::default() }
+    }
+
+    /// poller.js `identityOfLive`.
+    fn identity_of_live_device(&mut self, device: &LogicalDevice, driver: &'static dyn Driver) -> Option<String> {
+        let known = identity_of_live(device);
+        if known.is_some() || !driver.needs_identify() {
+            return known;
+        }
+        let key = format!("{}|{}", device.id, device.channels.first().map(|c| c.path_str()).unwrap_or_default());
+        if let Some(v) = self.identities.get(&key) {
+            return v.clone();
+        }
+        if self.identify_failed_at.get(&key).is_some_and(|at| at.elapsed() < LIVE_TTL) {
+            return None;
+        }
+        match driver.identify(&mut self.hid, device) {
+            Ok(v) => {
+                self.identities.insert(key.clone(), v);
+                self.identify_failed_at.remove(&key);
+            }
+            Err(e) => {
+                // A device that refused has answered: asking again gets the same answer. Except
+                // HID++ 2.0 error 8 (busy), which waits like a timeout.
+                if e.starts_with("device refused") && !e.ends_with("(error 8)") {
+                    self.identities.insert(key.clone(), None);
+                } else {
+                    self.identify_failed_at.insert(key.clone(), Instant::now());
+                }
+            }
+        }
+        self.identities.get(&key).cloned().flatten()
+    }
+
+    /// poller.js `liveRoutes`: everything connected right now that can be read, as routes.
+    fn live_routes(&mut self, live: &[LogicalDevice]) -> Vec<(Link, Option<String>)> {
+        let mut routes = Vec::new();
+        for device in live {
+            if let Some(driver) = drivers::detect(device) {
+                let identity = self.identity_of_live_device(device, driver);
+                routes.push((Link { id: device.id.clone(), driver_id: Some(driver.id().to_string()), profile: None }, identity));
+            }
+        }
+        for found in self.windows.list() {
+            let identity = identity_of(None, &found.id, None);
+            routes.push((Link { id: found.id.clone(), driver_id: Some("system".into()), profile: None }, identity));
+        }
+        routes
+    }
+
+    /// poller.js `reconcile`: one card per physical device. Joins cards that turn out to be the
+    /// same device, and attaches a new connection (plugging in the cable) to its card.
+    fn reconcile(&mut self, live: &[LogicalDevice]) {
+        let mut changed = false;
+        let moves: Vec<(String, LogicalDevice)> = plan_receiver_moves(&self.cards(), live).into_iter().map(|(id, d)| (id, d.clone())).collect();
+        for (from, to) in moves {
+            // The receiver's serial says nothing about which device this is, so its identity stays behind.
+            self.store.lock().unwrap().move_device(&from, &to.id, |c| {
+                c.product = Some(to.product.clone());
+                c.identity = None;
+            });
+            self.trend.remove(&from);
+            (self.on_cards_changed)(Some(&from));
+            changed = true;
+        }
+        let routes = self.live_routes(live);
+        for (route, identity) in &routes {
+            if let Some(identity) = identity {
+                if self.card(&route.id).is_some() {
+                    let identity = identity.clone();
+                    self.upsert(&route.id, |c| c.identity = Some(identity));
+                }
+            }
+        }
+        for (keep, drops) in plan_merges(&self.cards()) {
+            for drop in drops {
+                self.store.lock().unwrap().merge(&keep, &drop);
+                self.trend.remove(&drop);
+                (self.on_cards_changed)(Some(&drop));
+                changed = true;
+            }
+        }
+        let mut claimed: HashSet<String> = self.cards().iter().flat_map(|c| routes_of(c).into_iter().map(|r| r.id)).collect();
+        for (route, identity) in routes {
+            let Some(identity) = identity else { continue };
+            if claimed.contains(&route.id) {
+                continue;
+            }
+            let Some(card) = self.cards().into_iter().find(|c| identity_of_card(c).as_deref() == Some(identity.as_str())) else { continue };
+            let link = route.clone();
+            self.upsert(&card.id, |c| c.links.push(link));
+            claimed.insert(route.id);
+            changed = true;
+        }
+        if changed {
+            (self.on_cards_changed)(None);
+        }
+    }
+
+    /// poller.js `readWindowsRoute`.
+    fn read_windows_route(&self, id: &str) -> Attempt {
+        if !self.windows.has_scanned() {
+            return Attempt::of("pending");
+        }
+        match self.windows.get(id) {
+            Some(found) if found.connected => match found.capacity {
+                Some(capacity) => Attempt { status: "ok", reading: Some(Reading::level(capacity)), ..Default::default() },
+                None => Attempt { status: "no-candidates", ..Default::default() },
+            },
+            found => Attempt { status: "no-candidates", remembered: found.and_then(|f| f.capacity), ..Default::default() },
+        }
+    }
+
+    /// poller.js `pollOnce`. Returns the cards it updated.
+    pub fn poll_once(&mut self, force: bool, only: Option<&[String]>) -> Vec<Card> {
+        let mut system_scan: Option<JoinHandle<()>> = None;
+        if force {
+            self.invalidate_live_cache(); // manual Refresh always re-scans USB
+            // The Windows and Bluetooth scan can take seconds; device reads don't need it, so it
+            // runs alongside them and only the cards read through Windows wait for it.
+            let windows = self.windows.clone();
+            system_scan = std::thread::Builder::new().name("windows-scan".into()).spawn(move || windows.scan()).ok();
+        }
+        self.collected = Some(Vec::new());
+        self.poll_all_devices(only, &mut system_scan);
+        if let Some(t) = system_scan.take() {
+            let _ = t.join();
+        }
+        self.collected.take().unwrap_or_default()
+    }
+
+    /// Send an updated card out (and remember it for the poll's reply).
+    fn emit(&mut self, card: &Card) {
+        (self.on_update)(card);
+        if let Some(list) = &mut self.collected {
+            list.push(card.clone());
+        }
+    }
+
+    fn poll_all_devices(&mut self, only: Option<&[String]>, system_scan: &mut Option<JoinHandle<()>>) {
+        let mut live = self.live_devices(false);
+        self.reconcile(&live);
+        let saved = self.cards();
+        let system_ids = |c: &Card| routes_of(c).iter().any(|r| identity::is_windows_route(&r.id));
+        let uses_windows = saved.iter().any(|c| !c.hidden && system_ids(c));
+        // The Bluetooth LE devices saved cards read directly: only those are asked on the reader's timer.
+        let mut ble_macs: Vec<String> = saved
+            .iter()
+            .filter(|c| !c.hidden)
+            .flat_map(|c| routes_of(c).into_iter().filter_map(|r| BLE_ROUTE.captures(&r.id).map(|m| m[1].to_uppercase())))
+            .collect();
+        ble_macs.sort();
+        ble_macs.dedup();
+        if uses_windows {
+            self.windows.start_watching(ble_macs);
+        } else {
+            self.windows.stop_watching();
+        }
+        let mut rescanned = false; // at most one fresh USB scan per poll
+        let with_drivers = |list: &[LogicalDevice]| -> Vec<(LogicalDevice, Option<&'static str>)> {
+            list.iter().map(|d| (d.clone(), drivers::detect(d).map(|x| x.id()))).collect()
+        };
+        let mut live_drivers = with_drivers(&live);
+        let mut napping = Vec::new();
+
+        // Healthy cards first.
+        let away = |c: &Card| c.is_offline() || c.last_error.as_deref().is_some_and(|e| !e.is_empty());
+        let mut order: Vec<&Card> = saved.iter().collect();
+        order.sort_by_key(|c| away(c));
+        let order: Vec<String> = order.into_iter().map(|c| c.id.clone()).collect();
+
+        for id in order {
+            if only.is_some_and(|o| !o.contains(&id)) {
+                continue;
+            }
+            if !self.is_tracked(&id) {
+                continue;
+            }
+            let Some(cfg) = self.card(&id) else { continue };
+            let routes = routes_of(&cfg);
+
+            // Event-driven devices (headset): a long-lived listener owns the connection and pushes
+            // readings itself; make sure it runs and show the last known state.
+            let own_driver = cfg.driver_id.as_deref().map(drivers::by_id);
+            if routes.len() == 1 && own_driver.is_some_and(|d| d.event_driven()) {
+                if !self.headsets.is_active(&id) {
+                    self.clear_guessed_charging(&id); // a "charging" saved before start is only an old guess
+                    self.headset_on_cable.remove(&id); // a new listener says "cable" again if it still is
+                    self.headsets.start(&id, self.self_tx.clone());
+                }
+                let dev = self.card(&id).unwrap_or(cfg.clone());
+                if dev.last_reading.is_none() && dev.last_error.is_none() {
+                    let card = self.upsert(&id, |c| {
+                        c.online = Some(true);
+                        c.last_error = Some("waiting for headset update".into());
+                    });
+                    self.emit(&card);
+                } else {
+                    self.emit(&dev);
+                }
+                continue;
+            }
+
+            // On its charging cable the device shows up under its own wired id, and its receiver may
+            // say it is off or repeat an old level: the cable is read first, and it shows charging.
+            let cards_now = self.cards();
+            let members: Vec<(LogicalDevice, Option<&'static str>, cable::Family)> = cable::cable_members(&cfg, &cards_now, &live_drivers)
+                .into_iter()
+                .map(|m| (m.device.clone(), m.driver_id, m.family))
+                .collect();
+            let mut plugged_in = false;
+            if !members.is_empty() {
+                let (reading, plugged) = self.read_on_cable(&cfg, &members);
+                if let Some(r) = reading {
+                    self.commit_reading(&id, r, true);
+                    continue;
+                }
+                plugged_in = plugged;
+            }
+
+            // Try each connection, best first, until one answers.
+            let mut result: Option<Attempt> = None;
+            for route in &routes {
+                let attempt = if identity::is_windows_route(&route.id) {
+                    if let Some(t) = system_scan.take() {
+                        let _ = t.join();
+                    }
+                    self.read_windows_route(&route.id)
+                } else {
+                    let driver = drivers::by_id(route.driver_id.as_deref().unwrap_or("generic"));
+                    let mut a = self.attempt_read(&route.id, driver, route.profile.as_ref(), &live);
+                    // Only re-scan when the device is missing from the cache or its cached path no
+                    // longer works; a read error means it's there but didn't answer (asleep).
+                    if (a.status == "no-candidates" || a.status == "stale") && !rescanned {
+                        live = self.live_devices(true);
+                        live_drivers = with_drivers(&live);
+                        rescanned = true;
+                        a = self.attempt_read(&route.id, driver, route.profile.as_ref(), &live);
+                    }
+                    a
+                };
+                if attempt.status == "ok" {
+                    result = Some(attempt);
+                    break;
+                }
+                // "Found it but it didn't answer" says more than "isn't there".
+                result = match result {
+                    None => Some(attempt),
+                    Some(r) if r.status == "no-candidates" => Some(r.merged(attempt)),
+                    keep => keep,
+                };
+            }
+            let Some(result) = result else { continue };
+
+            if result.status == "pending" {
+                continue; // the first Windows scan is still running
+            }
+            if plugged_in {
+                // On its cable: charging unless full, whatever its receiver says.
+                match result.reading.filter(|_| result.status == "ok") {
+                    Some(r) => {
+                        let charging = r.charging == Some(true) || r.capacity < 100;
+                        self.commit_reading(&id, Reading { charging: Some(charging), ..r }, true);
+                    }
+                    None => self.commit_plugged_in(&id),
+                }
+                continue;
+            }
+            let now = now_ms();
+            if result.status == "ok" {
+                if let Some(r) = result.reading {
+                    self.commit_reading(&id, r, true);
+                }
+            } else if !self.is_tracked(&id) {
+                self.trend.remove(&id);
+            } else if result.status == "no-candidates" {
+                self.trend.remove(&id);
+                // Windows remembers the last level of a sleeping device: better than an empty card.
+                if let Some(remembered) = result.remembered {
+                    if self.card(&id).is_some_and(|c| c.last_reading.is_none()) {
+                        self.commit_reading(&id, Reading::new(remembered, false), false);
+                    }
+                }
+                let card = self.upsert(&id, |c| {
+                    c.last_error = Some("not connected".into());
+                    c.online = Some(false);
+                });
+                self.emit(&card);
+            } else {
+                let message = result.error.clone().unwrap_or_default();
+                let current = self.card(&id).unwrap_or(cfg.clone());
+                if is_away(&message, current.last_reading_at, now) {
+                    // Its receiver or dongle is there but the device isn't: off, or asleep a long while.
+                    self.trend.remove(&id);
+                    let card = self.upsert(&id, |c| {
+                        c.last_error = Some(message.clone());
+                        c.online = Some(false);
+                        c.failed_reads = 0;
+                    });
+                    self.emit(&card);
+                } else if still_away(&current, &message) {
+                    self.emit(&current);
+                } else {
+                    let expected = is_expected_failure(&message, current.last_reading_at.is_some_and(|t| t != 0.0));
+                    let failed = if expected { 0 } else { current.failed_reads + 1 };
+                    let card = self.upsert(&id, |c| {
+                        c.last_error = Some(message.clone());
+                        c.online = Some(true);
+                        c.failed_reads = failed;
+                    });
+                    self.emit(&card);
+                    if is_napping(&message, current.last_reading_at, now) {
+                        napping.push(id.clone());
+                    }
+                }
+            }
+        }
+        // poller.js scheduleNapCheck: only while the regular polling runs.
+        if self.running && !napping.is_empty() {
+            self.nap = Some((Instant::now() + NAP_RECHECK, napping));
+        }
+    }
+}
+
+/// poller.js `isClaimed(device)`: a connected device that already belongs to a card, so Add
+/// device can leave it out. `driver_id` is the driver Add device suggests for it.
+pub fn is_claimed(
+    cards: &[Card],
+    id: &str,
+    vendor_id: Option<u16>,
+    product_id: Option<u16>,
+    product: &str,
+    serial: Option<&str>,
+    driver_id: Option<&str>,
+) -> bool {
+    if cards.iter().any(|c| routes_of(c).iter().any(|r| r.id == id)) {
+        return true;
+    }
+    if let (Some(v), Some(p)) = (vendor_id, product_id) {
+        if cable::belongs_to_card(v, p, product, driver_id, cards) {
+            return true;
+        }
+    }
+    let identity = identity_of(None, id, serial);
+    identity.is_some_and(|i| cards.iter().any(|c| identity_of_card(c).as_deref() == Some(i.as_str())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn away_and_napping_like_poller_js() {
+        let now = 10 * 60_000;
+        assert!(is_away("mouse is off", None, now));
+        assert!(!is_away("mouse is not answering", None, now)); // never answered: may not speak it
+        assert!(is_away("mouse is not answering", Some(1.0), now));
+        assert!(!is_away("mouse is off", Some((now - 30_000) as f64), now)); // napping
+        assert!(is_away("headset is off", Some((now - 30_000) as f64), now)); // headsets don't nap
+        assert!(is_napping("mouse is off", Some((now - 30_000) as f64), now));
+        assert!(!is_napping("mouse is asleep", Some((now - 30_000) as f64), now));
+        assert!(!is_away("timeout waiting for battery response", Some(1.0), now));
+    }
+
+    #[test]
+    fn charging_is_guessed_from_a_steady_climb() {
+        let (tx, _rx) = mpsc::channel();
+        let store = Arc::new(Mutex::new(Store::in_memory(serde_json::json!({"uiV2": true}))));
+        let hid = match Hid::new() {
+            Ok(h) => h,
+            Err(_) => return, // no HID on this machine
+        };
+        let mut p = Poller::new(hid, store, Arc::new(NoWindows), Box::new(NoHeadsets), Box::new(|_| {}), Box::new(|_| {}), tx);
+        let m = 60_000;
+        assert!(!p.infer_charging("a", 50, 0));
+        assert!(!p.infer_charging("a", 51, m)); // one point is noise
+        assert!(p.infer_charging("a", 52, 2 * m));
+        assert!(!p.infer_charging("a", 51, 3 * m)); // went down since
+        assert!(!p.infer_charging("a", 60, 4 * m)); // a jump starts over
+        assert!(!p.infer_charging("b", 40, 0));
+        assert!(p.infer_charging("b", 45, m)); // coarse 5-point steps are not jumps
+        assert!(!p.infer_charging("b", 47, m + TREND_GAP_MS + 1)); // a long silence starts over
+    }
+}

@@ -16,7 +16,8 @@ hidapi = "2.6"
 # For product-name and device-path patterns (JS RegExp in the drivers and the table).
 regex = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order: keep the store file's key order (JS object insertion order).
+serde_json = { version = "1", features = ["preserve_order"] }
 
 # The same windows crate version Tauri uses, so it compiles once.
 [target.'cfg(windows)'.dependencies]

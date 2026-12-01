@@ -12,17 +12,24 @@
 //!   the kernel still uses (see src/main/hid/session.js). Reading and closing on one thread, and
 //!   never closing a handle with a read pending, avoids that.
 
+pub mod cable;
+pub mod card;
 pub mod device;
+pub mod diagnostics;
 pub mod drivers;
+pub mod estimate;
 pub mod hid;
+pub mod history;
 pub mod icons;
 pub mod identity;
 pub mod monitor;
+pub mod notifier;
+pub mod poller;
+pub mod store;
 pub mod system;
 pub mod win;
 
 // Declared up front for the ports that need them (see Cargo.toml).
-use serde_json as _;
 #[cfg(windows)]
 use windows as _;
 

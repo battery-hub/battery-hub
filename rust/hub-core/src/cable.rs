@@ -1,0 +1,182 @@
+//! A wireless device on its charging cable often shows up under a second identity: its own wired
+//! product id, next to its receiver, which then says the device is off or keeps repeating the
+//! last level it heard. This says which identities are one device, so its card can read the cable
+//! and show it charging. Port of src/main/hid/cable.js.
+//!
+//! `family_of` -> `{ key, cable, companion }`:
+//!   key        identities with the same key are the same kind of device from one maker
+//!   cable      Some(true): the device on its cable; Some(false): its receiver or dongle;
+//!              None: can't tell which (both ids are read by the same driver)
+//!   companion  an id that comes with the receiver itself and is never read
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::card::Card;
+use crate::drivers::{razer_devices, sinowealth, table};
+use crate::LogicalDevice;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Family {
+    pub key: String,
+    pub cable: Option<bool>,
+    pub companion: bool,
+}
+
+fn fam(key: &str, cable: Option<bool>, companion: bool) -> Family {
+    Family { key: key.to_string(), cable, companion }
+}
+
+/// cable.js EXPLICIT, keyed "vvvv:pppp".
+fn explicit(id: &str) -> Option<Family> {
+    Some(match id {
+        // MCHOSE V9 Turbo+: dongle 600a (with the radio chip 6008), the headset on its cable 6009
+        "3837:600a" => fam("family:MCHOSE V9 Turbo+", Some(false), false),
+        "3837:6008" => fam("family:MCHOSE V9 Turbo+", Some(false), true),
+        "3837:6009" => fam("family:MCHOSE V9 Turbo+", Some(true), false),
+        // CHERRY MX 3.0S Wireless (akko.js): dongle 00ea, cable 00e3
+        "046a:00ea" => fam("family:CHERRY MX 3.0S Wireless", Some(false), false),
+        "046a:00e3" => fam("family:CHERRY MX 3.0S Wireless", Some(true), false),
+        // ATK N9 PRO and N9 Ultra (atk-serial.js): dongle, cable
+        "373b:11cb" => fam("family:ATK N9 PRO", Some(false), false),
+        "373b:11ca" => fam("family:ATK N9 PRO", Some(true), false),
+        "373b:1204" => fam("family:ATK N9 Ultra", Some(false), false),
+        "373b:1203" => fam("family:ATK N9 Ultra", Some(true), false),
+        // IO Nova SE on its cable (beken.js); its receiver is one of the Xenta ones
+        "1d57:2015" => fam("beken:1d57", Some(true), false),
+        _ => return None,
+    })
+}
+
+/// Drivers that read one maker's mice or keyboards both on the receiver and on the cable.
+const SAME_DRIVER_ON_CABLE: [&str; 15] = [
+    "kysona", "compx", "mchose-mouse", "sinowealth", "beken", "bitmouse", "yjx", "akko", "cherry", "rapoo", "gearhub", "bytech",
+    "bloody", "atkHoltek", "controllers",
+];
+
+/// "viper ultimate wired" and "viper ultimate wireless" are one mouse.
+static RAZER_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" (wired|wireless|receiver)( alt)?$").unwrap());
+
+fn razer_family(product_id: u16) -> Option<Family> {
+    let (_, _, row_name) = razer_devices::RAZER_DEVICES.iter().find(|(pid, _, _)| *pid == product_id)?;
+    // OpenRazer calls 00e8 "naga v3 pro hyperspeed"
+    let name = if product_id == 0x00e8 { "naga v3 pro wireless" } else { row_name };
+    let cable = RAZER_SUFFIX.captures(name).map(|c| &c[1] == "wired");
+    Some(Family { key: format!("razer:{}", RAZER_SUFFIX.replace(name, "")), cable, companion: false })
+}
+
+/// cable.js `familyOf(device, driverId)`.
+pub fn family_of(vendor_id: u16, product_id: u16, product: &str, driver_id: Option<&str>) -> Option<Family> {
+    let hex = format!("{vendor_id:04x}:{product_id:04x}");
+    if let Some(f) = explicit(&hex) {
+        return Some(f);
+    }
+    // A Glorious id the model list doesn't know falls through to the same-driver rule below.
+    if driver_id == Some("sinowealth") && vendor_id == sinowealth::GLORIOUS {
+        if let Some(index) = sinowealth::GLORIOUS_MODELS.iter().position(|pair| pair.contains(&product_id)) {
+            return Some(Family { key: format!("glorious:{index}"), cable: Some(sinowealth::GLORIOUS_MODELS[index][0] == product_id), companion: false });
+        }
+    }
+    match driver_id {
+        Some("tabled") => {
+            let probe = crate::device::test_device(vendor_id, product_id, product, &[]);
+            let entry = table::find(&probe)?;
+            let key = match &entry.family {
+                Some(f) => f.clone(),
+                None => entry.name.strip_suffix(" (cable)").unwrap_or(&entry.name).to_string(),
+            };
+            Some(Family { key: format!("family:{key}"), cable: entry.wired.then_some(true), companion: false })
+        }
+        Some("darmoshark") => Some(fam("family:Darmoshark", Some(false), false)),
+        Some("razer") => razer_family(product_id),
+        Some(d) if SAME_DRIVER_ON_CABLE.contains(&d) => Some(Family { key: format!("{d}:{vendor_id:04x}"), cable: None, companion: false }),
+        _ => None,
+    }
+}
+
+pub fn family_of_live(device: &LogicalDevice, driver_id: Option<&str>) -> Option<Family> {
+    family_of(device.vendor_id, device.product_id, &device.product, driver_id)
+}
+
+/// cable.js `deviceOfCard` + `familyOfCard`: a card's id is "vendor:product:serial" in decimal for
+/// a device it reads directly; the product name tells apart table entries that share an id.
+pub fn family_of_card(card: &Card) -> Option<Family> {
+    let parts: Vec<&str> = card.id.split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let vendor_id: u16 = parts[0].parse().ok()?;
+    let product_id: u16 = parts[1].parse().ok()?;
+    family_of(vendor_id, product_id, card.product.as_deref().unwrap_or(""), card.driver_id.as_deref())
+}
+
+/// One connected id that is (or may be) a card's device on its cable.
+#[derive(Debug, Clone)]
+pub struct CableMember<'a> {
+    pub device: &'a LogicalDevice,
+    pub driver_id: Option<&'static str>,
+    pub family: Family,
+}
+
+/// cable.js `cableMembers(card, cards, live)`: the connected ids that are this card's device on its
+/// cable: same family, not a route of any card, and this card the only one of its family, so two
+/// devices of one kind are never mixed up. Known cable ids come first.
+pub fn cable_members<'a>(card: &Card, cards: &[Card], live: &'a [(LogicalDevice, Option<&'static str>)]) -> Vec<CableMember<'a>> {
+    let Some(family) = family_of_card(card) else { return Vec::new() };
+    let same_family = cards.iter().filter(|c| !c.hidden && family_of_card(c).is_some_and(|f| f.key == family.key)).count();
+    if same_family != 1 {
+        return Vec::new();
+    }
+    let claimed: Vec<&str> = cards.iter().flat_map(|c| std::iter::once(c.id.as_str()).chain(c.links.iter().map(|l| l.id.as_str()))).collect();
+    let mut members: Vec<CableMember<'a>> = live
+        .iter()
+        .filter(|(d, _)| d.id != card.id && !claimed.contains(&d.id.as_str()))
+        .filter_map(|(d, driver_id)| {
+            let f = family_of_live(d, *driver_id)?;
+            (f.key == family.key && !f.companion && f.cable != Some(false)).then_some(CableMember { device: d, driver_id: *driver_id, family: f })
+        })
+        .collect();
+    members.sort_by_key(|m| m.family.cable != Some(true)); // stable: known cable ids first
+    members
+}
+
+/// cable.js `belongsToCard(device, driverId, cards)`: a connected id that belongs to a card as its
+/// cable identity (or comes with its receiver), so Add device can leave it out.
+pub fn belongs_to_card(vendor_id: u16, product_id: u16, product: &str, driver_id: Option<&str>, cards: &[Card]) -> bool {
+    let Some(family) = family_of(vendor_id, product_id, product, driver_id) else { return false };
+    if family.cable != Some(true) && !family.companion {
+        return false;
+    }
+    cards.iter().filter(|c| !c.hidden && family_of_card(c).is_some_and(|f| f.key == family.key)).count() == 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_and_same_driver_families() {
+        let f = family_of(0x3837, 0x6009, "MCHOSE V9 Turbo+ HEADSET", None).unwrap();
+        assert_eq!(f.key, "family:MCHOSE V9 Turbo+");
+        assert_eq!(f.cable, Some(true));
+        let f = family_of(0x3554, 0xf58a, "VXE", Some("kysona")).unwrap();
+        assert_eq!(f, fam("kysona:3554", None, false));
+        assert!(family_of(0x1234, 1, "", Some("playstation")).is_none());
+    }
+
+    #[test]
+    fn cable_members_need_a_lone_card_of_the_family() {
+        let mut card = Card::new("14391:24586:0123456789AB"); // 3837:600a
+        card.driver_id = Some("mchose".into());
+        let cable = crate::device::test_device(0x3837, 0x6009, "MCHOSE V9 Turbo+ HEADSET", &[]);
+        let chip = crate::device::test_device(0x3837, 0x6008, "V9 Turbo", &[]);
+        let live = vec![(cable, None), (chip, None)];
+        let members = cable_members(&card, std::slice::from_ref(&card), &live);
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].device.product_id, 0x6009);
+        assert!(belongs_to_card(0x3837, 0x6008, "V9 Turbo", None, std::slice::from_ref(&card)));
+        let two = vec![card.clone(), { let mut c = card.clone(); c.id = "14391:24586:x".into(); c }];
+        assert!(cable_members(&card, &two, &live).is_empty());
+    }
+}
