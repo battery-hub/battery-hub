@@ -12,6 +12,7 @@ pub fn icon_for(product: &str, driver_id: &str) -> &'static str {
         || p.contains("headphone")
         || p.contains("earbud")
         || p.contains("buds")
+        || razer_headset(&p)
     {
         return "headset";
     }
@@ -31,6 +32,12 @@ pub fn icon_for(product: &str, driver_id: &str) -> &'static str {
 }
 
 /// `/\bmx (master|anywhere)\b|\b(g|gpro) ?\d{3}\b/` on the lowercased name.
+/// icons.js `/\b(barracuda|blackshark|kraken|nari)\b/`: Razer headsets don't say "headset".
+fn razer_headset(p: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b(barracuda|blackshark|kraken|nari)\b").unwrap());
+    RE.is_match(p)
+}
+
 fn looks_like_mouse_model(p: &str) -> bool {
     static RE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\bmx (master|anywhere)\b|\b(g|gpro) ?\d{3}\b").unwrap());
@@ -75,6 +82,10 @@ mod tests {
         assert_eq!(icon_for("DualSense Wireless Controller", "playstation"), "controller");
         assert_eq!(icon_for("VXE NordicMouse 1K Dongle", "kysona"), "mouse");
         assert_eq!(icon_for("MCHOSE V9 Turbo+", "mchose"), "headset");
+        // test/tray-kinds 'Razer Barracuda X Chroma' (tabled): a headset by its name
+        assert_eq!(icon_for("Razer Barracuda X Chroma", "tabled"), "headset");
+        assert_eq!(icon_for("Razer BlackShark V3", "tabled"), "headset");
+        assert_eq!(icon_for("Narita mouse", ""), "mouse", "whole words only");
         assert_eq!(icon_for("MX Master 4", "system"), "mouse");
         assert_eq!(icon_for("G502 X", "hidpp"), "mouse");
         assert_eq!(icon_for("Something", "razer"), "plug");

@@ -119,6 +119,9 @@ impl Flyout {
 
     /// Hide it (on blur, Escape or a click on a row). With motion on, the page plays its exit first.
     pub fn hide(&self, app: &AppHandle, reduce_motion: bool) {
+        // flyout.js openAsked++: a panel still loading doesn't pop up after this (a tray
+        // double-click opens the app right after its first click asked for the panel).
+        self.state().pending = None;
         let Some(win) = app.get_webview_window(LABEL) else { return };
         if !win.is_visible().unwrap_or(false) {
             return;
@@ -200,9 +203,13 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let handle = app.clone();
     win.on_window_event(move |event| {
         if let tauri::WindowEvent::Focused(false) = event {
-            let state = handle.state::<crate::Shared>();
-            let reduce = state.setting_bool("reduceMotion");
-            state.flyout.hide(&handle, reduce);
+            // Only a panel on screen closes on blur. A new one gains and loses focus while its page
+            // loads (seen in the log), which must not cancel the open waiting for that page.
+            if handle.get_webview_window(LABEL).is_some_and(|w| w.is_visible().unwrap_or(false)) {
+                let state = handle.state::<crate::Shared>();
+                let reduce = state.setting_bool("reduceMotion");
+                state.flyout.hide(&handle, reduce);
+            }
         }
     });
     Ok(win)

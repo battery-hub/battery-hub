@@ -40,12 +40,14 @@ function estimateHoursLeft(history, currentCap) {
   return rate ? currentCap / rate : null;
 }
 
-// When the device was last on charge. Devices without a charging flag show up as a rise.
+// When the device was last on charge. Devices without a charging flag show up as a rise, but only
+// one bigger than a wobble: a battery reads a few points higher after resting, and a reading can
+// flip between two steps, neither of which is a charge (the same rule as drainRatePerHour).
 function lastChargedAt(history) {
   if (!history) return null;
   for (let i = history.length - 1; i >= 0; i--) {
     if (history[i].ch) return history[i].t;
-    if (i > 0 && history[i].c > history[i - 1].c) return history[i].t;
+    if (i > 0 && history[i].c - history[i - 1].c > WOBBLE) return history[i].t;
   }
   return null;
 }

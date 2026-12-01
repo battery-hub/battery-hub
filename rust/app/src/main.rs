@@ -240,27 +240,71 @@ fn create_main_window(app: &AppHandle, show: bool) {
     }
 }
 
-/// Opens the main window (tray menu, flyout, a second launch). It may have to build the window,
-/// which must not happen on the main thread (Tauri: building a window in an event handler or a
-/// sync command deadlocks on Windows), so the work runs on a thread of its own.
+/// Opens the main window (flyout, a second launch). It may have to build the window, which must
+/// not happen on the main thread (Tauri: building a window in an event handler or a sync command
+/// deadlocks on Windows), so the work runs on a thread of its own.
 fn show_window(app: &AppHandle) {
     *app.state::<Shared>().free_window_at.lock().unwrap() = None;
     let app = app.clone();
-    let spawned = std::thread::Builder::new().name("show-window".into()).spawn(move || {
-        static ONE: Mutex<()> = Mutex::new(());
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        match app.get_webview_window(MAIN) {
-            Some(w) => {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
-            None => create_main_window(&app, true),
-        }
-    });
+    let spawned = std::thread::Builder::new().name("show-window".into()).spawn(move || open_window(&app));
     if let Err(e) = spawned {
         applog::error(&format!("open window failed: {e}"));
     }
+}
+
+/// show_window's work; never on the main thread.
+fn open_window(app: &AppHandle) {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    *app.state::<Shared>().free_window_at.lock().unwrap() = None;
+    match app.get_webview_window(MAIN) {
+        Some(w) => {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+        None => create_main_window(app, true),
+    }
+}
+
+/// What a tray icon asks for (main.js tray.setHandlers).
+enum TrayAction {
+    /// A click: the panel above the tray.
+    Toggle(tauri::Rect),
+    /// A double-click or the menu's Open: close the panel the first click opened, open the app.
+    Open,
+}
+
+/// Runs tray actions in the order they came, on one thread of its own: building a window must not
+/// happen on the main thread, and one thread keeps a double-click's Open after its first click's
+/// panel, as in Electron, where both ran on the main process in turn.
+fn tray_action(app: &AppHandle, action: TrayAction) {
+    static TX: std::sync::OnceLock<Mutex<Sender<TrayAction>>> = std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<TrayAction>();
+        let app = app.clone();
+        let spawned = std::thread::Builder::new().name("tray-actions".into()).spawn(move || {
+            for action in rx {
+                let shared = app.state::<Shared>();
+                let reduce = shared.setting_bool("reduceMotion");
+                match action {
+                    TrayAction::Toggle(rect) => {
+                        let list = shared.tray.lock().unwrap().list();
+                        shared.flyout.toggle(&app, rect, list, reduce);
+                    }
+                    TrayAction::Open => {
+                        shared.flyout.hide(&app, reduce);
+                        open_window(&app);
+                    }
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            applog::error(&format!("tray actions failed: {e}"));
+        }
+        Mutex::new(tx)
+    });
+    let _ = tx.lock().unwrap().send(action);
 }
 
 fn quit_app(app: &AppHandle) {
@@ -859,23 +903,22 @@ fn main() {
             window_toggle_maximize,
         ])
         .on_menu_event(|app, event| match event.id().as_ref() {
-            tray::MENU_OPEN => show_window(app),
+            tray::MENU_OPEN => tray_action(app, TrayAction::Open),
             tray::MENU_QUIT => quit_app(app),
             _ => {}
         })
         .on_tray_icon_event(|app, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = event {
-                // The flyout may have to be built: not on the main thread (see flyout.rs).
-                let app = app.clone();
-                let spawned = std::thread::Builder::new().name("flyout".into()).spawn(move || {
-                    let shared = app.state::<Shared>();
-                    let reduce = shared.setting_bool("reduceMotion");
-                    let list = shared.tray.lock().unwrap().list();
-                    shared.flyout.toggle(&app, rect, list, reduce);
-                });
-                if let Err(e) = spawned {
-                    applog::error(&format!("flyout failed: {e}"));
+            // A click opens the small panel; a double-click opens the app itself. Electron's tray
+            // click is the button going down (WM_LBUTTONDOWN), and the second press of a
+            // double-click comes as WM_LBUTTONDBLCLK alone, so the panel opens once and the app's
+            // window takes over. Taking the button going up instead would add a click after the
+            // double-click and reopen the panel over the app.
+            match event {
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Down, rect, .. } => {
+                    tray_action(app, TrayAction::Toggle(rect));
                 }
+                TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => tray_action(app, TrayAction::Open),
+                _ => {}
             }
         })
         .setup(setup)

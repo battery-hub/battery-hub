@@ -201,6 +201,19 @@ pub(super) fn entries() -> Vec<Entry> {
             steps: vec![Step::new(epos_request(), epos_battery)],
             ..Entry::new("EPOS BTD 800", "headset", 0x1395, &[0x0382])
         },
+        // Checked on a real dongle: class 0x21 answers 02 02 60 .. 80 80 21 01 01 5f = 95%, and class
+        // 0x2a answers 00 in byte 13 off the cable and 01 on it (a sweep of 0x00-0x3f, only 0x2a moved).
+        Entry {
+            channel: Some(vec![Rule::page(0xff14).usage(0x01)]),
+            steps: vec![
+                razer_media_tek(0x80),
+                // 0x2a says "on the cable"; shown as charging even at 100%, as Logitech's full state is.
+                Step::new(razer_headset_request(0x2a, 0x80), |f, _, _| {
+                    (f.len() >= 14 && f[0] == 0x02 && f[10] == 0x2a && f[12] == 0x01 && f[13] <= 1).then(|| Part::charging(f[13] == 1))
+                }),
+            ],
+            ..Entry::new("Razer Barracuda X Chroma", "headset", 0x1532, &[0x0574])
+        },
         // Razer BlackShark V2 Pro (2020) and Nari: the Avnera exchange (HaloBattery
         // blackshark2020.py with real frames; Modzeleczek/RazerNariBatteryLevel). Reply FF 0F 05 FE
         // ...: byte 11 power state (09 charging, 06 charge complete), 12-13 millivolts big-endian, 0
@@ -512,7 +525,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 39);
+        assert_eq!(mine.len(), 40);
         for e in &mine {
             for &p in &e.product_ids {
                 let d = test_device(e.vendor_id, p, "", &[]);
@@ -538,14 +551,14 @@ mod tests {
             "SKN Ultra-Link 8K",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[38], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[39], "Lenovo Wireless VoIP Headset");
         let wired: Vec<&str> = mine.iter().filter(|e| e.wired).map(|e| e.name.as_str()).collect();
         assert_eq!(wired, ["HECATE G5 Max (cable)", "Corsair HS80 RGB, Virtuoso XT (cable)", "Corsair SABRE v3 PRO (cable)", "ASUS ROG Strix Go 2.4 (cable)"]);
         assert!(mine.iter().all(|e| e.wake.is_some() == e.name.starts_with("HECATE")));
         assert_eq!(entry(0x1b1c, 0x0a62).family.as_deref(), Some("Corsair HS80 RGB, Virtuoso XT"));
         assert_eq!(entry(0x35bb, 0xa211).family.as_deref(), Some("HECATE G5 Max"));
         let kinds = |k: &str| mine.iter().filter(|e| e.kind == k).count();
-        assert_eq!((kinds("mouse"), kinds("headset")), (7, 32));
+        assert_eq!((kinds("mouse"), kinds("headset")), (7, 33));
         // the step options the JS sets
         let s = &entry(0x1532, 0x0528).steps[0];
         assert_eq!((s.via, s.report_id, s.length, s.wait_ms, s.tries), (Via::Feature, 0xff, 64, Some(100), Some(5)));
@@ -695,6 +708,25 @@ mod tests {
         assert_eq!(parse(step, &b4), Some(OFFLINE));
         assert_eq!(parse(step, &[0xb6, 0xe2, 0x01, 0x01, 0x00]), None);
         assert_eq!(parse(step, &[0xb4, 0x06, 0x00]), None);
+    }
+
+    // test/protocols.test.js 'Razer Barracuda X Chroma reads level (0x21) and cable (0x2a) from its dongle'
+    #[test]
+    fn razer_barracuda_x_chroma_reads_level_and_cable() {
+        let barracuda = entry(0x1532, 0x0574);
+        assert_eq!(barracuda.name, "Razer Barracuda X Chroma");
+        // Captured from a real dongle: byte 8 is 0x80 here, 95% in byte 13.
+        let reply = [0x02, 0x02, 0x60, 0, 0, 0, 0x05, 0, 0x80, 0x80, 0x21, 0x01, 0x01, 0x5f];
+        assert_eq!(parse(&barracuda.steps[0], &frame(&reply)), Some(Part::level(95)));
+        let cable = |b: u8| frame(&[0x02, 0x02, 0x60, 0, 0, 0, 0x05, 0, 0x80, 0x80, 0x2a, 0x01, 0x01, b]);
+        assert_eq!(parse(&barracuda.steps[1], &cable(0)), Some(Part::charging(false)));
+        assert_eq!(parse(&barracuda.steps[1], &cable(1)), Some(Part::charging(true)));
+        assert_eq!(parse(&barracuda.steps[1], &frame(&reply)), None, "the battery reply isn't the cable's");
+        assert_eq!(parse(&barracuda.steps[1], &cable(2)), None);
+        let r = request(&barracuda.steps[1]);
+        assert_eq!(&r[..11], &[0x02, 0x00, 0x60, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x80, 0x2a], "razerHeadsetRequest(0x2a): domain 0x80");
+        let d = test_device(0x1532, 0x0574, "", &[(0x59, 1), (0xff13, 1), (0x0c, 1), (0x0b, 5), (0xff14, 1)]);
+        assert_eq!(crate::drivers::detect(&d).map(|drv| drv.id()), Some("tabled"));
     }
 
     // test/protocols.test.js 'Razer BlackShark V3 asks class 0x21 with the XOR byte and reads byte 13'
