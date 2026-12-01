@@ -269,6 +269,14 @@ mod tests {
     }
 
     #[test]
+    fn lamzu_0x37b0_mice_use_the_glorious_exchange() {
+        // protocols.test.js: LAMZU's second vendor id, on the 0xFFA0 + 0xFFFF layout
+        let lamzu = dev(0x37b0, 0x0001, &[(0xffa0, 1, -1), (0xffff, 1, -1)]);
+        assert_eq!(detect(&lamzu).map(|d| d.id()), Some("sinowealth"));
+        assert!(!Sinowealth.matches(&dev(0x37b0, 0x0001, &[(0xffff, 1, -1)])));
+    }
+
+    #[test]
     fn wlmouse_and_the_attack_shark_r5_ultra_use_0xffff_alone() {
         // mice-2026-11-27.test.js
         assert!(Sinowealth.matches(&dev(0x36a7, 0xa880, &[(0xffff, 0, 2)])));
