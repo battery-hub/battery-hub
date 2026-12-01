@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The dashboard and the flyout: Tauri's core (events) plus the app's own commands.",
+  "windows": ["main", "flyout"],
+  "permissions": ["core:default", "notification:default"]
+}

@@ -1,190 +1,846 @@
-// Battery Hub, Rust preview: one tray icon per connected device, like the Electron app's
-// "perDevice" tray mode, with the same pictures. A device that isn't connected has no icon
-// (as on the Electron branch upgrade-electron). No windows yet.
+// Battery Hub in Rust: the tray, the flyout and the dashboard window (the existing pages in
+// src/renderer, unchanged, talking to this back end through bridge.js). Port of src/main/main.js.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::collections::HashMap;
-use std::sync::mpsc::{self, Sender};
-use std::sync::Mutex;
-use std::time::Duration;
+mod applog;
+mod autostart;
+mod flyout;
+mod lang;
+mod tray;
 
-use hub_core::{DeviceState, Monitor, Status};
-use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-mod tray_images {
-    include!(concat!(env!("OUT_DIR"), "/tray_images.rs"));
+use hub_core::card::Card;
+use hub_core::notifier::{now_ms, stale_days_of, Alert, Notifier};
+use hub_core::poller::{self, Command, NoHeadsets, NoWindows, WindowsSource};
+use hub_core::store::Store;
+use hub_core::{drivers, LogicalDevice};
+use serde_json::{json, Map, Value};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, Theme, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
+
+/// window.batteryHub for the pages (see bridge.js).
+pub const BRIDGE: &str = include_str!("bridge.js");
+const MAIN: &str = "main";
+/// A window closed to the tray is kept this long, so reopening it soon is instant, then freed.
+const FREE_WINDOW_AFTER: Duration = Duration::from_secs(30);
+const STALE_CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
+/// Where the Electron app keeps its settings (%APPDATA%\battery-hub), taken over on first start.
+const ELECTRON_DIR: &str = "battery-hub";
+const DATA_DIR: &str = "battery-hub-rust";
+
+pub struct Shared {
+    pub store: Arc<Mutex<Store>>,
+    pub poller: Mutex<Option<Sender<Command>>>,
+    pub windows: Arc<dyn WindowsSource>,
+    pub notifier: Mutex<Notifier>,
+    pub tray: Mutex<tray::Tray>,
+    pub flyout: Mutex<flyout::Flyout>,
+    pub capture_cancelled: Arc<AtomicBool>,
+    pub quitting: AtomicBool,
+    /// When the hidden main window is freed.
+    pub free_window_at: Mutex<Option<Instant>>,
 }
 
-/// Same default as the Electron app (store.js pollIntervalSec).
-const POLL_INTERVAL: Duration = Duration::from_secs(60);
-const HUB_TRAY: &str = "hub";
+impl Shared {
+    fn send(&self, cmd: Command) {
+        if let Some(tx) = self.poller.lock().unwrap().as_ref() {
+            let _ = tx.send(cmd);
+        }
+    }
 
-/// Wakes the poller for "Refresh now".
-struct Refresh(Mutex<Sender<()>>);
+    fn settings(&self) -> Map<String, Value> {
+        self.store.lock().unwrap().settings()
+    }
 
-/// What each tray icon shows now, so unchanged icons aren't touched (shell icon calls stay rare).
-#[derive(Default)]
-struct Shown(Mutex<HashMap<String, String>>);
+    fn setting_bool(&self, key: &str) -> bool {
+        self.store.lock().unwrap().setting_bool(key)
+    }
 
-/// The picture file for a level, as tray.js imageFile() picks it.
-fn image_file(state: &DeviceState) -> String {
-    // tray.js: the device's type picture when it has one (trayShowType, on by default).
-    let prefix = if hub_core::icons::TRAY_KINDS.contains(&state.kind.as_str()) {
-        format!("tray-{}-", state.kind)
+    fn lang(&self) -> &'static str {
+        let setting = self.store.lock().unwrap().setting_str("language");
+        lang::resolve_language(&setting, &lang::system_locale())
+    }
+}
+
+/// Run `job` on the poller thread with the HID devices to itself, and wait for it (blocking).
+fn with_hid<T: Send + 'static>(app: &AppHandle, fresh: bool, job: impl FnOnce(&mut hub_core::Hid, &[LogicalDevice]) -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.state::<Shared>().send(Command::WithHid {
+        fresh,
+        job: Box::new(move |hid, live| {
+            let _ = tx.send(job(hid, live));
+        }),
+    });
+    rx.recv().ok()
+}
+
+fn devices_object(cards: &[Card]) -> Value {
+    Value::Object(cards.iter().map(|c| (c.id.clone(), c.to_value())).collect())
+}
+
+// ---- fanning a device update out (main.js broadcast) ----
+
+fn post(app: &AppHandle, alert: &Alert) {
+    let lang = app.state::<Shared>().lang();
+    let title = lang::translate(&alert.title, lang);
+    let body = lang::translate(&alert.body, lang);
+    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+        applog::error(&format!("notification failed: {e}"));
+    }
+}
+
+fn broadcast(app: &AppHandle, card: &Card) {
+    let _ = app.emit_to(MAIN, "battery-update", card.to_value());
+    let shared = app.state::<Shared>();
+    let settings = shared.settings();
+    let alerts = shared.notifier.lock().unwrap().check(card, &settings, now_ms());
+    for a in &alerts {
+        post(app, a);
+    }
+    if shared.setting_bool("trayEnabled") {
+        let info = tray::Info::of(card);
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let s = h.state::<Shared>();
+            let list = {
+                let mut tray = s.tray.lock().unwrap();
+                tray.update_device(&h, info);
+                tray.list()
+            };
+            s.flyout.lock().unwrap().update(&h, list);
+        });
+    }
+}
+
+fn cards_changed(app: &AppHandle, dropped: Option<&str>) {
+    if let Some(id) = dropped {
+        let shared = app.state::<Shared>();
+        shared.notifier.lock().unwrap().reset(id);
+        let id = id.to_string();
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let s = h.state::<Shared>();
+            let list = {
+                let mut tray = s.tray.lock().unwrap();
+                tray.remove_device(&h, &id);
+                tray.list()
+            };
+            s.flyout.lock().unwrap().update(&h, list);
+        });
+    }
+    let _ = app.emit_to(MAIN, "devices-changed", ());
+}
+
+/// main.js checkStaleReadings: old reading alerts for every saved device; the card keeps which
+/// reading was alerted, so a restart doesn't repeat it.
+fn check_stale_readings(app: &AppHandle) {
+    let shared = app.state::<Shared>();
+    let settings = shared.settings();
+    let cards = shared.store.lock().unwrap().devices();
+    for card in cards {
+        let found = shared.notifier.lock().unwrap().check_stale(&card, &settings, now_ms());
+        if let Some((alert, at)) = found {
+            post(app, &alert);
+            shared.store.lock().unwrap().upsert(&card.id, |c| c.stale_alerted_for = Some(at));
+        }
+    }
+}
+
+fn restart_poller(app: &AppHandle) {
+    app.state::<Shared>().send(Command::Restart);
+}
+
+// ---- windows ----
+
+fn theme_setting(app: &AppHandle) -> Option<Theme> {
+    match app.state::<Shared>().store.lock().unwrap().setting_str("theme").as_str() {
+        "dark" => Some(Theme::Dark),
+        "light" => Some(Theme::Light),
+        _ => None,
+    }
+}
+
+fn window_color(dark: bool) -> tauri::window::Color {
+    if dark {
+        tauri::window::Color(0x1f, 0x22, 0x26, 0xff)
     } else {
-        "tray-".into()
+        tauri::window::Color(0xec, 0xef, 0xf0, 0xff)
+    }
+}
+
+fn apply_theme(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let theme = theme_setting(app);
+        let _ = w.set_theme(theme);
+        let dark = theme.or_else(|| w.theme().ok()) == Some(Theme::Dark);
+        let _ = w.set_background_color(Some(window_color(dark)));
+    }
+}
+
+fn create_main_window(app: &AppHandle, show: bool) {
+    if app.get_webview_window(MAIN).is_some() {
+        return;
+    }
+    let theme = theme_setting(app);
+    let built = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+        .title("Battery Hub")
+        .inner_size(960.0, 660.0)
+        .min_inner_size(720.0, 500.0)
+        .decorations(false)
+        .shadow(true)
+        .visible(false)
+        .theme(theme)
+        .background_color(window_color(theme == Some(Theme::Dark)))
+        .initialization_script(BRIDGE)
+        .build();
+    let win = match built {
+        Ok(w) => w,
+        Err(e) => {
+            applog::error(&format!("window failed: {e}"));
+            return;
+        }
     };
-    match state.shown() {
-        None => format!("{prefix}offline.png"),
-        Some(r) if r.charging == Some(true) => format!("{prefix}charging.png"),
-        Some(r) => {
-            let bucket = ((r.capacity as f32 / 5.0).round() as u32 * 5).min(100);
-            format!("{prefix}{bucket}.png")
-        }
-    }
-}
-
-fn status_text(state: &DeviceState) -> String {
-    match state.shown() {
-        Some(r) if r.charging == Some(true) => format!("Charging, {}%", r.capacity),
-        Some(r) => format!("{}%", r.capacity),
-        None => "Not connected".into(),
-    }
-}
-
-fn image(file: &str) -> Image<'static> {
-    let bytes = tray_images::tray_png(file).or_else(|| tray_images::tray_png("tray-offline.png")).unwrap();
-    Image::from_bytes(bytes).expect("tray png")
-}
-
-fn menu(app: &AppHandle, lines: &[String]) -> tauri::Result<Menu<tauri::Wry>> {
-    let menu = Menu::new(app)?;
-    for (i, line) in lines.iter().enumerate() {
-        menu.append(&MenuItem::with_id(app, format!("info-{i}"), line, false, None::<&str>)?)?;
-    }
-    menu.append(&PredefinedMenuItem::separator(app)?)?;
-    menu.append(&MenuItem::with_id(app, "refresh", "Refresh now", true, None::<&str>)?)?;
-    menu.append(&MenuItem::with_id(app, "quit", "Quit Battery Hub (Rust preview)", true, None::<&str>)?)?;
-    Ok(menu)
-}
-
-fn on_menu(app: &AppHandle, id: &str) {
-    match id {
-        "quit" => app.exit(0),
-        "refresh" => {
-            let _ = app.state::<Refresh>().0.lock().unwrap().send(());
-        }
-        _ => {}
-    }
-}
-
-/// Create, change or remove tray icons so there's one per device, or one "hub" icon when there
-/// are none. Runs on the main thread.
-fn render(app: &AppHandle, states: Option<Vec<DeviceState>>) -> tauri::Result<()> {
-    let shown = app.state::<Shown>();
-    let mut shown = shown.0.lock().unwrap();
-
-    // (tray id, picture, tooltip, menu lines)
-    let wanted: Vec<(String, String, String, Vec<String>)> = match &states {
-        Some(list) if list.iter().any(|s| s.shown().is_some()) => list
-            .iter()
-            .filter(|s| s.shown().is_some())
-            .map(|s| {
-                let mut lines = vec![format!("{}: {}", s.name, status_text(s))];
-                if let Status::Off(why) = &s.status {
-                    lines.push(format!("Last level ({why})"));
+    apply_theme(app);
+    let h = app.clone();
+    win.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            let shared = h.state::<Shared>();
+            if shared.quitting.load(Ordering::SeqCst) {
+                return;
+            }
+            // Close-to-tray: hide instead of quitting while there is a tray to come back from.
+            if shared.setting_bool("closeToTray") && shared.setting_bool("trayEnabled") {
+                api.prevent_close();
+                if let Some(w) = h.get_webview_window(MAIN) {
+                    let _ = w.hide();
                 }
-                (format!("dev:{}", s.id), image_file(s), format!("{}: {}", s.name, status_text(s)), lines)
+                *shared.free_window_at.lock().unwrap() = Some(Instant::now() + FREE_WINDOW_AFTER);
+            } else {
+                quit_app(&h);
+            }
+        }
+    });
+    if show {
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+fn show_window(app: &AppHandle) {
+    *app.state::<Shared>().free_window_at.lock().unwrap() = None;
+    match app.get_webview_window(MAIN) {
+        Some(w) => {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+        None => create_main_window(app, true),
+    }
+}
+
+fn quit_app(app: &AppHandle) {
+    let shared = app.state::<Shared>();
+    shared.quitting.store(true, Ordering::SeqCst);
+    shared.flyout.lock().unwrap().destroy(app);
+    shared.windows.stop_watching();
+    shared.tray.lock().unwrap().destroy_all(app);
+    shared.send(Command::Stop);
+    app.exit(0);
+}
+
+// ---- IPC: devices ----
+
+#[tauri::command]
+async fn devices_list_live(app: AppHandle) -> Result<Vec<Value>, String> {
+    let windows = app.state::<Shared>().windows.clone();
+    let scan = std::thread::spawn(move || {
+        windows.scan();
+        windows.list()
+    });
+    let hid: Vec<Value> = tauri::async_runtime::spawn_blocking({
+        let app = app.clone();
+        move || {
+            with_hid(&app, true, |_hid, live| {
+                // A receiver split into its devices is offered as those devices, not as itself.
+                live.iter()
+                    .filter(|d| !d.expanded)
+                    .map(|d| {
+                        json!({
+                            "id": d.id, "serialNumber": d.serial, "vendorId": d.vendor_id, "productId": d.product_id,
+                            "product": d.product, "manufacturer": d.manufacturer, "channelCount": d.channels.len(),
+                            "suggestedDriver": drivers::detect(d).map(|x| x.id()),
+                        })
+                    })
+                    .collect()
             })
-            .collect(),
-        Some(_) => vec![(
-            HUB_TRAY.into(),
-            "tray-offline.png".into(),
-            "Battery Hub (Rust preview): no device connected".into(),
-            vec!["No supported device connected".into(), "Supported so far: DualSense, DualShock 4, VXE mice".into()],
-        )],
-        None => vec![(HUB_TRAY.into(), "tray-offline.png".into(), "Battery Hub: looking for devices…".into(), vec!["Looking for devices…".into()])],
-    };
-
-    // Drop icons that aren't wanted any more.
-    let keep: Vec<&String> = wanted.iter().map(|w| &w.0).collect();
-    let stale: Vec<String> = shown.keys().filter(|k| !keep.contains(k)).cloned().collect();
-    for id in stale {
-        app.remove_tray_by_id(&id);
-        shown.remove(&id);
-    }
-
-    for (id, file, tooltip, lines) in wanted {
-        let key = format!("{file}|{}", lines.join("|"));
-        match app.tray_by_id(&id) {
-            Some(tray) => {
-                let before = shown.get(&id).cloned().unwrap_or_default();
-                if before == key {
-                    continue;
-                }
-                if !before.starts_with(&format!("{file}|")) {
-                    tray.set_icon(Some(image(&file)))?;
-                }
-                tray.set_tooltip(Some(&tooltip))?;
-                tray.set_menu(Some(menu(app, &lines)?))?;
-            }
-            None => {
-                TrayIconBuilder::with_id(&id)
-                    .icon(image(&file))
-                    .tooltip(&tooltip)
-                    .menu(&menu(app, &lines)?)
-                    .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
-                    .build(app)?;
-            }
+            .unwrap_or_default()
         }
-        shown.insert(id, key);
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let from_windows: Vec<Value> = scan
+        .join()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| {
+            let source = match d.kind.as_str() {
+                "bluetooth" => "Bluetooth",
+                "xinput" => "Xbox wireless",
+                _ => "",
+            };
+            json!({ "id": d.id, "product": d.name, "manufacturer": source, "channelCount": 0, "suggestedDriver": "system" })
+        })
+        .collect();
+    let cards = app.state::<Shared>().store.lock().unwrap().devices();
+    let mut all: Vec<Value> = from_windows
+        .into_iter()
+        .chain(hid)
+        .filter(|d| {
+            let num = |k: &str| d.get(k).and_then(Value::as_u64).map(|v| v as u16);
+            !poller::is_claimed(
+                &cards,
+                d["id"].as_str().unwrap_or(""),
+                num("vendorId"),
+                num("productId"),
+                d["product"].as_str().unwrap_or(""),
+                d.get("serialNumber").and_then(Value::as_str),
+                d["suggestedDriver"].as_str(),
+            )
+        })
+        .collect();
+    // Supported devices first: nobody should have to hunt for them among hubs and receivers.
+    all.sort_by_key(|d| d["suggestedDriver"].is_null());
+    Ok(all)
+}
+
+#[tauri::command]
+fn devices_list_saved(state: State<Shared>) -> Value {
+    devices_object(&state.store.lock().unwrap().devices())
+}
+
+#[tauri::command]
+fn devices_add(app: AppHandle, payload: Value) -> Value {
+    let id = payload["id"].as_str().unwrap_or("").to_string();
+    let saved = app.state::<Shared>().store.lock().unwrap().upsert(&id, |c| {
+        c.driver_id = payload["driverId"].as_str().map(str::to_string);
+        c.profile = serde_json::from_value(payload["profile"].clone()).ok();
+        c.product = payload["product"].as_str().map(str::to_string);
+        c.manufacturer = payload["manufacturer"].as_str().map(str::to_string);
+        c.hidden = false;
+    });
+    restart_poller(&app);
+    saved.to_value()
+}
+
+#[tauri::command]
+fn devices_remove(app: AppHandle, id: String) -> bool {
+    let shared = app.state::<Shared>();
+    shared.store.lock().unwrap().remove(&id);
+    shared.notifier.lock().unwrap().reset(&id);
+    let list = {
+        let mut tray = shared.tray.lock().unwrap();
+        tray.remove_device(&app, &id);
+        tray.list()
+    };
+    shared.flyout.lock().unwrap().update(&app, list);
+    restart_poller(&app);
+    true
+}
+
+/// The tray icons and the flyout follow the cards' order.
+#[tauri::command]
+fn devices_reorder(app: AppHandle, ids: Vec<String>) -> Value {
+    let shared = app.state::<Shared>();
+    let saved = shared.store.lock().unwrap().reorder(&ids);
+    let list = {
+        let mut tray = shared.tray.lock().unwrap();
+        tray.set_orders(&app, &saved);
+        tray.list()
+    };
+    shared.flyout.lock().unwrap().update(&app, list);
+    devices_object(&saved)
+}
+
+#[tauri::command]
+fn devices_rename(app: AppHandle, id: String, name: Option<String>) -> Value {
+    let clean = name.unwrap_or_default().trim().to_string();
+    let saved = app.state::<Shared>().store.lock().unwrap().upsert(&id, |c| c.custom_name = (!clean.is_empty()).then_some(clean));
+    restart_poller(&app);
+    saved.to_value()
+}
+
+/// Custom device icon (null = the automatic one); the tray picture follows at once.
+#[tauri::command]
+fn devices_set_icon(app: AppHandle, id: String, icon: Option<String>) -> Value {
+    let shared = app.state::<Shared>();
+    let icon = icon.filter(|s| !s.is_empty());
+    let saved = shared.store.lock().unwrap().upsert(&id, |c| c.custom_icon = icon.clone());
+    let list = {
+        let mut tray = shared.tray.lock().unwrap();
+        tray.set_device_icon(&app, &id, icon);
+        tray.list()
+    };
+    shared.flyout.lock().unwrap().update(&app, list);
+    saved.to_value()
+}
+
+/// Old reading alert for one device: days its last reading may age (null = Settings).
+#[tauri::command]
+fn devices_set_stale_alert(app: AppHandle, id: String, days: Value) -> Value {
+    let value = stale_days_of(&days);
+    let saved = app.state::<Shared>().store.lock().unwrap().upsert(&id, |c| c.stale_alert_days = value);
+    check_stale_readings(&app);
+    saved.to_value()
+}
+
+/// Low battery level for one device (null = the level in Settings).
+#[tauri::command]
+fn devices_set_alert(state: State<Shared>, id: String, threshold: Value) -> Value {
+    let n = match &threshold {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        Value::Bool(b) => Some(*b as u8 as f64),
+        _ => None,
+    };
+    let value = n.filter(|n| !n.is_nan()).map(|n| hub_core::drivers::exchange::js_round(n).clamp(5.0, 95.0));
+    state.store.lock().unwrap().upsert(&id, |c| c.alert_threshold = value).to_value()
+}
+
+/// Hide a device without forgetting it: the poller skips hidden devices, so this also drops its
+/// tray icon and pending notification state.
+#[tauri::command]
+fn devices_set_hidden(app: AppHandle, id: String, hidden: bool) -> Value {
+    let shared = app.state::<Shared>();
+    let saved = shared.store.lock().unwrap().upsert(&id, |c| c.hidden = hidden);
+    if hidden {
+        shared.notifier.lock().unwrap().reset(&id);
+        shared.tray.lock().unwrap().remove_device(&app, &id);
     }
+    restart_poller(&app);
+    saved.to_value()
+}
+
+#[tauri::command]
+async fn devices_capture(app: AppHandle, id: String) -> Result<Value, String> {
+    let cancel = {
+        let shared = app.state::<Shared>();
+        shared.capture_cancelled.store(false, Ordering::SeqCst);
+        shared.capture_cancelled.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        with_hid(&app, false, move |hid, live| {
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(json!([]));
+            }
+            let device = live.iter().find(|d| d.id == id).cloned().ok_or_else(|| "device not connected".to_string())?;
+            capture(hid, &device, &cancel)
+        })
+        .unwrap_or_else(|| Err("the device reader stopped".into()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The calibration scan (inspector.rs); filled in when that port lands.
+fn capture(_hid: &mut hub_core::Hid, _device: &LogicalDevice, _cancel: &AtomicBool) -> Result<Value, String> {
+    Err("The calibration scan isn't in the Rust preview yet".into())
+}
+
+#[tauri::command]
+fn devices_cancel_capture(state: State<Shared>) -> bool {
+    state.capture_cancelled.store(true, Ordering::SeqCst);
+    true
+}
+
+#[tauri::command]
+async fn devices_poll_now(app: AppHandle) -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.state::<Shared>().send(Command::Poll { force: true, only: None, reply: Some(tx) });
+        rx.recv().unwrap_or_default().iter().map(Card::to_value).collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+// ---- IPC: settings ----
+
+#[tauri::command]
+fn settings_get(state: State<Shared>) -> Value {
+    Value::Object(state.settings())
+}
+
+#[tauri::command]
+fn settings_set(app: AppHandle, patch: Map<String, Value>) -> Value {
+    let shared = app.state::<Shared>();
+    let after = shared.store.lock().unwrap().set_settings(&patch);
+    let has = |k: &str| patch.contains_key(k);
+    let b = |k: &str| after.get(k).and_then(Value::as_bool).unwrap_or(false);
+
+    if has("theme") {
+        apply_theme(&app);
+    }
+    if has("launchAtLogin") || has("startMinimized") {
+        if let Err(e) = autostart::apply(b("launchAtLogin"), b("startMinimized")) {
+            applog::error(&format!("start with Windows failed: {e}"));
+        }
+    }
+    if has("pollIntervalSec") {
+        restart_poller(&app);
+    }
+    if has("notifyStale") || has("notifyStaleDays") {
+        check_stale_readings(&app);
+    }
+    if has("language") {
+        let lang = shared.lang();
+        shared.tray.lock().unwrap().set_lang(&app, lang);
+    }
+    if has("trayEnabled") {
+        if b("trayEnabled") {
+            restart_poller(&app);
+        } else {
+            shared.tray.lock().unwrap().destroy_all(&app);
+        }
+    }
+    if has("trayShowType") {
+        shared.tray.lock().unwrap().set_show_type(&app, b("trayShowType"));
+    }
+    if has("sortMode") {
+        let mode = after.get("sortMode").and_then(Value::as_str).unwrap_or("urgent").to_string();
+        let list = {
+            let mut tray = shared.tray.lock().unwrap();
+            tray.set_sort_mode(&app, &mode);
+            tray.list()
+        };
+        shared.flyout.lock().unwrap().update(&app, list);
+    }
+    if has("trayMode") {
+        let mode = after.get("trayMode").and_then(Value::as_str).unwrap_or("list").to_string();
+        let mut tray = shared.tray.lock().unwrap();
+        tray.set_mode(&app, &mode);
+        if !b("trayEnabled") {
+            tray.destroy_all(&app); // switching mode rebuilds icons; keep them off
+        }
+    }
+    Value::Object(after)
+}
+
+// ---- IPC: app ----
+
+#[tauri::command]
+fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// No updater in the preview yet: it answers like an unpackaged Electron build.
+#[tauri::command]
+fn app_check_updates() -> Value {
+    json!({ "status": "dev", "version": env!("CARGO_PKG_VERSION") })
+}
+
+#[tauri::command]
+fn app_install_update() {}
+
+#[tauri::command]
+fn app_open_external(url: String) -> Result<(), String> {
+    if !url.to_lowercase().starts_with("https://") {
+        return Ok(());
+    }
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn app_quit(app: AppHandle) {
+    quit_app(&app);
+}
+
+// ---- IPC: support (the Check for problems report and device reports come with their port) ----
+
+const NOT_YET: &str = "This isn't in the Rust preview yet. Use the Electron app for support reports.";
+
+#[tauri::command]
+fn support_run() -> Result<Value, String> {
+    Err(NOT_YET.into())
+}
+
+#[tauri::command]
+fn support_device_report(request: Value) -> Result<Value, String> {
+    let _ = request;
+    Err(NOT_YET.into())
+}
+
+#[tauri::command]
+fn support_works_report(id: String) -> Result<Value, String> {
+    let _ = id;
+    Err(NOT_YET.into())
+}
+
+/// Remembers that this PC opened a report on a piece of hardware, so it isn't sent again.
+#[tauri::command]
+fn support_mark_reported(state: State<Shared>, hardware: Value) {
+    let Some(hw) = hardware.as_str() else { return };
+    let valid = hw.len() == 9
+        && hw.as_bytes()[4] == b':'
+        && hw.chars().enumerate().all(|(i, c)| i == 4 || c.is_ascii_digit() || ('A'..='F').contains(&c));
+    if !valid {
+        return;
+    }
+    let mut store = state.store.lock().unwrap();
+    let mut reported = store.setting("reportedDevices").as_object().cloned().unwrap_or_default();
+    reported.insert(hw.to_string(), json!(now_ms()));
+    let mut patch = Map::new();
+    patch.insert("reportedDevices".into(), Value::Object(reported));
+    store.set_settings(&patch);
+}
+
+/// Reports without a GitHub account need the relay, which is off in this version (as in Electron).
+#[tauri::command]
+fn support_relay_available() -> bool {
+    false
+}
+
+#[tauri::command]
+fn support_send_direct(form: Value, hardware: Value) -> Result<Value, String> {
+    let _ = (form, hardware);
+    Err("Sending without a GitHub account isn't available".into())
+}
+
+#[tauri::command]
+fn support_my_reports() -> Value {
+    json!([])
+}
+
+#[tauri::command]
+fn support_reply(number: Value, text: Value) -> Result<Value, String> {
+    let _ = (number, text);
+    Err("Sending without a GitHub account isn't available".into())
+}
+
+// ---- IPC: flyout and window ----
+
+#[tauri::command]
+fn flyout_data(state: State<Shared>) -> Vec<tray::Info> {
+    state.flyout.lock().unwrap().current()
+}
+
+#[tauri::command]
+fn flyout_hide(app: AppHandle) {
+    let shared = app.state::<Shared>();
+    let reduce = shared.setting_bool("reduceMotion");
+    shared.flyout.lock().unwrap().hide(&app, reduce);
+}
+
+#[tauri::command]
+fn flyout_open_app(app: AppHandle) {
+    flyout_hide(app.clone());
+    show_window(&app);
+}
+
+#[tauri::command]
+fn window_minimize(window: tauri::WebviewWindow) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn window_close(window: tauri::WebviewWindow) {
+    let _ = window.close();
+}
+
+#[tauri::command]
+fn window_drag(window: tauri::WebviewWindow) {
+    let _ = window.start_dragging();
+}
+
+#[tauri::command]
+fn window_toggle_maximize(window: tauri::WebviewWindow) {
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    } else {
+        let _ = window.maximize();
+    }
+}
+
+// ---- start ----
+
+fn data_dir(app: &AppHandle) -> PathBuf {
+    let roaming = app.path().data_dir().unwrap_or_else(|_| std::env::temp_dir());
+    let dir = roaming.join(DATA_DIR);
+    let _ = std::fs::create_dir_all(&dir);
+    // First start: take over the Electron app's devices, names, alert levels and history.
+    let file = dir.join("battery-hub.json");
+    let electron = roaming.join(ELECTRON_DIR).join("battery-hub.json");
+    if !file.exists() && electron.exists() {
+        let _ = std::fs::copy(&electron, &file);
+    }
+    dir
+}
+
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = app.handle().clone();
+    let dir = data_dir(&handle);
+    applog::init(dir.join("battery-hub.log"));
+    applog::info(&format!("app ready (v{}, Rust)", env!("CARGO_PKG_VERSION")));
+
+    let store = Arc::new(Mutex::new(Store::open(&dir.join("battery-hub.json"))));
+    let (tray_mode, show_type, sort_mode, language, tray_enabled, start_minimized, login) = {
+        let s = store.lock().unwrap();
+        (
+            s.setting_str("trayMode"),
+            s.setting_bool("trayShowType"),
+            s.setting_str("sortMode"),
+            s.setting_str("language"),
+            s.setting_bool("trayEnabled"),
+            s.setting_bool("startMinimized"),
+            s.setting_bool("launchAtLogin"),
+        )
+    };
+    let lang = lang::resolve_language(&language, &lang::system_locale());
+    let windows: Arc<dyn WindowsSource> = Arc::new(NoWindows);
+    app.manage(Shared {
+        store: store.clone(),
+        poller: Mutex::new(None),
+        windows: windows.clone(),
+        notifier: Mutex::new(Notifier::new()),
+        tray: Mutex::new(tray::Tray::new("perDevice", show_type, &sort_mode, lang)),
+        flyout: Mutex::new(flyout::Flyout::default()),
+        capture_cancelled: Arc::new(AtomicBool::new(false)),
+        quitting: AtomicBool::new(false),
+        free_window_at: Mutex::new(None),
+    });
+    // tray.js setMode: in list mode the face shows at once, even with no devices.
+    if tray_enabled {
+        app.state::<Shared>().tray.lock().unwrap().set_mode(&handle, &tray_mode);
+    }
+    if let Err(e) = autostart::apply(login, start_minimized) {
+        applog::error(&format!("start with Windows failed: {e}"));
+    }
+
+    // The installer opens the window whatever the startup setting. Started hidden, there is no
+    // window until it is opened from the tray; without tray icons a hidden start would leave
+    // nothing to open it from.
+    let args: Vec<String> = std::env::args().collect();
+    let start_hidden = !args.iter().any(|a| a == "--show") && tray_enabled && (start_minimized || args.iter().any(|a| a == "--hidden"));
+    if !start_hidden {
+        create_main_window(&handle, true);
+    }
+
+    let on_update = {
+        let h = handle.clone();
+        Box::new(move |card: &Card| broadcast(&h, card))
+    };
+    let on_changed = {
+        let h = handle.clone();
+        Box::new(move |dropped: Option<&str>| cards_changed(&h, dropped))
+    };
+    let poller = poller::spawn(store, windows, Box::new(NoHeadsets), on_update, on_changed);
+    *app.state::<Shared>().poller.lock().unwrap() = Some(poller.tx.clone());
+    std::mem::forget(poller); // the thread lives as long as the app; quitting sends Stop
+
+    // A device with no reading sends no updates, so its old reading alert is checked on a clock;
+    // a hidden window and flyout are freed after a while.
+    let h = handle.clone();
+    std::thread::Builder::new().name("timers".into()).spawn(move || {
+        check_stale_readings(&h);
+        let mut last_stale = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let shared = h.state::<Shared>();
+            if shared.quitting.load(Ordering::SeqCst) {
+                return;
+            }
+            if last_stale.elapsed() >= STALE_CHECK_EVERY {
+                last_stale = Instant::now();
+                check_stale_readings(&h);
+            }
+            let free = shared.free_window_at.lock().unwrap().is_some_and(|t| Instant::now() >= t);
+            let h2 = h.clone();
+            let _ = h.run_on_main_thread(move || {
+                let s = h2.state::<Shared>();
+                if free {
+                    *s.free_window_at.lock().unwrap() = None;
+                    if let Some(w) = h2.get_webview_window(MAIN) {
+                        if !w.is_visible().unwrap_or(true) {
+                            let _ = w.destroy();
+                        }
+                    }
+                }
+                s.flyout.lock().unwrap().free_if_idle(&h2);
+            });
+        }
+    })?;
     Ok(())
 }
 
 fn main() {
-    let (refresh_tx, refresh_rx) = mpsc::channel::<()>();
-    tauri::Builder::default()
-        .manage(Refresh(Mutex::new(refresh_tx)))
-        .manage(Shown::default())
-        .setup(move |app| {
-            let handle = app.handle().clone();
-            render(&handle, None)?;
-            // The poller thread owns every HID handle (see hub-core's lib.rs).
-            std::thread::Builder::new().name("poller".into()).spawn(move || {
-                let mut monitor = match Monitor::new() {
-                    Ok(m) => m,
-                    Err(e) => {
-                        eprintln!("{e}");
-                        return;
-                    }
-                };
-                loop {
-                    let states = monitor.poll();
-                    let h = handle.clone();
-                    let _ = handle.run_on_main_thread(move || {
-                        if let Err(e) = render(&h, Some(states)) {
-                            eprintln!("tray update failed: {e}");
-                        }
-                    });
-                    match refresh_rx.recv_timeout(POLL_INTERVAL) {
-                        Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                    }
-                    while refresh_rx.try_recv().is_ok() {} // several clicks = one refresh
-                }
-            })?;
-            Ok(())
+    std::panic::set_hook(Box::new(|info| applog::line("FATAL", &format!("panic: {info}"))));
+    let app = tauri::Builder::default()
+        // a second launch just shows the running window
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app)))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![
+            devices_list_live,
+            devices_list_saved,
+            devices_add,
+            devices_remove,
+            devices_reorder,
+            devices_rename,
+            devices_set_icon,
+            devices_set_stale_alert,
+            devices_set_alert,
+            devices_set_hidden,
+            devices_capture,
+            devices_cancel_capture,
+            devices_poll_now,
+            settings_get,
+            settings_set,
+            app_version,
+            app_check_updates,
+            app_install_update,
+            app_open_external,
+            app_quit,
+            support_run,
+            support_device_report,
+            support_works_report,
+            support_mark_reported,
+            support_relay_available,
+            support_send_direct,
+            support_my_reports,
+            support_reply,
+            flyout_data,
+            flyout_hide,
+            flyout_open_app,
+            window_minimize,
+            window_close,
+            window_drag,
+            window_toggle_maximize,
+        ])
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            tray::MENU_OPEN => show_window(app),
+            tray::MENU_QUIT => quit_app(app),
+            _ => {}
         })
-        .build(tauri::generate_context!())
-        .expect("error while starting Battery Hub")
-        .run(|_app, event| {
-            // No windows: keep running until "Quit".
-            if let tauri::RunEvent::ExitRequested { api, code: None, .. } = event {
-                api.prevent_exit();
+        .on_tray_icon_event(|app, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = event {
+                let shared = app.state::<Shared>();
+                let reduce = shared.setting_bool("reduceMotion");
+                let list = shared.tray.lock().unwrap().list();
+                shared.flyout.lock().unwrap().toggle(app, rect, list, reduce);
             }
-        });
+        })
+        .setup(setup)
+        .build(tauri::generate_context!())
+        .expect("error while starting Battery Hub");
+    app.run(|_app, event| {
+        // With close-to-tray the window hides rather than closes: keep running in the tray.
+        if let RunEvent::ExitRequested { api, code: None, .. } = event {
+            api.prevent_exit();
+        }
+    });
 }

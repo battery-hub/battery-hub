@@ -1,12 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Battery Hub Rust preview",
-  "version": "0.1.0",
+  "productName": "Battery Hub",
+  "version": "0.2.0",
   "identifier": "io.github.battery-hub.rust-preview",
   "build": {
-    "frontendDist": "dist"
+    "frontendDist": "../../src/renderer"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [],
     "security": {
       "csp": null

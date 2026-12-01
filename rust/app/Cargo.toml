@@ -1,7 +1,7 @@
 [package]
 name = "battery-hub"
-description = "Battery Hub (Rust preview): battery levels of wireless devices in the Windows tray"
-version.workspace = true
+description = "Battery Hub: battery levels of wireless mice, keyboards, headsets and controllers"
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -12,8 +12,18 @@ path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+serde_json = "1"
 
 [dependencies]
 hub-core = { path = "../hub-core" }
 # custom-protocol: a plain `cargo build` makes the production app (no dev server).
 tauri = { version = "2", features = ["tray-icon", "image-png", "custom-protocol"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+regex = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry"] }

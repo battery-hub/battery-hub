@@ -1,0 +1,404 @@
+//! System-tray battery indicators (port of src/main/tray.js), in one of two modes:
+//!   "perDevice": one tray icon per connected device
+//!   "list":      a single icon whose face follows the battery that most needs attention; the
+//!                connected devices are listed in its tooltip and menu
+//! A device that isn't connected has no icon and no line, and the icons, lines and the flyout
+//! follow the cards' order. The pictures are the Electron app's pre-rendered PNGs.
+//!
+//! Runs on the main thread (Tauri's tray calls want it there).
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+use hub_core::card::Card;
+use hub_core::estimate::{mood_for, off_label, urgency_compare, TrayInfo};
+use hub_core::icons::{device_icon_name, TRAY_KINDS};
+use hub_core::Reading;
+use serde::Serialize;
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Wry};
+
+mod images {
+    include!(concat!(env!("OUT_DIR"), "/tray_images.rs"));
+}
+
+pub const MENU_OPEN: &str = "open";
+pub const MENU_QUIT: &str = "quit";
+
+/// What the tray (and the flyout) know about one device: tray.js `info`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Info {
+    pub id: String,
+    pub name: String,
+    pub capacity: Option<u8>,
+    pub charging: bool,
+    pub offline: bool,
+    pub off_label: Option<String>,
+    pub read_at: Option<f64>,
+    pub product: Option<String>,
+    pub driver_id: Option<String>,
+    pub custom_icon: Option<String>,
+    pub order: Option<f64>,
+}
+
+impl Info {
+    /// main.js broadcast(): the tray's view of an updated card.
+    pub fn of(card: &Card) -> Info {
+        let reading = card.last_reading;
+        Info {
+            id: card.id.clone(),
+            name: card.display_name(),
+            capacity: reading.map(|r| r.capacity),
+            charging: reading.is_some_and(|r| r.charging == Some(true)) && !card.is_offline(),
+            offline: card.is_offline(),
+            off_label: off_label(card).map(str::to_string),
+            read_at: card.last_reading_at,
+            product: card.product.clone(),
+            driver_id: card.driver_id.clone(),
+            custom_icon: card.custom_icon.clone(),
+            order: card.order,
+        }
+    }
+
+    fn shown(&self) -> bool {
+        !self.offline && self.capacity.is_some()
+    }
+
+    /// tray.js asCard, for the same urgency order as the cards.
+    fn as_card(&self) -> Card {
+        let mut c = Card::new(&self.id);
+        c.online = Some(!self.offline);
+        c.last_reading = self.capacity.map(|cap| Reading::new(cap, self.charging));
+        c.order = self.order;
+        c
+    }
+}
+
+struct Slot {
+    id: String,
+    key: Option<String>,
+    file: String,
+}
+
+pub struct Tray {
+    devices: HashMap<String, Info>,
+    mode: String,
+    show_type: bool,
+    sort_mode: String,
+    active: bool,
+    slots: Vec<Slot>,
+    next_slot: u32,
+    list_tray: Option<String>,
+    list_key: Option<String>,
+    /// tr(): the chosen language for the tray's words.
+    pub lang: &'static str,
+}
+
+impl Tray {
+    pub fn new(mode: &str, show_type: bool, sort_mode: &str, lang: &'static str) -> Self {
+        Tray {
+            devices: HashMap::new(),
+            mode: if mode == "list" { "list".into() } else { "perDevice".into() },
+            show_type,
+            sort_mode: if sort_mode == "manual" { "manual".into() } else { "urgent".into() },
+            active: true,
+            slots: Vec::new(),
+            next_slot: 0,
+            list_tray: None,
+            list_key: None,
+            lang,
+        }
+    }
+
+    fn tr(&self, text: &str) -> String {
+        crate::lang::translate(text, self.lang)
+    }
+
+    /// The cards' order (the dashboard sorts the same way), then the id.
+    fn ordered(&self) -> Vec<&Info> {
+        let mut list: Vec<&Info> = self.devices.values().collect();
+        list.sort_by(|a, b| {
+            let o = if self.sort_mode == "manual" {
+                a.order.unwrap_or(1e9).partial_cmp(&b.order.unwrap_or(1e9)).unwrap_or(Ordering::Equal)
+            } else {
+                urgency_compare(&a.as_card(), &b.as_card())
+            };
+            o.then_with(|| a.id.cmp(&b.id))
+        });
+        list
+    }
+
+    /// Every device, in the cards' order (the flyout lists them all, connected or not).
+    pub fn list(&self) -> Vec<Info> {
+        self.ordered().into_iter().cloned().collect()
+    }
+
+    fn status_text(&self, info: &Info) -> String {
+        match info.capacity {
+            Some(cap) if !info.offline => {
+                if info.charging {
+                    self.tr(&format!("Charging, {cap}%"))
+                } else {
+                    format!("{cap}%")
+                }
+            }
+            _ => self.tr(info.off_label.as_deref().unwrap_or("Not connected")),
+        }
+    }
+
+    fn kind_of(&self, info: &Info) -> Option<String> {
+        if !self.show_type {
+            return None;
+        }
+        let kind = device_icon_name(info.product.as_deref().unwrap_or(""), info.driver_id.as_deref().unwrap_or(""), info.custom_icon.as_deref());
+        TRAY_KINDS.contains(&kind.as_str()).then_some(kind)
+    }
+
+    pub fn update_device(&mut self, app: &AppHandle, info: Info) {
+        self.devices.insert(info.id.clone(), info);
+        self.active = true; // only called while the tray is on
+        self.render(app);
+    }
+
+    pub fn set_device_icon(&mut self, app: &AppHandle, id: &str, icon: Option<String>) {
+        if let Some(info) = self.devices.get_mut(id) {
+            info.custom_icon = icon;
+            self.render(app);
+        }
+    }
+
+    pub fn remove_device(&mut self, app: &AppHandle, id: &str) {
+        self.devices.remove(id);
+        self.render(app);
+    }
+
+    pub fn set_sort_mode(&mut self, app: &AppHandle, mode: &str) {
+        let m = if mode == "manual" { "manual" } else { "urgent" };
+        if self.sort_mode != m {
+            self.sort_mode = m.into();
+            self.render(app);
+        }
+    }
+
+    /// The user's own order after a drag on the dashboard.
+    pub fn set_orders(&mut self, app: &AppHandle, cards: &[Card]) {
+        for (id, info) in self.devices.iter_mut() {
+            if let Some(c) = cards.iter().find(|c| &c.id == id) {
+                info.order = c.order;
+            }
+        }
+        self.render(app);
+    }
+
+    pub fn set_show_type(&mut self, app: &AppHandle, on: bool) {
+        if self.show_type != on {
+            self.show_type = on;
+            if self.mode == "perDevice" {
+                self.render(app);
+            }
+        }
+    }
+
+    pub fn set_mode(&mut self, app: &AppHandle, mode: &str) {
+        let m = if mode == "list" { "list" } else { "perDevice" };
+        if self.mode != m {
+            self.mode = m.into();
+            self.destroy_trays(app);
+            self.render(app);
+        }
+    }
+
+    pub fn set_lang(&mut self, app: &AppHandle, lang: &'static str) {
+        if self.lang != lang {
+            self.lang = lang;
+            self.render(app);
+        }
+    }
+
+    /// The tray is turned off (or the app quits): no icons until the next device update.
+    pub fn destroy_all(&mut self, app: &AppHandle) {
+        self.active = false;
+        self.destroy_trays(app);
+    }
+
+    fn destroy_trays(&mut self, app: &AppHandle) {
+        for slot in self.slots.drain(..) {
+            let _ = app.remove_tray_by_id(&slot.id);
+        }
+        if let Some(id) = self.list_tray.take() {
+            let _ = app.remove_tray_by_id(&id);
+        }
+        self.list_key = None;
+    }
+
+    fn render(&mut self, app: &AppHandle) {
+        if !self.active {
+            return;
+        }
+        let result = if self.mode == "list" { self.render_list(app) } else { self.render_per_device(app) };
+        if let Err(e) = result {
+            crate::applog::error(&format!("tray update failed: {e}"));
+        }
+    }
+
+    fn menu(&self, app: &AppHandle, header: &[String], lines: &[String]) -> tauri::Result<Menu<Wry>> {
+        let menu = Menu::new(app)?;
+        for (i, label) in header.iter().enumerate() {
+            menu.append(&MenuItem::with_id(app, format!("head-{i}"), label, false, None::<&str>)?)?;
+        }
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+        if !lines.is_empty() {
+            for (i, line) in lines.iter().enumerate() {
+                menu.append(&MenuItem::with_id(app, format!("line-{i}"), line, false, None::<&str>)?)?;
+            }
+            menu.append(&PredefinedMenuItem::separator(app)?)?;
+        }
+        menu.append(&MenuItem::with_id(app, MENU_OPEN, self.tr("Open Battery Hub"), true, None::<&str>)?)?;
+        menu.append(&MenuItem::with_id(app, MENU_QUIT, self.tr("Quit Battery Hub"), true, None::<&str>)?)?;
+        Ok(menu)
+    }
+
+    // ---- per-device mode ----
+
+    fn make_slot(&mut self, app: &AppHandle) -> tauri::Result<Slot> {
+        let id = format!("slot-{}", self.next_slot);
+        self.next_slot += 1;
+        TrayIconBuilder::with_id(&id).icon(image("mood-full@2x.png")).show_menu_on_left_click(false).build(app)?;
+        Ok(Slot { id, key: None, file: "mood-full@2x.png".into() })
+    }
+
+    fn render_per_device(&mut self, app: &AppHandle) -> tauri::Result<()> {
+        let shown: Vec<Info> = self.ordered().into_iter().filter(|i| i.shown()).cloned().collect();
+        let want = shown.len().max(1);
+        // The newest, leftmost icons go first; the others keep their places.
+        while self.slots.len() > want {
+            let slot = self.slots.pop().unwrap();
+            let _ = app.remove_tray_by_id(&slot.id);
+        }
+        while self.slots.len() < want {
+            let slot = self.make_slot(app)?;
+            self.slots.push(slot);
+        }
+        // Windows puts each new icon left of the others: left to right is newest to oldest, so the
+        // first card gets the leftmost icon.
+        let n = self.slots.len();
+        for i in 0..n {
+            let slot_index = n - 1 - i;
+            match shown.get(i) {
+                Some(info) => self.paint_device(app, slot_index, info)?,
+                None => self.paint_app(app, slot_index)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn paint_device(&mut self, app: &AppHandle, slot_index: usize, info: &Info) -> tauri::Result<()> {
+        let file = image_file(info.capacity, info.charging, false, self.kind_of(info).as_deref());
+        // The tooltip and menu show the exact level, which changes within one 5% picture.
+        let status = self.status_text(info);
+        let key = format!("{file}|{}|{status}", info.name);
+        if self.slots[slot_index].key.as_deref() == Some(key.as_str()) {
+            return Ok(());
+        }
+        let menu = self.menu(app, &[info.name.clone(), status.clone()], &[])?;
+        let slot = &mut self.slots[slot_index];
+        if let Some(tray) = app.tray_by_id(&slot.id) {
+            if slot.file != file {
+                tray.set_icon(Some(image(&file)))?;
+            }
+            tray.set_tooltip(Some(format!("{}: {status}", info.name)))?;
+            tray.set_menu(Some(menu))?;
+        }
+        slot.key = Some(key);
+        slot.file = file;
+        Ok(())
+    }
+
+    /// With no device connected, one Battery Hub icon stays, so the app can always be opened.
+    fn paint_app(&mut self, app: &AppHandle, slot_index: usize) -> tauri::Result<()> {
+        let key = format!("app|{}|{}", self.tr("Open Battery Hub"), self.tr("Quit Battery Hub"));
+        if self.slots[slot_index].key.as_deref() == Some(key.as_str()) {
+            return Ok(());
+        }
+        let menu = self.menu(app, &["Battery Hub".to_string()], &[])?;
+        let slot = &mut self.slots[slot_index];
+        if let Some(tray) = app.tray_by_id(&slot.id) {
+            if slot.file != "mood-full@2x.png" {
+                tray.set_icon(Some(image("mood-full@2x.png")))?;
+            }
+            tray.set_tooltip(Some("Battery Hub"))?;
+            tray.set_menu(Some(menu))?;
+        }
+        slot.key = Some(key);
+        slot.file = "mood-full@2x.png".into();
+        Ok(())
+    }
+
+    // ---- single-list mode ----
+
+    fn render_list(&mut self, app: &AppHandle) -> tauri::Result<()> {
+        let list: Vec<Info> = self.ordered().into_iter().filter(|i| i.shown()).cloned().collect();
+        let mood = mood_for(&list.iter().map(|i| TrayInfo { capacity: i.capacity, charging: i.charging, offline: i.offline }).collect::<Vec<_>>());
+        let lines: Vec<String> = list.iter().map(|d| format!("{}: {}", d.name, self.status_text(d))).collect();
+        let key = format!("{mood}|{}|{}|{}", lines.join("\u{1}"), self.tr("Open Battery Hub"), self.tr("Quit Battery Hub"));
+        if self.list_tray.is_some() && self.list_key.as_deref() == Some(key.as_str()) {
+            return Ok(());
+        }
+        let file = format!("mood-{mood}@2x.png");
+        let menu = self.menu(app, &["Battery Hub".to_string()], &lines)?;
+        let tooltip = std::iter::once("Battery Hub".to_string()).chain(lines.iter().cloned()).collect::<Vec<_>>().join("\n");
+        match self.list_tray.as_ref().and_then(|id| app.tray_by_id(id)) {
+            Some(tray) => {
+                tray.set_icon(Some(image(&file)))?;
+                tray.set_tooltip(Some(tooltip))?;
+                tray.set_menu(Some(menu))?;
+            }
+            None => {
+                TrayIconBuilder::with_id("list").icon(image(&file)).tooltip(tooltip).menu(&menu).show_menu_on_left_click(false).build(app)?;
+                self.list_tray = Some("list".into());
+            }
+        }
+        self.list_key = Some(key);
+        Ok(())
+    }
+}
+
+/// tray.js imageFile(): the picture for a level, with the device type when it has one.
+pub fn image_file(fill: Option<u8>, charging: bool, offline: bool, kind: Option<&str>) -> String {
+    let prefix = match kind {
+        Some(k) => format!("tray-{k}-"),
+        None => "tray-".into(),
+    };
+    match fill {
+        _ if offline => format!("{prefix}offline.png"),
+        None => format!("{prefix}offline.png"),
+        Some(_) if charging => format!("{prefix}charging.png"),
+        Some(f) => {
+            let bucket = ((hub_core::drivers::exchange::js_round(f as f64 / 5.0) as u32) * 5).min(100);
+            format!("{prefix}{bucket}.png")
+        }
+    }
+}
+
+fn image(file: &str) -> Image<'static> {
+    let bytes = images::tray_png(file).or_else(|| images::tray_png("tray-offline.png")).expect("tray picture");
+    Image::from_bytes(bytes).expect("tray png")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_like_tray_js() {
+        assert_eq!(image_file(Some(52), false, false, Some("mouse")), "tray-mouse-50.png");
+        assert_eq!(image_file(Some(53), false, false, None), "tray-55.png");
+        assert_eq!(image_file(Some(53), true, false, Some("headset")), "tray-headset-charging.png");
+        assert_eq!(image_file(None, false, false, Some("pen")), "tray-pen-offline.png");
+        assert!(images::tray_png("tray-plug-100.png").is_some());
+        assert!(images::tray_png("mood-sleep@2x.png").is_some());
+    }
+}
