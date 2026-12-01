@@ -279,6 +279,7 @@ pub fn run_steps<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, entry: &En
     for step in steps {
         match run_step(hid, channel, step, product_id, &reading)? {
             Part::Offline => return Err(format!("{} is off", entry.kind)),
+            Part::Fail(message) => return Err(message),
             Part::Fields(fields) => reading.merge(&fields),
         }
     }
@@ -716,6 +717,21 @@ mod tests {
         let mut volt = Fake { reads: VecDeque::from([vec![], vec![0x11, 9]]), ..Default::default() };
         let mv = entry_of(vec![Step::new(vec![0x11], |f, _, _| (f.first() == Some(&0x11)).then(|| Fields::level(f[1]).with_voltage(3700).into()))]);
         assert_eq!(run_steps(&mut volt, &channel("volt", 0xff00, 1, 0), &mv, &mv.steps, 1), Ok(Reading::level(9).with_voltage(3700)));
+    }
+
+    #[test]
+    fn a_parse_that_throws_fails_the_read_with_its_message_and_no_fallback() {
+        // JS: an Error thrown in parse leaves the exchange at once; it is not a timeout, so the
+        // fallback steps don't run, and readBattery reports it as it is.
+        let mut dev = Fake { answer: Some(vec![0x20, 0x01, 0x00, 0x00]), ..Default::default() };
+        let entry = Entry {
+            steps: vec![Step::new(vec![0x20, 0x01], |f, _, _| (f.first() == Some(&0x20)).then(|| Part::fail("no level over the dongle")))],
+            fallback_steps: Some(vec![Step::new(vec![0x05, 0x01], |_, _, _| Some(Part::level(1)))]),
+            ..Entry::new("Thrower", "keyboard", 0x0c45, &[0xfdfd])
+        };
+        let d = device(0x0c45, 0xfdfd, "K", &[(0xff60, 0x61, 3, "throw-a")]);
+        assert_eq!(read_entry(&mut dev, &d, &entry), Err("no level over the dongle".into()));
+        assert_eq!(dev.writes(), [vec![0x20, 0x01]]);
     }
 
     #[test]

@@ -15,13 +15,47 @@ fn aula_20_01() -> Vec<u8> {
     r
 }
 
-/// The 20 01 00 <level> answer, a level above 100 counted as 100 (AULA F108 Pro, AJAZZ AK820 Pro).
+/// The 20 01 00 <level> answer, a level above 100 counted as 100 (AULA F108 Pro).
 fn aula_20_01_capped(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     (f.len() >= 4 && f[0] == 0x20 && f[1] == 0x01 && f[2] == 0x00 && f[3] >= 1).then(|| Part::level(f[3].min(100)))
 }
 
 /// GET_DEVICE_INFO 55 10 reply, first packet (address 0): level info[17] (byte 25), charging
 /// info[18] == 1 (byte 26). AULA MINI60 HE and the SONiX 0c45:fefc receiver.
+/// The AK820 Pro's 20 01 00 <level> answer: level 0 is what its dongle gives (also to AJAZZ's own
+/// app), said as it is; above 100 counts as 100.
+fn ak820_pro_level(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    if f.len() < 4 || f[0] != 0x20 || f[1] != 0x01 || f[2] != 0x00 {
+        return None;
+    }
+    if f[3] == 0 {
+        return Some(Part::fail("keyboard gives no battery level over its 2.4 GHz dongle (Bluetooth shows it)"));
+    }
+    Some(Part::level(f[3].min(100)))
+}
+
+/// VGN V4 / BY Tech getBatteryStatus: report 9, 64 bytes, 87 00 00 01 00 00, the last byte 255
+/// minus the sum of the bytes before it (report id included) = 0x6E.
+fn bytech_87_request() -> Vec<u8> {
+    let mut r = pad(&[0x09, 0x87, 0x00, 0x00, 0x01, 0x00, 0x00], 64);
+    let sum: u32 = r[..63].iter().map(|&b| u32::from(b)).sum();
+    r[63] = (0xff - sum % 256) as u8;
+    r
+}
+
+/// The answer (after an optional report id 9): 87 00 .. 01 00, a length 2-56, the level 1-100 and a
+/// flags byte whose high nibble set means charging.
+fn bytech_87_level(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    let o = usize::from(f.first() == Some(&0x09));
+    if f.len() < o + 8 || f[o] != 0x87 || f[o + 1] != 0 || f[o + 3] != 0x01 || f[o + 4] != 0 {
+        return None;
+    }
+    if !(2..=56).contains(&f[o + 5]) || !(1..=100).contains(&f[o + 6]) {
+        return None;
+    }
+    Some(Part::new(f[o + 6], f[o + 7] & 0xf0 != 0))
+}
+
 fn device_info_first(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     (f.len() > 26 && f[0] == 0x55 && f[1] == 0x10 && f[3] == 0 && f[4] == 0 && (1..=100).contains(&f[25]))
         .then(|| Part::new(f[25], f[26] == 1))
@@ -219,12 +253,28 @@ pub(super) fn entries() -> Vec<Entry> {
         // state. The routine that sends it (the same code as in AULA's F108 Pro driver, from the same
         // maker; checked in both) puts the sum of the bytes at byte 32, writes 33 bytes and takes only an
         // answer that starts 20 01 00, as Battery Hub 2.0.10 did. On interface 3, the FF60 collection
-        // first. Not confirmed on hardware: in #314 the keyboard never answered (AJAZZ's app also gets
-        // nothing while the keyboard is asleep or not linked to the dongle).
+        // first. On the units seen so far the dongle answers 20 01 00 with level 0, also to AJAZZ's own
+        // app (two owners' USB captures, Wireless-Device-Battery-Monitor #774 and #883; the app then
+        // shows only a bars icon): that answer is said as it is (#314, #333, #334), not as a keyboard
+        // that doesn't answer. Over Bluetooth Windows has the level (#334). A level above 0 is shown.
         Entry {
             channel: Some(vec![Rule::page(0xff60).interface(3), Rule::any().interface(3)]),
-            steps: vec![Step::new(aula_20_01(), aula_20_01_capped)],
+            steps: vec![Step::new(aula_20_01(), ak820_pro_level)],
             ..Entry::new("AJAZZ AK820 Pro (2.4G dongle)", "keyboard", 0x0c45, &[0xfdfd])
+        },
+        // VGN V98Pro V4 keyboards on their 2.4G dongles 391d:2a03 (8K), 2a04 (issue #331), TIMI 2a0a.
+        // VGN HUB (drive.vgnlab.com.cn) lists them as "bykeyboard" on 0xFF60/0x61 and reads them with
+        // its BY Tech SDK (vendor-bytech, obfuscated): getBatteryStatus, command 0x87, as MyFinder
+        // decoded it from that SDK (myfinder-device-battery vgn_v4_keyboard.py; facts only): report 9,
+        // 64 bytes, 87 00 00 01 00 00, the last byte 255 minus the sum of the bytes before it (report id
+        // included); the answer echoes 87 00 .. 01 00, then a length, the level and a flags byte (high
+        // nibble set = charging). The owner's scan showed report 9 on this collection with an FE frame,
+        // the SDK's own notice. Asked directly here; some dongles may want the SDK's 8K framing (0x66
+        // packets) instead. Not confirmed on hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0xff60).usage(0x61)]),
+            steps: vec![Step::new(bytech_87_request(), bytech_87_level)],
+            ..Entry::new("VGN V98Pro V4 (2.4G dongle)", "keyboard", 0x391d, &[0x2a03, 0x2a04, 0x2a0a])
         },
         // AJAZZ AF82 on its 2.4G dongle (05ac:024f, product "2.4G", maker DaKai; issue #81): as AJAZZ's
         // own web driver reads it (ajazz.mkbms.cn, the AF82 page of a-jazz.com links it): it opens the
@@ -468,6 +518,7 @@ mod tests {
                 "AULA F108 Pro (dongle)",
                 "AULA, EWEADN keyboards (SONiX 2.4G receiver)",
                 "AJAZZ AK820 Pro (2.4G dongle)",
+                "VGN V98Pro V4 (2.4G dongle)",
                 "AJAZZ AF82 (2.4G dongle)",
                 "AULA MINI60 HE",
                 "AJAZZ AK820 MAX, AULA F87 Pro (SONiX 2.4G receiver)",
@@ -730,9 +781,43 @@ mod tests {
         assert_eq!(parse(&[0x20, 0x01, 0x00, 55], 0xfdfd, &p()), Some(Part::level(55)));
         assert_eq!(parse(&[0x20, 0x00, 0x05, 55], 0xfdfd, &p()), None, "the answer must start 20 01 00");
         assert_eq!(parse(&[0x20, 0x01, 0x00, 180], 0xfdfd, &p()), Some(Part::level(100)));
-        assert_eq!(parse(&[0x20, 0x01, 0x00, 0], 0xfdfd, &p()), None);
+        assert_eq!(
+            parse(&[0x20, 0x01, 0x00, 0], 0xfdfd, &p()),
+            Some(Part::fail("keyboard gives no battery level over its 2.4 GHz dongle (Bluetooth shows it)")),
+            "level 0 is what the dongle gives, also to AJAZZ's app"
+        );
         assert_eq!(parse(&[0, 0, 0, 0], 0xfdfd, &p()), None);
         assert_eq!(req(&get(0x0c45, 0xfefe, "").steps[0]).last(), Some(&33), "the AULA receiver keeps its checksum");
+    }
+
+    // test/check-1201b 'VGN V98Pro V4 dongle 391d:2a04: BY Tech getBatteryStatus 87 on report 9 (#331)'
+    #[test]
+    fn vgn_v98pro_v4_dongle() {
+        let vgn = get(0x391d, 0x2a04, "");
+        assert_eq!(vgn.name, "VGN V98Pro V4 (2.4G dongle)");
+        for pid in [0x2a03, 0x2a0a] {
+            assert_eq!(get(0x391d, pid, "").name, vgn.name);
+        }
+        let r = req(&vgn.steps[0]);
+        assert_eq!(r.len(), 64);
+        assert_eq!(r[..7], [0x09, 0x87, 0, 0, 1, 0, 0]);
+        assert_eq!(r[63], 0x6e, "255 minus the sum, report id included");
+        let parse = &vgn.steps[0].parse;
+        let reply = |lvl: u8, flags: u8| {
+            let mut f = vec![0x09, 0x87, 0x00, 0x00, 0x01, 0x00, 0x02, lvl, flags];
+            f.resize(64, 0);
+            f
+        };
+        assert_eq!(parse(&reply(46, 0x00), 0x2a04, &p()), Some(Part::new(46, false)));
+        assert_eq!(parse(&reply(46, 0x10), 0x2a04, &p()), Some(Part::new(46, true)));
+        assert_eq!(parse(&r, 0x2a04, &p()), None, "the request itself (length 0) is not a reading");
+        let mut notice = vec![0x09, 0xfe, 0x02, 0x01];
+        notice.resize(64, 0);
+        assert_eq!(parse(&notice, 0x2a04, &p()), None, "the FE notice from the scan");
+        assert_eq!(parse(&[0x87, 0x00, 0x00, 0x01, 0x00, 0x02, 0x5a, 0x00], 0x2a04, &p()), Some(Part::new(90, false)), "without the report id");
+        assert_eq!(parse(&[0x09, 0x87, 0x00, 0x00, 0x01, 0x00, 0x02], 0x2a04, &p()), None, "too short");
+        let ch = vgn.channel.as_ref().unwrap();
+        assert_eq!((ch[0].usage_page, ch[0].usage), (Some(0xff60), UsageRule::Is(0x61)));
     }
 
     // test/check-1201b 'AJAZZ AF82 on 05ac:024f reads 55 AA 80 as AJAZZ mkbms driver does, trying report ids'

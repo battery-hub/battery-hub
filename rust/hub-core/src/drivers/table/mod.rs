@@ -31,11 +31,14 @@ mod devices2;
 mod devices3;
 mod devices4;
 
-/// What the JS parse returned: `{ offline: true }`, or fields to merge (`{}` = `Fields::default()`).
+/// What the JS parse returned: `{ offline: true }`, or fields to merge (`{}` = `Fields::default()`),
+/// or `Fail` for a parse that threw: the answer is understood and the read fails with that message
+/// (tabled.js lets the error out of the exchange at once).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Part {
     Offline,
     Fields(Fields),
+    Fail(String),
 }
 
 impl Part {
@@ -64,10 +67,15 @@ impl Part {
         matches!(self, Part::Offline)
     }
 
-    /// The fields, or `None` for `Offline`.
+    /// JS `throw new Error(message)` inside a parse.
+    pub fn fail(message: impl Into<String>) -> Self {
+        Part::Fail(message.into())
+    }
+
+    /// The fields, or `None` for `Offline` and `Fail`.
     pub fn fields(&self) -> Option<&Fields> {
         match self {
-            Part::Offline => None,
+            Part::Offline | Part::Fail(_) => None,
             Part::Fields(f) => Some(f),
         }
     }
