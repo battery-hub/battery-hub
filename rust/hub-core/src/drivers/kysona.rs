@@ -804,6 +804,16 @@ mod tests {
     }
 
     #[test]
+    fn no_mouse_answers_with_a_wrong_checksum_are_ignored() {
+        let mut fake = Fake::default();
+        let d = mouse("k-badsum");
+        let mut corrupt = status_off();
+        corrupt[16] = 0xd0;
+        script(&mut fake, "k-badsum", vec![vec![], corrupt.clone(), corrupt, reply(73, 0)]);
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 73);
+    }
+
+    #[test]
     fn a_battery_answer_wins_over_a_stale_no_mouse() {
         let mut fake = Fake::default();
         let d = mouse("k-stale");

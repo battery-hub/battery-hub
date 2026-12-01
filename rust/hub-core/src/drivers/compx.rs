@@ -352,6 +352,10 @@ mod tests {
         assert_eq!(parse_frame(&SESSION), None, "our own session request echoed back");
         assert_eq!(parse_frame(&real[..19]), None, "too short");
         assert_eq!(parse_frame(&[]), None);
+        // a longer input report is read by its first 20 bytes, as the JS does
+        let mut long = real.clone();
+        long.extend([0xaa; 12]);
+        assert_eq!(parse_frame(&long), reading(95, false));
         let mut other = real.clone();
         other[0] = 0x14;
         assert_eq!(parse_frame(&with_sum(other)), None);
