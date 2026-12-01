@@ -5,6 +5,7 @@
 //! Layout (this split exists so the table can be ported in parallel without conflicts):
 //! - `mod.rs` (this file): the data model shared by everything below, `find`, `devices()`.
 //! - `helpers.rs`: table.js lines 1-470 (OFFLINE, evisionPower, hidppVoltageStep, bragiStep, ...).
+//!   Its top has the guide for writing entries.
 //! - `devices1.rs` .. `devices4.rs`: the `DEVICES` entries, in table.js order, split in four
 //!   consecutive runs. `devices()` concatenates them in that order; order matters because
 //!   `find` returns the first match (entries with a `product` pattern come before same-id ones).
@@ -14,6 +15,9 @@
 //!     fallbackSteps?, fallbackOnRefusal?, wake? }
 //! A step's `parse(frame, productId, reading)` returns null (keep waiting), {} or fields to merge
 //! into the reading, or OFFLINE ({ offline: true }). Here it returns `Option<Part>`.
+//!
+//! Besides the types, this file has small builders (`Entry::new`, `Step::feature`, `Rule::page`,
+//! `Part::new`, `re`, ...) so an entry reads close to its JS object; see helpers.rs.
 
 use std::collections::HashMap;
 
@@ -34,6 +38,47 @@ pub enum Part {
     Fields(Fields),
 }
 
+impl Part {
+    /// JS `{}`: the answer is there and adds nothing (a link check that passed).
+    pub fn empty() -> Self {
+        Part::Fields(Fields::default())
+    }
+
+    /// JS `{ capacity }`.
+    pub fn level(capacity: u8) -> Self {
+        Part::Fields(Fields::level(capacity))
+    }
+
+    /// JS `{ capacity, charging }`.
+    pub fn new(capacity: u8, charging: bool) -> Self {
+        Part::Fields(Fields::new(capacity, charging))
+    }
+
+    /// JS `{ charging }`.
+    pub fn charging(charging: bool) -> Self {
+        Part::Fields(Fields::charging(charging))
+    }
+
+    /// JS `part.offline`.
+    pub fn is_offline(&self) -> bool {
+        matches!(self, Part::Offline)
+    }
+
+    /// The fields, or `None` for `Offline`.
+    pub fn fields(&self) -> Option<&Fields> {
+        match self {
+            Part::Offline => None,
+            Part::Fields(f) => Some(f),
+        }
+    }
+}
+
+impl From<Fields> for Part {
+    fn from(f: Fields) -> Self {
+        Part::Fields(f)
+    }
+}
+
 /// Fields a step adds to the reading (JS `Object.assign(reading, part)`). `None` = key absent.
 /// Keys starting with `_` (values passed from one step to the next, e.g. `_nuphyMode`) go in
 /// `scratch`; they are not part of the final reading.
@@ -51,6 +96,20 @@ impl Fields {
     }
     pub fn new(capacity: u8, charging: bool) -> Self {
         Fields { capacity: Some(capacity), charging: Some(charging), ..Default::default() }
+    }
+    /// JS `{ charging }`.
+    pub fn charging(charging: bool) -> Self {
+        Fields { charging: Some(charging), ..Default::default() }
+    }
+    /// Adds `voltageMv`.
+    pub fn with_voltage(mut self, mv: u32) -> Self {
+        self.voltage_mv = Some(mv);
+        self
+    }
+    /// Adds a `_` key for the next steps (JS `{ _nuphyMode: 1 }`); keep the JS key text.
+    pub fn with_scratch(mut self, key: &'static str, value: i64) -> Self {
+        self.scratch.push((key, value));
+        self
     }
 }
 
@@ -80,6 +139,11 @@ impl Partial {
             self.scratch.insert(k, *v);
         }
     }
+
+    /// JS `reading._key` (`None` when a step never set it).
+    pub fn scratch_value(&self, key: &str) -> Option<i64> {
+        self.scratch.get(key).copied()
+    }
 }
 
 /// `parse(frame, productId, reading)`.
@@ -87,11 +151,25 @@ pub type ParseFn = Box<dyn Fn(&[u8], u16, &Partial) -> Option<Part> + Send + Syn
 /// A request built fresh for each call (JS `request: (reading) => [...]`, e.g. a sequence number).
 pub type RequestFn = Box<dyn Fn(&Partial) -> Vec<u8> + Send + Sync>;
 
+#[derive(Default)]
 pub enum Request {
     /// No request (a feature read that only reads).
+    #[default]
     None,
     Bytes(Vec<u8>),
     Dynamic(RequestFn),
+}
+
+impl Request {
+    /// What tabled.js runStep sends: `typeof step.request === 'function' ? step.request(reading)
+    /// : step.request` (`None` for no request).
+    pub fn build(&self, reading: &Partial) -> Option<Vec<u8>> {
+        match self {
+            Request::None => None,
+            Request::Bytes(bytes) => Some(bytes.clone()),
+            Request::Dynamic(make) => Some(make(reading)),
+        }
+    }
 }
 
 /// How a step talks to the device (JS `via`).
@@ -128,6 +206,25 @@ pub struct Step {
     pub timeout_ms: Option<u64>,
 }
 
+impl Default for Step {
+    /// An exchange step with no request and a parser that never accepts (JS `parse: () => null`),
+    /// every option at its JS default: the base for `Step { .., ..Step::default() }`.
+    fn default() -> Self {
+        Step {
+            request: Request::None,
+            parse: Box::new(|_, _, _| None),
+            via: Via::Exchange,
+            no_reply: false,
+            report_id: 0,
+            report_ids: None,
+            length: 0,
+            wait_ms: None,
+            tries: None,
+            timeout_ms: None,
+        }
+    }
+}
+
 impl Step {
     /// A default (exchange) step with a fixed request.
     pub fn new(request: Vec<u8>, parse: impl Fn(&[u8], u16, &Partial) -> Option<Part> + Send + Sync + 'static) -> Self {
@@ -143,6 +240,74 @@ impl Step {
             tries: None,
             timeout_ms: None,
         }
+    }
+
+    /// An exchange step whose request is made fresh for each read from the reading so far
+    /// (JS `request: (reading) => [...]`).
+    pub fn dynamic(
+        request: impl Fn(&Partial) -> Vec<u8> + Send + Sync + 'static,
+        parse: impl Fn(&[u8], u16, &Partial) -> Option<Part> + Send + Sync + 'static,
+    ) -> Self {
+        Step { request: Request::Dynamic(Box::new(request)), parse: Box::new(parse), ..Step::default() }
+    }
+
+    /// `{ via: 'feature', reportId, length, parse }` with no request: only reads feature report
+    /// `report_id`. Add `.with_request(..)` for a feature step that sends first.
+    pub fn feature(report_id: u8, length: usize, parse: impl Fn(&[u8], u16, &Partial) -> Option<Part> + Send + Sync + 'static) -> Self {
+        Step { via: Via::Feature, report_id, length, parse: Box::new(parse), ..Step::default() }
+    }
+
+    /// `{ noReply: true, wait, request, parse: () => null }`: a setup frame, nothing to read.
+    pub fn no_reply(request: Vec<u8>, wait_ms: u64) -> Self {
+        Step { request: Request::Bytes(request), no_reply: true, wait_ms: Some(wait_ms), ..Step::default() }
+    }
+
+    /// Sets a fixed `request`.
+    pub fn with_request(mut self, request: Vec<u8>) -> Self {
+        self.request = Request::Bytes(request);
+        self
+    }
+
+    /// Sets `via`.
+    pub fn with_via(mut self, via: Via) -> Self {
+        self.via = via;
+        self
+    }
+
+    /// Sets `wait` (ms).
+    pub fn with_wait(mut self, wait_ms: u64) -> Self {
+        self.wait_ms = Some(wait_ms);
+        self
+    }
+
+    /// Sets `tries`.
+    pub fn with_tries(mut self, tries: u32) -> Self {
+        self.tries = Some(tries);
+        self
+    }
+
+    /// Sets `timeoutMs`.
+    pub fn with_timeout(mut self, timeout_ms: u64) -> Self {
+        self.timeout_ms = Some(timeout_ms);
+        self
+    }
+
+    /// Sets `length` (feature reads).
+    pub fn with_length(mut self, length: usize) -> Self {
+        self.length = length;
+        self
+    }
+
+    /// Sets `reportId` (feature reads).
+    pub fn with_report_id(mut self, report_id: u8) -> Self {
+        self.report_id = report_id;
+        self
+    }
+
+    /// Sets `reportIds`.
+    pub fn with_report_ids(mut self, report_ids: Vec<u8>) -> Self {
+        self.report_ids = Some(report_ids);
+        self
     }
 }
 
@@ -166,7 +331,43 @@ pub struct Rule {
     pub path: Option<Regex>,
 }
 
+impl Rule {
+    /// `{}`: every collection.
+    pub fn any() -> Self {
+        Rule::default()
+    }
+
+    /// `{ usagePage }`.
+    pub fn page(usage_page: u16) -> Self {
+        Rule { usage_page: Some(usage_page), ..Default::default() }
+    }
+
+    /// `{ path: /pattern/ }`; write `(?i)` for `/.../i`.
+    pub fn path(pattern: &str) -> Self {
+        Rule { path: Some(re(pattern)), ..Default::default() }
+    }
+
+    /// Adds `usage`.
+    pub fn usage(mut self, usage: u16) -> Self {
+        self.usage = UsageRule::Is(usage);
+        self
+    }
+
+    /// Adds `usage: null` (the collection Windows gives no usage for).
+    pub fn no_usage(mut self) -> Self {
+        self.usage = UsageRule::Absent;
+        self
+    }
+
+    /// Adds `interface`.
+    pub fn interface(mut self, interface: i32) -> Self {
+        self.interface = Some(interface);
+        self
+    }
+}
+
 /// `wake`: a request a silent receiver needs before it answers, sent to its own collection.
+#[derive(Default)]
 pub struct Wake {
     pub channel: Vec<Rule>,
     pub request: Vec<u8>,
@@ -195,6 +396,39 @@ pub struct Entry {
     pub wake: Option<Wake>,
 }
 
+impl Default for Entry {
+    fn default() -> Self {
+        Entry {
+            name: String::new(),
+            family: None,
+            kind: "",
+            vendor_id: 0,
+            product_ids: Vec::new(),
+            product: None,
+            wired: false,
+            channel: None,
+            steps: Vec::new(),
+            fallback_steps: None,
+            fallback_on_refusal: false,
+            wake: None,
+        }
+    }
+}
+
+impl Entry {
+    /// `{ name, kind, vendorId, productIds }` with everything else at its JS default; fill the
+    /// rest with struct update syntax: `Entry { steps: vec![..], ..Entry::new(..) }`.
+    pub fn new(name: &str, kind: &'static str, vendor_id: u16, product_ids: &[u16]) -> Self {
+        Entry { name: name.to_string(), kind, vendor_id, product_ids: product_ids.to_vec(), ..Default::default() }
+    }
+}
+
+/// A JS RegExp literal as a `Regex`: `/^2\.4G$/i` is `re(r"(?i)^2\.4G$")`. The patterns are
+/// fixed in the source, so a bad one is a programming error (the tests build every entry).
+pub fn re(pattern: &str) -> Regex {
+    Regex::new(pattern).unwrap_or_else(|e| panic!("bad pattern {pattern:?}: {e}"))
+}
+
 static DEVICES: std::sync::LazyLock<Vec<Entry>> = std::sync::LazyLock::new(|| {
     let mut all = devices1::entries();
     all.extend(devices2::entries());
@@ -211,9 +445,76 @@ pub fn devices() -> &'static [Entry] {
 /// table.js `find(logicalDevice)`: the first entry with this vendor and product id whose
 /// `product` pattern (if any) matches the HID product string.
 pub fn find(device: &LogicalDevice) -> Option<&'static Entry> {
-    devices().iter().find(|e| {
+    find_in(devices(), device)
+}
+
+/// `find` over any list of entries (tests, and the entry runs before they join `DEVICES`).
+pub fn find_in<'a>(entries: &'a [Entry], device: &LogicalDevice) -> Option<&'a Entry> {
+    entries.iter().find(|e| {
         e.vendor_id == device.vendor_id
             && e.product_ids.contains(&device.product_id)
             && e.product.as_ref().is_none_or(|re| re.is_match(&device.product))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::test_device;
+
+    fn named(vendor_id: u16, product_id: u16, product: &str) -> LogicalDevice {
+        test_device(vendor_id, product_id, product, &[(0xff60, 0x61)])
+    }
+
+    // test/tabled.test.js 'a product-gated entry only claims a device with that name', on entries
+    // shaped like the AULA F108 Pro and Lofree ones that share Apple's 05ac:024f.
+    #[test]
+    fn a_product_gated_entry_only_claims_a_device_with_that_name() {
+        let entries = vec![
+            Entry { product: Some(re(r"(?i)^2\.4G Wireless Receiver$")), ..Entry::new("Lofree Flow Lite84", "keyboard", 0x05ac, &[0x024f]) },
+            Entry { product: Some(re(r"(?i)F108\s*Pro")), ..Entry::new("AULA F108 Pro (dongle)", "keyboard", 0x05ac, &[0x024f]) },
+            Entry::new("same ids, no pattern", "keyboard", 0x0c45, &[0xfefe]),
+        ];
+        let aula = find_in(&entries, &named(0x05ac, 0x024f, "F108Pro Dongle")).unwrap();
+        assert!(aula.name.contains("AULA"));
+        assert!(find_in(&entries, &named(0x05ac, 0x024f, "Magic Keyboard")).is_none());
+        assert_eq!(find_in(&entries, &named(0x05ac, 0x024f, "2.4g wireless receiver")).unwrap().name, "Lofree Flow Lite84");
+        assert_eq!(find_in(&entries, &named(0x0c45, 0xfefe, "anything")).unwrap().name, "same ids, no pattern");
+        assert!(find_in(&entries, &named(0x0c45, 0xfeff, "anything")).is_none());
+    }
+
+    #[test]
+    fn steps_merge_like_object_assign() {
+        let mut r = Partial::default();
+        r.merge(&Fields::charging(true).with_scratch("_nuphyMode", 3));
+        r.merge(&Fields::level(40));
+        assert_eq!((r.capacity, r.charging, r.scratch_value("_nuphyMode")), (Some(40), Some(true), Some(3)));
+        // a later field overwrites, an absent one leaves the earlier value
+        r.merge(&Fields::new(41, false).with_voltage(3900));
+        r.merge(&Fields::default());
+        assert_eq!((r.capacity, r.charging, r.voltage_mv), (Some(41), Some(false), Some(3900)));
+        assert_eq!(r.scratch_value("_other"), None);
+    }
+
+    #[test]
+    fn builders_fill_the_js_defaults() {
+        let s = Step::feature(0x68, 2, |f, _, _| (f.first() == Some(&0x68)).then(Part::empty)).with_wait(0).with_tries(1);
+        assert_eq!((s.via, s.report_id, s.length, s.wait_ms, s.tries, s.timeout_ms), (Via::Feature, 0x68, 2, Some(0), Some(1), None));
+        assert!(s.request.build(&Partial::default()).is_none());
+        assert_eq!((s.parse)(&[0x68, 1], 0, &Partial::default()), Some(Part::empty()));
+        let quiet = Step::no_reply(vec![0x06, 0x01], 100);
+        assert!(quiet.no_reply);
+        assert_eq!(quiet.request.build(&Partial::default()), Some(vec![0x06, 0x01]));
+        assert_eq!((quiet.parse)(&[0x06], 0, &Partial::default()), None);
+        let fresh = Step::dynamic(|r| vec![0x07, r.capacity.unwrap_or(0)], |_, _, _| None);
+        assert_eq!(fresh.request.build(&Partial { capacity: Some(9), ..Default::default() }), Some(vec![0x07, 9]));
+        let rule = Rule::page(0xff43).usage(0x0202).interface(3);
+        assert_eq!((rule.usage_page, rule.usage, rule.interface), (Some(0xff43), UsageRule::Is(0x0202), Some(3)));
+        assert_eq!(Rule::page(1).no_usage().usage, UsageRule::Absent);
+        assert!(Rule::path("(?i)mi_03&col03").path.unwrap().is_match(r"\\?\hid#vid_35bb&pid_a00b&MI_03&Col03#x"));
+        let e = Entry::new("x", "mouse", 1, &[2, 3]);
+        assert_eq!((e.wired, e.fallback_on_refusal, e.channel.is_none(), e.product_ids), (false, false, true, vec![2, 3]));
+        assert!(Part::Offline.is_offline() && Part::empty().fields() == Some(&Fields::default()));
+        assert_eq!(Part::from(Fields::level(5)), Part::level(5));
+    }
 }
