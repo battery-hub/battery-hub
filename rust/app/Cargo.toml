@@ -1,0 +1,19 @@
+[package]
+name = "battery-hub"
+description = "Battery Hub (Rust preview): battery levels of wireless devices in the Windows tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "battery-hub-rs"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+hub-core = { path = "../hub-core" }
+# custom-protocol: a plain `cargo build` makes the production app (no dev server).
+tauri = { version = "2", features = ["tray-icon", "image-png", "custom-protocol"] }

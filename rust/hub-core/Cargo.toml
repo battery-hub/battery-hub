@@ -1,0 +1,12 @@
+[package]
+name = "hub-core"
+description = "Battery Hub device layer: finds HID devices and reads their battery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+# The same C hidapi library node-hid uses in the Electron app, so paths, usage pages and
+# report handling behave the same.
+hidapi = "2.6"
