@@ -518,17 +518,19 @@ fn tenths_id(id: &str) -> bool {
 }
 
 /// JS `Number(text)` for the parts of a card id: surrounding whitespace is ignored, "" is 0, a
-/// decimal or 0x number is its value, anything else is NaN (`None`).
+/// decimal, 0x, 0o or 0b number is its value, anything else is NaN (`None`).
 fn js_number(text: &str) -> Option<f64> {
     let t = text.trim();
     if t.is_empty() {
         return Some(0.0);
     }
-    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
+    for (prefix, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
+        if let Some(digits) = t.strip_prefix(prefix) {
+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+                return None;
+            }
+            return u64::from_str_radix(digits, radix).ok().map(|v| v as f64);
         }
-        return u64::from_str_radix(hex, 16).ok().map(|v| v as f64);
     }
     if t.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E')) {
         return t.parse().ok();
@@ -1170,6 +1172,12 @@ mod tests {
         assert_eq!(js_number("12"), Some(12.0));
         assert_eq!(js_number("0x"), None);
         assert_eq!(js_number("inf"), None);
+        // JS Number also reads 0o and 0b prefixes, and nothing after a sign
+        assert_eq!(js_number("0o22647"), Some(9639.0));
+        assert_eq!(js_number("0b11"), Some(3.0));
+        assert_eq!(js_number("0b12"), None);
+        assert_eq!(js_number("-0x10"), None);
+        assert!(tenths_id("0o22647:0xfa3f:"));
     }
 
     #[test]
