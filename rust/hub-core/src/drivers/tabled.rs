@@ -688,7 +688,7 @@ mod tests {
 
     #[test]
     fn an_off_answer_ends_the_read_at_once() {
-        let mut dev = Fake { reads: VecDeque::from([vec![0x53, 0x01, 0x00]]), ..Default::default() };
+        let mut dev = Fake { reads: VecDeque::from([vec![], vec![0x53, 0x01, 0x00]]), ..Default::default() };
         let entry = Entry { steps: hyperx_alpha2_steps(), ..Entry::new("HyperX Cloud Alpha 2 Wireless", "headset", HP, &[0x08be]) };
         let d = device(HP, 0x08be, "Alpha 2", &[(0xff13, 0xff00, -1, "off-a"), (0xff14, 1, -1, "off-b")]);
         assert_eq!(read_entry(&mut dev, &d, &entry), Err("headset is off".into()));
@@ -721,8 +721,8 @@ mod tests {
     #[test]
     fn fallback_steps_run_after_silence_and_after_a_refusal_when_asked() {
         let answer = |f: &[u8]| (f.first() == Some(&0x05)).then(|| Part::new(f[1], false));
-        // the first framing times out, the second answers
-        let mut dev = Fake { reads: VecDeque::from([vec![], vec![], vec![0x05, 33]]), ..Default::default() };
+        // the first framing times out (its parser never takes the frame), the second answers
+        let mut dev = Fake { answer: Some(vec![0x05, 33]), ..Default::default() };
         let entry = Entry {
             steps: vec![Step::new(vec![0x04, 0x01], move |f, _, _| answer(f).filter(|_| false)).with_timeout(10)],
             fallback_steps: Some(vec![Step::new(vec![0x05, 0x01], move |f, _, _| answer(f))]),
@@ -732,10 +732,11 @@ mod tests {
         assert_eq!(read_entry(&mut dev, &d, &entry), Ok(Reading::new(33, false)));
         assert_eq!(dev.writes(), [vec![0x04, 0x01], vec![0x05, 0x01]]);
         // a refused write falls back only with fallback_on_refusal
-        let mut refusing = Fake { refuse: Some(|w| w[0] == 0x04), reads: VecDeque::from([vec![], vec![0x05, 44]]), ..Default::default() };
+        let mut refusing = Fake { refuse: Some(|w| w[0] == 0x04), answer: Some(vec![0x05, 44]), ..Default::default() };
         assert_eq!(read_entry(&mut refusing, &d, &entry), Err(ERR_WRITE.into()));
+        assert_eq!(refusing.writes(), [vec![0x04, 0x01]]);
         let on_refusal = Entry { fallback_on_refusal: true, ..entry };
-        let mut refusing = Fake { refuse: Some(|w| w[0] == 0x04), reads: VecDeque::from([vec![], vec![0x05, 44]]), ..Default::default() };
+        let mut refusing = Fake { refuse: Some(|w| w[0] == 0x04), answer: Some(vec![0x05, 44]), ..Default::default() };
         assert_eq!(read_entry(&mut refusing, &d, &on_refusal), Ok(Reading::new(44, false)));
         // an off answer is not a reason to fall back
         let mut off = Fake { reads: VecDeque::from([vec![], vec![0x04, 0x00]]), ..Default::default() };
