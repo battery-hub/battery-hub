@@ -329,7 +329,8 @@ pub(super) fn entries() -> Vec<Entry> {
         // Keychron Nape Pro trackball (ZMK) on the Link-KM receiver 3434:d026 or its own cable 0440, from
         // nvalis/nape_pro (docs/protocol-reference.md, checked on a real d026), KeychronNapeBatteryWidget
         // and NapeBar: on the raw HID collection 0xFF60/0x61 (32-byte reports), B2 asks the receiver for
-        // its three slots (at bytes 2, 7, 12: vid and pid, then 1 = linked; the Nape Pro is pid 0440),
+        // its three slots (at bytes 2, 7, 12: vid and pid, then 1 = linked; the Nape Pro is pid 0440,
+        // sent as 40 04, which the JS comment reads big-endian as "4004"; see nape_linked),
         // and A7 31, passed to the trackball, answers A7 31 <level> <charging>. A7 31 is only sent once a
         // Nape Pro is linked. d027 (issue #292) is a keyboard-and-mouse receiver like the Link-KM, so it
         // is asked too.
@@ -928,6 +929,38 @@ mod tests {
         assert_eq!((e.steps[0].parse)(&r, 0x1015, &p()), None); // the request read back
         let ch = &e.channel.as_ref().unwrap()[0];
         assert_eq!((ch.usage_page, ch.usage), (Some(0xff80), UsageRule::Is(0x01)));
+    }
+
+    // test/scan-1129 'every new device goes to the driver meant for it': the table claims these
+    // devices with their scanned collections (a usage of 0 is node-hid's undefined).
+    #[test]
+    fn the_table_claims_the_scanned_layouts() {
+        let all = entries();
+        let layouts: [(u16, u16, &[(u16, u16)]); 6] = [
+            (0x0c45, 0xfefc, &[(1, 6), (1, 2), (0xff70, 0x71), (0x0c, 1), (1, 0x80), (0xff80, 1)]),
+            (0x19f5, 0x2620, &[(0x0c, 1), (1, 0), (1, 6), (1, 2), (1, 0x80)]),
+            (0x19f5, 0x8f01, &[(0xff70, 0x71), (1, 2), (1, 6), (1, 0), (0x0c, 1)]),
+            (0x363c, 0xed00, &[(1, 2), (0x0c, 1), (0xffb1, 1), (0xffa0, 2), (0xffdf, 1), (1, 6), (0xffaa, 0x12)]),
+            (0x3434, 0xd027, &[(1, 2), (0xff60, 0x61), (1, 0x80), (0x0c, 1), (1, 6)]),
+            (0x3537, 0x1098, &[(0xff7a, 1)]),
+        ];
+        for (v, pid, pages) in layouts {
+            let d = test_device(v, pid, "", pages);
+            let e = find_in(&all, &d).unwrap();
+            let chosen = crate::drivers::tabled::channels_for(&d, e.channel.as_deref());
+            assert!(!chosen.is_empty(), "{v:04x}:{pid:04x}");
+            if v == 0x19f5 {
+                assert_eq!((chosen.len(), chosen[0].usage_page, chosen[0].usage), (1, 1, 0), "NuPhy: only the collection with no usage");
+            }
+        }
+        // the AK820 Pro dongle: interface 3, its FF60 collection before the others there
+        let mut d = test_device(0x0c45, 0xfdfd, "", &[(0x01, 0x06), (0x0c, 0x01), (0xff60, 0x61), (0x01, 0x80)]);
+        for (i, c) in d.channels.iter_mut().enumerate() {
+            c.interface = if i == 0 { 0 } else { 3 };
+        }
+        let e = find_in(&all, &d).unwrap();
+        let chosen: Vec<u16> = crate::drivers::tabled::channels_for(&d, e.channel.as_deref()).iter().map(|c| c.usage_page).collect();
+        assert_eq!(chosen, [0xff60, 0x0c, 0x01]);
     }
 
     /// Short and empty frames never panic, whatever the parser.
