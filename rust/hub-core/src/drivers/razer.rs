@@ -1,20 +1,475 @@
-//! STUB: port of src/main/hid/drivers/razer.js (upgrade-electron branch). Replace this file.
+//! Razer wireless mice and keyboards, ported from src/main/hid/drivers/razer.js. Every Razer
+//! device speaks the same 90-byte feature report, documented by OpenRazer
+//! (driver/razerchromacommon.c, driver/razercommon.h):
+//!
+//! ```text
+//! 0 status, 1 transaction id, 2-3 remaining packets, 4 protocol, 5 data size,
+//! 6 command class, 7 command id, 8-87 arguments, 88 xor of bytes 2-87, 89 reserved
+//! ```
+//!
+//! The battery is the misc class (0x07): command 0x80 is the level (argument 1, 0-255) and 0x84
+//! whether it charges. The transaction id each model needs is in razer_devices.rs. The feature
+//! report lives on one collection, and which one differs by model, so the collections are tried
+//! in interface order and the one that answered is remembered per device.
 
-use crate::drivers::Driver;
-use crate::{Hid, LogicalDevice, Profile, Reading, Res};
+use std::collections::HashMap;
+use std::ffi::{CStr, CString};
+use std::sync::{LazyLock, Mutex, MutexGuard};
+
+use super::exchange::{js_round, sleep_ms};
+use super::razer_devices::RAZER_DEVICES;
+use super::Driver;
+use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
+
+const RAZER: u16 = 0x1532;
+const REPORT_SIZE: usize = 90;
+const REPORT_ID: u8 = 0x00;
+const CLASS_MISC: u8 = 0x07;
+const CMD_BATTERY: u8 = 0x80;
+const CMD_CHARGING: u8 = 0x84;
+const STATUS_BUSY: u8 = 0x01;
+const STATUS_OK: u8 = 0x02;
+/// OpenRazer's RAZER_CMD_TIMEOUT: the receiver got no answer from the device.
+const STATUS_TIMEOUT: u8 = 0x04;
+const ANSWER_ATTEMPTS: usize = 8;
+const ANSWER_WAIT_MS: u64 = 40;
 
 pub struct Razer;
+
+fn entry(product_id: u16) -> Option<&'static (u16, u8, &'static str)> {
+    RAZER_DEVICES.iter().find(|(pid, _, _)| *pid == product_id)
+}
+
+/// JS `NO_DEVICE = /is (off|not answering)$/`: the receiver answered for a device that is away.
+fn no_device(message: &str) -> bool {
+    message.ends_with("is off") || message.ends_with("is not answering")
+}
+
+/// The 90-byte request for misc-class command `command_id` (the report id goes in front of it).
+pub fn build_request(transaction_id: u8, command_id: u8) -> [u8; REPORT_SIZE] {
+    let mut report = [0u8; REPORT_SIZE];
+    report[1] = transaction_id;
+    report[5] = 0x02;
+    report[6] = CLASS_MISC;
+    report[7] = command_id;
+    report[88] = report[2..88].iter().fold(0, |x, b| x ^ b);
+    report
+}
+
+/// Arguments (bytes 8-87) of a finished reply to this command, or `None` if it isn't ready or
+/// isn't ours.
+pub fn parse_reply(report: &[u8], command_id: u8) -> Option<&[u8]> {
+    if report.len() < REPORT_SIZE {
+        return None;
+    }
+    if report[0] != STATUS_OK || report[6] != CLASS_MISC || report[7] != command_id {
+        return None;
+    }
+    Some(&report[8..88])
+}
+
+/// The session.js calls this driver makes. `Hid` is the real thing; the tests answer for a device.
+trait Io {
+    fn acquire(&mut self, path: &CStr) -> Res<()>;
+    fn send_feature_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()>;
+    fn get_feature_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>>;
+    fn sleep(&mut self, ms: u64);
+}
+
+impl Io for Hid {
+    fn acquire(&mut self, path: &CStr) -> Res<()> {
+        Hid::acquire(self, path)
+    }
+
+    fn send_feature_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()> {
+        Hid::send_feature_report(self, path, bytes)
+    }
+
+    fn get_feature_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>> {
+        Hid::get_feature_report(self, path, report_id, length)
+    }
+
+    fn sleep(&mut self, ms: u64) {
+        sleep_ms(ms);
+    }
+}
+
+/// Send one request, then read the reply every 40 ms while the device says it is busy (8 times
+/// at most). Any other unfinished or foreign reply is a refusal; it is not asked again.
+fn ask(io: &mut impl Io, path: &CStr, transaction_id: u8, command_id: u8) -> Res<Vec<u8>> {
+    let mut request = Vec::with_capacity(REPORT_SIZE + 1);
+    request.push(REPORT_ID);
+    request.extend_from_slice(&build_request(transaction_id, command_id));
+    io.send_feature_report(path, &request)?;
+    for _ in 0..ANSWER_ATTEMPTS {
+        io.sleep(ANSWER_WAIT_MS);
+        let raw = io.get_feature_report(path, REPORT_ID, REPORT_SIZE + 1)?;
+        let report = raw.get(1..).unwrap_or_default(); // hidapi puts the report id first
+        if report.first() == Some(&STATUS_BUSY) {
+            continue;
+        }
+        if report.first() == Some(&STATUS_TIMEOUT)
+            && report.get(6) == Some(&CLASS_MISC)
+            && report.get(7) == Some(&command_id)
+        {
+            return Err("device is not answering".into());
+        }
+        return match parse_reply(report, command_id) {
+            Some(args) => Ok(args.to_vec()),
+            None => Err("device did not accept the request".into()),
+        };
+    }
+    Err("timeout waiting for battery response".into())
+}
+
+fn read_from(io: &mut impl Io, channel: &Channel, transaction_id: u8) -> Res<Reading> {
+    let path = channel.path.as_c_str();
+    io.acquire(path)?;
+    // `ask` returns the 80 argument bytes of a full reply, so [1] is always there.
+    let level = ask(io, path, transaction_id, CMD_BATTERY)?;
+    // A sleeping mouse answers through its receiver with an empty level.
+    if level[1] == 0 {
+        return Err("device is off".into());
+    }
+    // Whether it charges is extra: any failure there leaves it unknown.
+    let charging = ask(io, path, transaction_id, CMD_CHARGING).ok().map(|a| a[1] != 0);
+    let capacity = js_round(f64::from(level[1]) * 100.0 / 255.0) as u8;
+    Ok(Reading { capacity, charging, voltage_mv: None, parts: None })
+}
+
+/// JS `working`: logical device id -> path of the collection that answered.
+static WORKING: LazyLock<Mutex<HashMap<String, CString>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn working() -> MutexGuard<'static, HashMap<String, CString>> {
+    WORKING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The collection that answered last time, else every collection, lowest interface first. A
+/// device the receiver says is away stops the search: no other collection will do better.
+fn read_battery_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
+    let (_, transaction_id, _) = *entry(d.product_id).ok_or_else(|| "unsupported device".to_string())?;
+    let remembered = working().get(&d.id).cloned();
+    let known = remembered.and_then(|path| d.channels.iter().find(|c| c.path == path));
+    let channels: Vec<&Channel> = match known {
+        Some(channel) => vec![channel],
+        None => {
+            let mut all: Vec<&Channel> = d.channels.iter().collect();
+            all.sort_by_key(|c| c.interface); // stable, like JS Array.prototype.sort
+            all
+        }
+    };
+    let mut last_error = String::from("no command channel");
+    for channel in channels {
+        match read_from(io, channel, transaction_id) {
+            Ok(reading) => {
+                working().insert(d.id.clone(), channel.path.clone());
+                return Ok(reading);
+            }
+            Err(e) => {
+                let away = no_device(&e);
+                last_error = e;
+                if away {
+                    break;
+                }
+            }
+        }
+    }
+    working().remove(&d.id);
+    Err(last_error)
+}
 
 impl Driver for Razer {
     fn id(&self) -> &'static str {
         "razer"
     }
 
-    fn matches(&self, _device: &LogicalDevice) -> bool {
-        false
+    fn matches(&self, d: &LogicalDevice) -> bool {
+        d.vendor_id == RAZER && entry(d.product_id).is_some()
     }
 
-    fn read_battery(&self, _hid: &mut Hid, _device: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
-        Err("not ported yet".into())
+    fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
+        read_battery_with(hid, d)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use super::*;
+    use crate::device::test_device;
+    use crate::hid::{ERR_GET_FEATURE, ERR_SEND_FEATURE};
+
+    /// A device answering feature reports from a script, per collection path. A collection with
+    /// no script has no such feature report: sending to it fails, as it does on Windows.
+    #[derive(Default)]
+    struct Mock {
+        replies: HashMap<String, VecDeque<Res<Vec<u8>>>>,
+        unopenable: Vec<String>,
+        opened: Vec<String>,
+        sent: Vec<(String, Vec<u8>)>,
+        asked: Vec<(String, u8, usize)>,
+        sleeps: Vec<u64>,
+    }
+
+    impl Mock {
+        fn answer(mut self, path: &str, replies: Vec<Res<Vec<u8>>>) -> Self {
+            self.replies.entry(path.into()).or_default().extend(replies);
+            self
+        }
+    }
+
+    impl Io for Mock {
+        fn acquire(&mut self, path: &CStr) -> Res<()> {
+            let path = path.to_string_lossy().into_owned();
+            if self.unopenable.contains(&path) {
+                return Err(format!("cannot open device with path {path}"));
+            }
+            self.opened.push(path);
+            Ok(())
+        }
+
+        fn send_feature_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()> {
+            let path = path.to_string_lossy().into_owned();
+            let known = self.replies.contains_key(&path);
+            self.sent.push((path, bytes.to_vec()));
+            if known {
+                Ok(())
+            } else {
+                Err(ERR_SEND_FEATURE.into())
+            }
+        }
+
+        fn get_feature_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>> {
+            let path = path.to_string_lossy().into_owned();
+            self.asked.push((path.clone(), report_id, length));
+            self.replies.get_mut(&path).and_then(|q| q.pop_front()).unwrap_or_else(|| Err(ERR_GET_FEATURE.into()))
+        }
+
+        fn sleep(&mut self, ms: u64) {
+            self.sleeps.push(ms);
+        }
+    }
+
+    /// A reply as hidapi returns it: report id 0, then the 90-byte report with argument 1 set.
+    fn reply(status: u8, command_id: u8, value: u8) -> Res<Vec<u8>> {
+        let mut raw = vec![0u8; REPORT_SIZE + 1];
+        raw[1] = status;
+        raw[1 + 6] = CLASS_MISC;
+        raw[1 + 7] = command_id;
+        raw[1 + 9] = value;
+        Ok(raw)
+    }
+
+    /// A Razer device with these (path, interface) collections. Ids are unique per test: the
+    /// remembered collections are shared by every test thread.
+    fn device(id: &str, product_id: u16, channels: &[(&str, i32)]) -> LogicalDevice {
+        let mut d = test_device(RAZER, product_id, "Razer", &[]);
+        d.id = id.into();
+        d.channels = channels
+            .iter()
+            .map(|(path, interface)| Channel {
+                path: CString::new(*path).unwrap(),
+                usage_page: 0,
+                usage: 0,
+                interface: *interface,
+            })
+            .collect();
+        d
+    }
+
+    fn request(transaction_id: u8, command_id: u8) -> Vec<u8> {
+        [&[REPORT_ID][..], &build_request(transaction_id, command_id)[..]].concat()
+    }
+
+    fn paths(sent: &[(String, Vec<u8>)]) -> Vec<&str> {
+        sent.iter().map(|(p, _)| p.as_str()).collect()
+    }
+
+    // test/protocols.test.js 'Razer requests carry the checksum OpenRazer computes'
+    #[test]
+    fn requests_carry_the_openrazer_checksum() {
+        let report = build_request(0x1f, 0x80);
+        assert_eq!(report.len(), 90);
+        assert_eq!(report[..8], [0, 0x1f, 0, 0, 0, 2, 7, 0x80]);
+        assert_eq!(report[88], 2 ^ 7 ^ 0x80);
+        // razer.js buildRequest(0x9f, 0x84): these bytes and nothing else (the transaction id is
+        // outside the checksum)
+        let set: Vec<(usize, u8)> =
+            build_request(0x9f, 0x84).iter().enumerate().filter(|(_, b)| **b != 0).map(|(i, b)| (i, *b)).collect();
+        assert_eq!(set, [(1, 0x9f), (5, 2), (6, 7), (7, 0x84), (88, 0x81)]);
+    }
+
+    // test/protocols.test.js 'Razer replies are checked before use'
+    #[test]
+    fn replies_are_checked_before_use() {
+        let mut reply = vec![0u8; 90];
+        reply[0] = 2;
+        reply[6] = 7;
+        reply[7] = 0x80;
+        reply[9] = 128;
+        assert_eq!(parse_reply(&reply, 0x80).unwrap()[1], 128);
+        assert_eq!(parse_reply(&reply, 0x80).unwrap().len(), 80);
+        assert_eq!(parse_reply(&reply, 0x84), None);
+        let mut failed = reply.clone();
+        failed[0] = 3;
+        assert_eq!(parse_reply(&failed, 0x80), None);
+        assert_eq!(parse_reply(&reply[..89], 0x80), None);
+        assert_eq!(parse_reply(&[], 0x80), None);
+    }
+
+    // test/protocols.test.js 'devices are routed to the right driver, and unknown ones are left alone'
+    #[test]
+    fn razer_devices_in_the_list_come_here() {
+        let viper = test_device(0x1532, 0x00a6, "Razer", &[(1, 2)]);
+        assert!(Razer.matches(&viper));
+        assert_eq!(crate::drivers::detect(&viper).map(|d| d.id()), Some("razer"));
+        // any collection will do: the right one is found when reading
+        assert!(Razer.matches(&test_device(0x1532, 0x02d2, "", &[])));
+        // headsets and devices of other makers are not this protocol
+        assert!(!Razer.matches(&test_device(0x1532, 0x0565, "", &[(0xff00, 1)])));
+        assert!(!Razer.matches(&test_device(0x1532, 0x052c, "", &[(0x0c, 1)])));
+        assert!(!Razer.matches(&test_device(0x1532, 0x0550, "", &[(0xff00, 1)])));
+        assert!(!Razer.matches(&test_device(0x1234, 0x00a6, "", &[(1, 2)])));
+    }
+
+    // test/protocols.test.js 'a razer receiver that times out on the mouse means the mouse is off'
+    #[test]
+    fn a_receiver_timing_out_on_the_mouse_means_it_is_away() {
+        let mut timed_out = request(0x1f, 0x80);
+        timed_out[1] = STATUS_TIMEOUT;
+        let d = device("razer-test-timeout", RAZER_DEVICES[0].0, &[("p", 0)]);
+        let mut io = Mock::default().answer("p", vec![Ok(timed_out)]);
+        assert_eq!(read_battery_with(&mut io, &d), Err("device is not answering".into()));
+    }
+
+    #[test]
+    fn reads_the_level_then_whether_it_charges() {
+        let d = device("razer-test-level", 0x00a6, &[("p0", 0)]); // viper v2 pro wireless
+        let mut io = Mock::default().answer(
+            "p0",
+            vec![reply(STATUS_BUSY, 0, 0), reply(STATUS_OK, CMD_BATTERY, 128), reply(STATUS_OK, CMD_CHARGING, 1)],
+        );
+        assert_eq!(read_battery_with(&mut io, &d), Ok(Reading::new(50, true)));
+        // report id 0 in front of the 90 bytes, the model's transaction id 0x1f
+        assert_eq!(io.sent, [("p0".to_string(), request(0x1f, CMD_BATTERY)), ("p0".to_string(), request(0x1f, CMD_CHARGING))]);
+        assert_eq!(io.sent[0].1.len(), 91);
+        assert_eq!(io.asked, vec![("p0".to_string(), 0, 91); 3]);
+        assert_eq!(io.sleeps, [40, 40, 40]); // a wait before every look, the busy one included
+        assert_eq!(io.opened, ["p0"]);
+
+        // a keyboard with its own transaction id
+        let d = device("razer-test-keyboard", 0x02d2, &[("k0", 0)]);
+        let mut io = Mock::default().answer("k0", vec![reply(STATUS_OK, CMD_BATTERY, 255), reply(STATUS_OK, CMD_CHARGING, 0)]);
+        assert_eq!(read_battery_with(&mut io, &d), Ok(Reading::new(100, false)));
+        assert_eq!(io.sent[0].1, request(0x9f, CMD_BATTERY));
+    }
+
+    /// Math.round(level * 100 / 255), halves up.
+    #[test]
+    fn the_level_is_scaled_from_255() {
+        for (raw, percent) in [(1, 0), (2, 1), (127, 50), (128, 50), (191, 75), (254, 100), (255, 100)] {
+            let id = format!("razer-test-scale-{raw}");
+            let d = device(&id, 0x00a6, &[("p0", 0)]);
+            let answers = vec![reply(STATUS_OK, CMD_BATTERY, raw), reply(STATUS_OK, CMD_CHARGING, 0)];
+            let mut io = Mock::default().answer("p0", answers);
+            assert_eq!(read_battery_with(&mut io, &d).unwrap().capacity, percent, "{raw}");
+        }
+    }
+
+    #[test]
+    fn charging_is_unknown_when_its_question_fails() {
+        let d = device("razer-test-charging", 0x00a6, &[("p0", 0)]);
+        let mut io = Mock::default().answer("p0", vec![reply(STATUS_OK, CMD_BATTERY, 255), reply(0x05, CMD_CHARGING, 1)]);
+        assert_eq!(read_battery_with(&mut io, &d), Ok(Reading::level(100)));
+        // a failed feature read there doesn't lose the level either
+        let d = device("razer-test-charging-hid", 0x00a6, &[("p0", 0)]);
+        let mut io = Mock::default().answer("p0", vec![reply(STATUS_OK, CMD_BATTERY, 255)]);
+        assert_eq!(read_battery_with(&mut io, &d), Ok(Reading::level(100)));
+    }
+
+    #[test]
+    fn a_sleeping_mouse_is_off_and_no_other_collection_is_tried() {
+        let d = device("razer-test-off", 0x00a6, &[("p0", 0), ("p1", 1)]);
+        let mut io = Mock::default()
+            .answer("p0", vec![reply(STATUS_OK, CMD_BATTERY, 0)])
+            .answer("p1", vec![reply(STATUS_OK, CMD_BATTERY, 200), reply(STATUS_OK, CMD_CHARGING, 0)]);
+        assert_eq!(read_battery_with(&mut io, &d), Err("device is off".into()));
+        assert_eq!(paths(&io.sent), ["p0"]);
+    }
+
+    #[test]
+    fn busy_eight_times_is_a_timeout() {
+        let d = device("razer-test-busy", 0x00a6, &[("p0", 0)]);
+        let mut io = Mock::default().answer("p0", (0..10).map(|_| reply(STATUS_BUSY, 0, 0)).collect());
+        assert_eq!(read_battery_with(&mut io, &d), Err("timeout waiting for battery response".into()));
+        assert_eq!(io.asked.len(), 8);
+        assert_eq!(io.sleeps, [40; 8]);
+    }
+
+    #[test]
+    fn an_unready_foreign_or_short_reply_is_refused_at_once() {
+        let mut other_timeout = request(0x1f, CMD_CHARGING);
+        other_timeout[1] = STATUS_TIMEOUT; // a timeout, but for another command
+        for raw in [
+            reply(0x00, CMD_BATTERY, 50),
+            reply(0x03, CMD_BATTERY, 50),
+            reply(STATUS_OK, CMD_CHARGING, 50),
+            Ok(other_timeout),
+            Ok(vec![0u8; REPORT_SIZE]),
+            Ok(vec![0u8]),
+            Ok(vec![]),
+        ] {
+            let d = device("razer-test-refused", 0x00a6, &[("p0", 0)]);
+            let mut io = Mock::default().answer("p0", vec![raw]);
+            assert_eq!(read_battery_with(&mut io, &d), Err("device did not accept the request".into()));
+            assert_eq!(io.asked.len(), 1);
+        }
+    }
+
+    #[test]
+    fn collections_are_tried_in_interface_order_and_the_one_that_answered_is_remembered() {
+        let d = device("razer-test-order", 0x00a6, &[("p0", 2), ("p1", 0), ("p2", 1)]);
+        // p1 (interface 0) has no such feature report, p2 (interface 1) answers
+        let mut io = Mock::default().answer("p2", vec![reply(STATUS_OK, CMD_BATTERY, 128), reply(STATUS_OK, CMD_CHARGING, 0)]);
+        assert_eq!(read_battery_with(&mut io, &d), Ok(Reading::new(50, false)));
+        assert_eq!(paths(&io.sent), ["p1", "p2", "p2"]);
+
+        // the next read asks p2 only
+        let mut io = Mock::default().answer("p2", vec![reply(STATUS_OK, CMD_BATTERY, 255), reply(STATUS_OK, CMD_CHARGING, 1)]);
+        assert_eq!(read_battery_with(&mut io, &d), Ok(Reading::new(100, true)));
+        assert_eq!(paths(&io.sent), ["p2", "p2"]);
+
+        // when p2 stops answering, that is the error, and it is forgotten
+        let mut io = Mock::default();
+        assert_eq!(read_battery_with(&mut io, &d), Err(ERR_SEND_FEATURE.into()));
+        assert_eq!(paths(&io.sent), ["p2"]);
+
+        // so the next read tries them all again; the error is the last one's
+        let mut io = Mock { unopenable: vec!["p0".into()], ..Mock::default() };
+        assert_eq!(read_battery_with(&mut io, &d), Err("cannot open device with path p0".into()));
+        assert_eq!(paths(&io.sent), ["p1", "p2"]);
+    }
+
+    #[test]
+    fn a_remembered_collection_that_is_gone_is_not_used() {
+        let mut d = device("razer-test-gone", 0x00a6, &[("a", 0), ("b", 1)]);
+        let mut io = Mock::default().answer("b", vec![reply(STATUS_OK, CMD_BATTERY, 255), reply(STATUS_OK, CMD_CHARGING, 0)]);
+        assert!(read_battery_with(&mut io, &d).is_ok());
+        // replugged: the paths changed
+        d.channels = device("", 0x00a6, &[("c", 0), ("d", 1)]).channels;
+        let mut io = Mock::default().answer("d", vec![reply(STATUS_OK, CMD_BATTERY, 255), reply(STATUS_OK, CMD_CHARGING, 0)]);
+        assert!(read_battery_with(&mut io, &d).is_ok());
+        assert_eq!(paths(&io.sent), ["c", "d", "d"]);
+    }
+
+    #[test]
+    fn no_collections_and_unknown_models() {
+        let d = device("razer-test-none", 0x00a6, &[]);
+        assert_eq!(read_battery_with(&mut Mock::default(), &d), Err("no command channel".into()));
+        let d = device("razer-test-unknown", 0x0565, &[("p0", 0)]);
+        let mut io = Mock::default();
+        assert_eq!(read_battery_with(&mut io, &d), Err("unsupported device".into()));
+        assert!(io.sent.is_empty());
     }
 }
