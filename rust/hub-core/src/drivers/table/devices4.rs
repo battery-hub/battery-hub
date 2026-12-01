@@ -17,12 +17,12 @@ fn jbl_link() -> Step {
 
 /// JBL Quantum's read-only feature report 0x49: the level in 5 % steps (kept from before when off).
 fn jbl_level() -> Step {
-    Step::feature(0x49, 2, |f, _, _| {
-        if f.len() < 2 || f[0] != 0x49 || f[1] < 1 || f[1] > 100 {
-            None
-        } else {
-            Some(Part::level(f[1]))
-        }
+    Step::feature(0x49, 2, |f, _, _| match (f.first(), f.get(1)) {
+        (Some(&0x49), Some(&v)) if (1..=100).contains(&v) => Some(Part::level(v)),
+        // JS: a lone 49 reads past the end (undefined < 1 is false) and accepts `{ capacity:
+        // undefined }`, which adds nothing: tabled.js then says "waiting for device to report".
+        (Some(&0x49), None) => Some(Part::empty()),
+        _ => None,
     })
     .with_wait(0)
     .with_tries(1)
@@ -472,10 +472,15 @@ pub(super) fn entries() -> Vec<Entry> {
                     }
                 }),
                 m690_step(pad(&[0x05, 0x90], 8), |f, _, _| {
-                    if f.len() < 4 || f[0] != 0x05 || f[1] != 0x90 || f[2] != 0x11 || f[3] < 1 || f[3] > 100 {
-                        None
-                    } else {
-                        Some(Part::level(f[3]))
+                    if f.len() < 3 || f[0] != 0x05 || f[1] != 0x90 || f[2] != 0x11 {
+                        return None;
+                    }
+                    match f.get(3) {
+                        Some(&v) if (1..=100).contains(&v) => Some(Part::level(v)),
+                        Some(_) => None,
+                        // JS: 05 90 11 with nothing after reads past the end and accepts
+                        // `{ capacity: undefined }`, which adds nothing.
+                        None => Some(Part::empty()),
                     }
                 }),
             ],
@@ -944,6 +949,47 @@ mod tests {
         assert!(cable.wired);
         assert_eq!(req(&cable.steps[0]), vec![0x00, 0x92]);
         assert_eq!(p(&cable.steps[0], &[0x92, 0x80 | 21]), Some(Part::Fields(Fields::new(100, true))));
+    }
+
+    // A frame that stops right before the level: JS reads undefined there, every comparison with it
+    // is false, so the parse accepts `{ capacity: undefined }` (adds nothing; tabled.js then says
+    // "waiting for device to report") instead of waiting for another frame.
+    #[test]
+    fn a_frame_cut_before_the_level_is_accepted_empty_as_in_js() {
+        let all = entries();
+        for pid in [0x2069, 0x206b] {
+            let level49 = &find(&all, 0x0ecb, pid).steps[1];
+            assert_eq!(p(level49, &[0x49]), Some(Part::empty()));
+            assert_eq!(p(level49, &[0x49, 0]), None);
+            assert_eq!(p(level49, &[0x49, 101]), None);
+            assert_eq!(p(level49, &[0x48]), None);
+        }
+        let status = &find(&all, 0x258a, 0x002f).steps[1];
+        assert_eq!(p(status, &[0x05, 0x90, 0x11]), Some(Part::empty()));
+        assert_eq!(p(status, &[0x05, 0x90]), None);
+        assert_eq!(p(status, &[0x05, 0x90, 0x11, 0]), None);
+        assert_eq!(p(status, &[0x05, 0x90, 0x11, 100]), Some(Part::level(100)));
+        let link = &find(&all, 0x258a, 0x002f).steps[0];
+        assert_eq!(p(link, &[0x05, 0x80]), Some(OFFLINE));
+        assert_eq!(p(link, &[0x05]), None);
+    }
+
+    // test/protocols.test.js 'no product id is claimed twice in the device table' and 'every table
+    // entry has a request to send and a parser', on this run.
+    #[test]
+    fn no_id_twice_and_every_step_sends_or_reads_a_feature() {
+        let all = entries();
+        let mut seen = std::collections::HashSet::new();
+        for e in &all {
+            assert!(!e.kind.is_empty(), "{}", e.name);
+            for &pid in &e.product_ids {
+                assert!(seen.insert((e.vendor_id, pid)), "{} {pid:04x}", e.name);
+            }
+            for s in &e.steps {
+                let sends = s.request.build(&Partial::default()).is_some_and(|r| !r.is_empty());
+                assert!(sends || s.via == Via::Feature, "{}", e.name);
+            }
+        }
     }
 
     #[test]
