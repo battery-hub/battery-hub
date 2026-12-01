@@ -9,9 +9,8 @@
 use std::time::{Duration, Instant};
 
 use super::Driver;
-use crate::device::{Kind, LogicalDevice};
-use crate::hid::Hid;
-use crate::{ReadError, Reading};
+use crate::identity::address;
+use crate::{Hid, LogicalDevice, Profile, Reading, Res};
 
 const SONY: u16 = 0x054c;
 const DUALSENSE: [u16; 2] = [0x0ce6, 0x0df2]; // DualSense, DualSense Edge
@@ -88,18 +87,28 @@ impl Driver for PlayStation {
             && channel(d).is_some()
     }
 
-    fn kind(&self, _: &LogicalDevice) -> Kind {
-        Kind::Controller
+    fn needs_identify(&self) -> bool {
+        true
     }
 
-    fn read(&self, hid: &mut Hid, d: &LogicalDevice) -> Result<Reading, ReadError> {
-        let ch = channel(d).ok_or_else(|| ReadError::Failed("no command channel".into()))?;
+    /// The Bluetooth address, which over USB only the pairing report knows. It is stored backwards.
+    fn identify(&self, hid: &mut Hid, d: &LogicalDevice) -> Res<Option<String>> {
+        let ch = channel(d).ok_or_else(|| "no command channel".to_string())?;
+        let (id, size) = if DUALSENSE.contains(&d.product_id) { (0x09, 20) } else { (0x12, 16) };
+        let report = hid.get_feature_report(ch.path.as_c_str(), id, size)?;
+        let hex: String = report.iter().skip(1).take(6).rev().map(|b| format!("{b:02x}")).collect();
+        Ok(address(&hex))
+    }
+
+    fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
+        let ch = channel(d).ok_or_else(|| "no command channel".to_string())?;
         let path = ch.path.as_c_str();
         let bluetooth = ch.path_str().to_ascii_lowercase().contains(BLUETOOTH_HID);
         let dualsense = DUALSENSE.contains(&d.product_id);
         let adapter = d.product_id == ADAPTER;
 
-        hid.drain(path)?;
+        hid.acquire(path)?;
+        hid.read_queued(path)?;
         let deadline = Instant::now() + LISTEN;
         let mut asked_for_full_report = false;
         while Instant::now() < deadline {
@@ -114,15 +123,15 @@ impl Driver for PlayStation {
             };
             match parsed {
                 Some(Parsed::Level(r)) => return Ok(r),
-                Some(Parsed::Off) => return Err(ReadError::Off("device is off".into())),
+                Some(Parsed::Off) => return Err("device is off".into()),
                 None => {}
             }
             if bluetooth && frame[0] == 0x01 && !asked_for_full_report {
                 asked_for_full_report = true;
-                hid.get_feature(path, FULL_REPORT_ID, FULL_REPORT_SIZE)?;
+                hid.get_feature_report(path, FULL_REPORT_ID, FULL_REPORT_SIZE)?;
             }
         }
-        Err(ReadError::Off("device is off".into()))
+        Err("device is off".into())
     }
 }
 

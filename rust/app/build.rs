@@ -3,7 +3,8 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-const KINDS: [&str; 5] = ["", "mouse-", "keyboard-", "headset-", "controller-"];
+// "" is the plain battery; the rest are hub_core::icons::TRAY_KINDS.
+const KINDS: [&str; 10] = ["", "mouse-", "keyboard-", "headset-", "controller-", "mic-", "speaker-", "camera-", "pen-", "plug-"];
 
 fn main() {
     let tray_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/tray").canonicalize().expect("assets/tray");

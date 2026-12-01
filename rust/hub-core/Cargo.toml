@@ -6,7 +6,38 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+# Every dependency the device layer needs is listed here up front. Driver ports must not add or
+# change dependencies (parallel ports would conflict on Cargo.lock); ask instead.
 [dependencies]
 # The same C hidapi library node-hid uses in the Electron app, so paths, usage pages and
-# report handling behave the same.
+# report handling behave the same. It also has send_output_report (HidD_SetOutputReport) and
+# get_input_report (HidD_GetInputReport), which the Electron app needed PowerShell for.
 hidapi = "2.6"
+# For product-name and device-path patterns (JS RegExp in the drivers and the table).
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The same windows crate version Tauri uses, so it compiles once.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_Threading",
+  "Win32_System_Registry",
+  "Win32_System_Com",
+  "Win32_System_WinRT",
+  "Win32_Devices_HumanInterfaceDevice",
+  "Win32_Devices_Communication",
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Devices_Properties",
+  "Win32_UI_Input_XboxController",
+  "Foundation",
+  "Foundation_Collections",
+  "Devices_Bluetooth",
+  "Devices_Bluetooth_GenericAttributeProfile",
+  "Devices_Enumeration",
+  "Storage_Streams",
+] }

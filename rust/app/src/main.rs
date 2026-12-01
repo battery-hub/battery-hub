@@ -31,9 +31,11 @@ struct Shown(Mutex<HashMap<String, String>>);
 
 /// The picture file for a level, as tray.js imageFile() picks it.
 fn image_file(state: &DeviceState) -> String {
-    let prefix = match state.kind.tray_name() {
-        Some(k) => format!("tray-{k}-"),
-        None => "tray-".into(),
+    // tray.js: the device's type picture when it has one (trayShowType, on by default).
+    let prefix = if hub_core::icons::TRAY_KINDS.contains(&state.kind.as_str()) {
+        format!("tray-{}-", state.kind)
+    } else {
+        "tray-".into()
     };
     match state.shown() {
         None => format!("{prefix}offline.png"),

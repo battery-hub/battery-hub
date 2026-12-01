@@ -1,51 +1,76 @@
 //! Battery Hub's device layer in Rust: finds HID devices, picks a driver for each, and reads
-//! the battery. It has no UI; the tray app (and later the windows) sit on top of it.
+//! the battery. It has no UI; the tray app and the windows sit on top of it.
 //!
-//! All HID handles live on the one thread that owns a [`Monitor`]. That matters on Windows:
-//! hidapi's timed read leaves an overlapped read running, and closing the handle from another
-//! thread frees memory the kernel still uses (see src/main/hid/session.js in the Electron app).
-//! Reading and closing on the same thread avoids that.
+//! Ported from the Electron app's `src/main` on the `upgrade-electron` branch. Conventions kept
+//! from there, so the poller logic ports one to one:
+//! - Errors are message strings (`Res<T> = Result<T, String>`), with the same texts the JS
+//!   drivers throw. The poller classifies them by text: "... is off", "... is not answering",
+//!   "timeout ...", "cannot open|could not read|could not (get|send) feature report" (stale path).
+//! - Frames are byte vectors with the report id at `[0]`, exactly as hidapi/node-hid return them.
+//! - All HID handles live on the one thread that owns a [`Hid`]. hidapi's timed read leaves an
+//!   overlapped read running on Windows, and closing the handle from another thread frees memory
+//!   the kernel still uses (see src/main/hid/session.js). Reading and closing on one thread, and
+//!   never closing a handle with a read pending, avoids that.
 
 pub mod device;
 pub mod drivers;
 pub mod hid;
+pub mod icons;
+pub mod identity;
 pub mod monitor;
+pub mod system;
+pub mod win;
 
-pub use device::{Channel, Kind, LogicalDevice};
+// Declared up front for the ports that need them (see Cargo.toml).
+use serde_json as _;
+#[cfg(windows)]
+use windows as _;
+
+pub use device::{Channel, LogicalDevice, Profile, Receiver};
 pub use hid::Hid;
 pub use monitor::{DeviceState, Monitor, Status};
 
-/// One battery reading, as the drivers report it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+/// A driver result: the JS drivers throw `Error(message)`; here the message is the `Err`.
+pub type Res<T> = Result<T, String>;
+
+/// Earbud levels (INZONE Buds): left, right and the case, each when the device reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Parts {
+    pub left: Option<u8>,
+    pub right: Option<u8>,
+    #[serde(rename = "case")]
+    pub case: Option<u8>,
+}
+
+/// One battery reading, as the drivers report it (`{ capacity, charging, voltageMv?, parts? }`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Reading {
     /// 0-100.
     pub capacity: u8,
-    /// `None` when the device doesn't say.
+    /// `None` when the device doesn't say (JS `charging: null`); the poller then infers it.
     pub charging: Option<bool>,
-    pub voltage_mv: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voltage_mv: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Parts>,
 }
 
 impl Reading {
+    /// A level with a known charging state.
     pub fn new(capacity: u8, charging: bool) -> Self {
-        Reading { capacity, charging: Some(charging), voltage_mv: None }
+        Reading { capacity, charging: Some(charging), voltage_mv: None, parts: None }
+    }
+
+    /// A level from a device that doesn't say whether it charges.
+    pub fn level(capacity: u8) -> Self {
+        Reading { capacity, charging: None, voltage_mv: None, parts: None }
+    }
+
+    pub fn with_voltage(mut self, mv: u32) -> Self {
+        self.voltage_mv = Some(mv);
+        self
     }
 }
-
-/// Why a read gave no level.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReadError {
-    /// The device is there but asleep or switched off (its receiver said so, or it never answered).
-    Off(String),
-    /// Something went wrong talking to it.
-    Failed(String),
-}
-
-impl std::fmt::Display for ReadError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ReadError::Off(m) | ReadError::Failed(m) => f.write_str(m),
-        }
-    }
-}
-
-impl std::error::Error for ReadError {}

@@ -1,14 +1,15 @@
 //! Console check without the tray: lists HID devices and reads the supported ones once.
 //!   cargo run -p hub-core --example scan            supported devices and their battery
-//!   cargo run -p hub-core --example scan -- --all   every HID collection too
+//!   cargo run -p hub-core --example scan -- --all   every HID collection too, with its driver
 
-use hub_core::{Hid, Monitor, Status};
+use hub_core::{drivers, Hid, Monitor, Status};
 
 fn main() {
     if std::env::args().any(|a| a == "--all") {
         let mut hid = Hid::new().expect("HID");
-        for d in hid.list() {
-            println!("{:04x}:{:04x} {} ({})", d.vendor_id, d.product_id, d.product, d.manufacturer);
+        for d in hid.list().expect("list") {
+            let driver = drivers::detect(&d).map(|x| x.id()).unwrap_or("-");
+            println!("{:04x}:{:04x} {} ({}) [{driver}]", d.vendor_id, d.product_id, d.product, d.manufacturer);
             for c in &d.channels {
                 println!("    {:04x}:{:04x} if{} {}", c.usage_page, c.usage, c.interface, c.path_str());
             }
@@ -26,10 +27,14 @@ fn main() {
             Status::Live(r) => format!(
                 "{}%{}{}",
                 r.capacity,
-                if r.charging == Some(true) { ", charging" } else { "" },
+                match r.charging {
+                    Some(true) => ", charging",
+                    Some(false) => "",
+                    None => ", charging unknown",
+                },
                 r.voltage_mv.map(|v| format!(", {v} mV")).unwrap_or_default()
             ),
-            Status::Off(m) => format!("off ({m})"),
+            Status::Off(m) => format!("away ({m})"),
             Status::Gone => "not connected".into(),
             Status::Error(m) => format!("error: {m}"),
         };

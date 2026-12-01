@@ -16,9 +16,7 @@
 use std::time::{Duration, Instant};
 
 use super::Driver;
-use crate::device::{Kind, LogicalDevice};
-use crate::hid::Hid;
-use crate::{ReadError, Reading};
+use crate::{Hid, LogicalDevice, Profile, Reading, Res};
 
 const VXE: u16 = 0x3554;
 /// Under VXE's vendor id but another protocol: the Compx keyboard receiver (compx.js) and the
@@ -54,7 +52,7 @@ pub fn parse_frame(arr: &[u8]) -> Option<Reading> {
             let hi = *arr.get(8).unwrap_or(&0) as u16;
             let lo = *arr.get(9).unwrap_or(&0) as u16;
             // charging only when byte 7 is 1, as ATK/VXE's own hub reads it
-            Some(Reading { capacity, charging: Some(capacity < 100 && arr[7] == 1), voltage_mv: Some((hi << 8) | lo) })
+            Some(Reading::new(capacity, capacity < 100 && arr[7] == 1).with_voltage(((hi << 8) | lo) as u32))
         }
         // Report 0x09 is the same answer from receivers that send it on another collection.
         0x09 => {
@@ -65,7 +63,7 @@ pub fn parse_frame(arr: &[u8]) -> Option<Reading> {
             if !(1..=100).contains(&capacity) {
                 return None;
             }
-            Some(Reading { capacity, charging: Some(capacity < 100 && (arr[7] != 0 || arr[6] & 0x80 != 0)), voltage_mv: None })
+            Some(Reading::new(capacity, capacity < 100 && (arr[7] != 0 || arr[6] & 0x80 != 0)))
         }
         _ => None,
     }
@@ -97,18 +95,19 @@ impl Driver for Kysona {
         d.vendor_id == VXE && !NOT_THIS_PROTOCOL.contains(&d.product_id) && command_channel(d).is_some()
     }
 
-    fn kind(&self, _: &LogicalDevice) -> Kind {
-        Kind::Mouse
+    fn has_wired_identity(&self) -> bool {
+        true
     }
 
     /// Ask whether the receiver has the mouse, and for the battery only while it says yes. A
     /// battery request makes the receiver try to reach the mouse, and while it tries, its status
     /// answer can say "connected" for a mouse that is asleep, so the status question goes on until
     /// the battery answers. A receiver that never answers it gets the battery request anyway.
-    fn read(&self, hid: &mut Hid, d: &LogicalDevice) -> Result<Reading, ReadError> {
-        let ch = command_channel(d).ok_or_else(|| ReadError::Failed("no command channel".into()))?;
+    fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
+        let ch = command_channel(d).ok_or_else(|| "no command channel".to_string())?;
         let path = ch.path.as_c_str();
-        hid.drain(path)?;
+        hid.acquire(path)?;
+        hid.read_queued(path)?;
 
         let deadline = Instant::now() + RESPONSE_TIMEOUT;
         let mut next_poke = Instant::now();
@@ -140,13 +139,13 @@ impl Driver for Kysona {
                     connected = Some(false);
                     off_in_a_row += 1;
                     if off_in_a_row >= OFF_ANSWERS {
-                        return Err(ReadError::Off(ASLEEP.into()));
+                        return Err(ASLEEP.into());
                     }
                 }
                 None => {}
             }
         }
-        Err(ReadError::Off("timeout waiting for battery response".into()))
+        Err("timeout waiting for battery response".into())
     }
 }
 
@@ -168,7 +167,7 @@ mod tests {
     fn battery_frame() {
         // 50 %, not charging, 3892 mV: what the user's VXE NordicMouse 1K dongle reported.
         let f = [0x08, 0x04, 0, 0, 0, 0, 50, 0, 0x0f, 0x34, 0, 0, 0, 0, 0, 0, 0];
-        assert_eq!(parse_frame(&f), Some(Reading { capacity: 50, charging: Some(false), voltage_mv: Some(3892) }));
+        assert_eq!(parse_frame(&f), Some(Reading::new(50, false).with_voltage(3892)));
         let mut charging = f;
         charging[7] = 1;
         assert_eq!(parse_frame(&charging).unwrap().charging, Some(true));
@@ -187,7 +186,7 @@ mod tests {
     #[test]
     fn report_9_in_tenths() {
         let f = [0x09, 0x04, 0, 0, 0, 0x01, 0x87, 0, 0];
-        assert_eq!(parse_frame(&f), Some(Reading { capacity: 70, charging: Some(true), voltage_mv: None }));
+        assert_eq!(parse_frame(&f), Some(Reading::new(70, true)));
     }
 
     #[test]

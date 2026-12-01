@@ -1,13 +1,22 @@
 //! A physical product shows up as several HID "collections" (interfaces). They are grouped by
 //! vendor + product + serial so the rest of the app deals with one logical device that has
-//! several usage-page channels underneath it. Same rule as src/main/hid/catalog.js.
+//! several usage-page channels underneath it. Port of src/main/hid/catalog.js.
+//!
+//! node-hid leaves `usagePage` and `usage` out of a device's info when they are 0, so in JS they
+//! are `undefined` then. Here they are plain numbers and **0 means absent**:
+//! - JS `c.usage === undefined` / `c.usage == null`  ->  `c.usage == 0`
+//! - JS `c.usagePage >= 0xff00` is false for an absent page, and so is `0 >= 0xff00` here.
 
 use std::ffi::CString;
 
-#[derive(Debug, Clone)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Channel {
     pub path: CString,
+    /// 0 = absent (see the module docs).
     pub usage_page: u16,
+    /// 0 = absent (see the module docs).
     pub usage: u16,
     pub interface: i32,
 }
@@ -18,87 +27,85 @@ impl Channel {
     }
 }
 
-#[derive(Debug, Clone)]
+/// A device paired to a Logitech Lightspeed receiver, split out of the receiver by
+/// drivers::lightspeed::expand_receivers (JS `device.receiver`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Receiver {
+    pub slot: u8,
+    pub wpid: u16,
+    pub kind: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogicalDevice {
-    /// "vendor:product:serial", in decimal like the Electron app's store keys.
+    /// "vendor:product:serial", in decimal like the Electron app's store keys. A receiver child
+    /// adds ":<wpid hex4>".
     pub id: String,
     pub vendor_id: u16,
     pub product_id: u16,
+    /// The HID product string with `_` turned into spaces, or "Unknown device".
     pub product: String,
     pub manufacturer: String,
+    /// The HID serial number, or "".
     pub serial: String,
     pub channels: Vec<Channel>,
+    /// Set on a receiver child (JS `device.receiver`).
+    pub receiver: Option<Receiver>,
+    /// Set on a receiver whose children were listed (JS `device.expanded`).
+    pub expanded: bool,
+    /// The card id this device is read for, when it is another card's device on its cable
+    /// (JS `device.savedAs`, see poller.js attemptRead).
+    pub saved_as: Option<String>,
 }
 
 impl LogicalDevice {
-    /// Several collections can share a usage page, so match on usage too when one is given;
-    /// otherwise (or when nothing has that usage) the first collection on the page.
+    /// catalog.js `findChannel(device, usagePage, usage)`: among the collections on the page, the
+    /// one with this usage, else the first on the page. `usage: None` is JS `undefined`, which
+    /// matches a collection whose usage is absent (0) first.
     pub fn find_channel(&self, usage_page: u16, usage: Option<u16>) -> Option<&Channel> {
-        let mut on_page = self.channels.iter().filter(|c| c.usage_page == usage_page);
-        match usage {
-            Some(u) => self
-                .channels
-                .iter()
-                .find(|c| c.usage_page == usage_page && c.usage == u)
-                .or_else(|| on_page.next()),
-            None => on_page.next(),
-        }
+        let target = usage.unwrap_or(0);
+        let mut on_page = self.channels.iter().filter(|c| c.usage_page == usage_page).peekable();
+        let first = on_page.peek().copied();
+        self.channels
+            .iter()
+            .find(|c| c.usage_page == usage_page && c.usage == target)
+            .or(first)
     }
 
     pub fn has_collection(&self, usage_page: u16, usage: u16) -> bool {
         self.channels.iter().any(|c| c.usage_page == usage_page && c.usage == usage)
     }
-}
 
-/// The device type, which picks the tray picture (assets/tray/tray-<kind>-<level>.png).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Kind {
-    Mouse,
-    Keyboard,
-    Headset,
-    Controller,
-    Other,
-}
-
-impl Kind {
-    /// The name used in the tray picture files, or `None` for the plain battery.
-    pub fn tray_name(self) -> Option<&'static str> {
-        match self {
-            Kind::Mouse => Some("mouse"),
-            Kind::Keyboard => Some("keyboard"),
-            Kind::Headset => Some("headset"),
-            Kind::Controller => Some("controller"),
-            Kind::Other => None,
-        }
+    /// "vvvv:pppp" in lowercase hex, as several drivers key their id lists.
+    pub fn id_hex(&self) -> String {
+        format!("{:04x}:{:04x}", self.vendor_id, self.product_id)
     }
 }
 
-/// Group raw hidapi entries into logical devices, keeping first-seen order.
-pub fn group(raw: impl IntoIterator<Item = RawInfo>) -> Vec<LogicalDevice> {
-    let mut out: Vec<LogicalDevice> = Vec::new();
-    for info in raw {
-        let id = format!("{}:{}:{}", info.vendor_id, info.product_id, info.serial);
-        let channel = Channel {
-            path: info.path,
-            usage_page: info.usage_page,
-            usage: info.usage,
-            interface: info.interface,
-        };
-        if let Some(d) = out.iter_mut().find(|d| d.id == id) {
-            d.channels.push(channel);
-        } else {
-            out.push(LogicalDevice {
-                id,
-                vendor_id: info.vendor_id,
-                product_id: info.product_id,
-                product: if info.product.is_empty() { "Unknown device".into() } else { info.product.replace('_', " ") },
-                manufacturer: info.manufacturer,
-                serial: info.serial,
-                channels: vec![channel],
-            });
-        }
-    }
-    out
+/// A calibration profile for the generic driver, as the calibration wizard saves it
+/// (see src/main/hid/drivers/generic.js). Field names match the saved JSON.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Profile {
+    pub usage_page: u16,
+    /// Absent in older profiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<u16>,
+    /// "feature" or "input".
+    pub report_kind: String,
+    pub report_id: u8,
+    /// Bytes to request for feature reads.
+    #[serde(default)]
+    pub read_length: usize,
+    /// Bytes to write before reading (input mode only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<Vec<u8>>,
+    /// Index into the raw report (report id at 0).
+    pub byte_offset: usize,
+    /// Raw value meaning 0%.
+    pub scale_min: f64,
+    /// Raw value meaning 100%.
+    pub scale_max: f64,
 }
 
 /// One hidapi enumeration entry, copied out so grouping can be tested without hardware.
@@ -113,6 +120,54 @@ pub struct RawInfo {
     pub usage_page: u16,
     pub usage: u16,
     pub interface: i32,
+}
+
+/// catalog.js `listLogicalDevices`: group raw hidapi entries into logical devices, keeping
+/// first-seen order.
+pub fn group(raw: impl IntoIterator<Item = RawInfo>) -> Vec<LogicalDevice> {
+    let mut out: Vec<LogicalDevice> = Vec::new();
+    for info in raw {
+        let id = format!("{}:{}:{}", info.vendor_id, info.product_id, info.serial);
+        let channel = Channel { path: info.path, usage_page: info.usage_page, usage: info.usage, interface: info.interface };
+        if let Some(d) = out.iter_mut().find(|d| d.id == id) {
+            d.channels.push(channel);
+        } else {
+            let product = if info.product.is_empty() { "Unknown device".to_string() } else { info.product };
+            out.push(LogicalDevice {
+                id,
+                vendor_id: info.vendor_id,
+                product_id: info.product_id,
+                product: product.replace('_', " "),
+                manufacturer: info.manufacturer,
+                serial: info.serial,
+                channels: vec![channel],
+                receiver: None,
+                expanded: false,
+                saved_as: None,
+            });
+        }
+    }
+    out
+}
+
+/// A logical device for tests: `channels` as (usage_page, usage) pairs, paths "p0", "p1", ...
+pub fn test_device(vendor_id: u16, product_id: u16, product: &str, channels: &[(u16, u16)]) -> LogicalDevice {
+    LogicalDevice {
+        id: format!("{vendor_id}:{product_id}:"),
+        vendor_id,
+        product_id,
+        product: product.to_string(),
+        manufacturer: String::new(),
+        serial: String::new(),
+        channels: channels
+            .iter()
+            .enumerate()
+            .map(|(i, (page, usage))| Channel { path: CString::new(format!("p{i}")).unwrap(), usage_page: *page, usage: *usage, interface: -1 })
+            .collect(),
+        receiver: None,
+        expanded: false,
+        saved_as: None,
+    }
 }
 
 #[cfg(test)]
@@ -141,5 +196,17 @@ mod tests {
         assert_eq!(devices[0].channels.len(), 2);
         assert_eq!(devices[0].product, "VXE NordicMouse");
         assert_eq!(devices[0].find_channel(0xff02, None).unwrap().path_str(), "b");
+    }
+
+    #[test]
+    fn find_channel_follows_catalog_js() {
+        let d = test_device(1, 2, "x", &[(0xff00, 0x01), (0xff00, 0x00), (0xff00, 0x02)]);
+        // usage given: that one
+        assert_eq!(d.find_channel(0xff00, Some(0x02)).unwrap().path_str(), "p2");
+        // usage given but missing: the first on the page
+        assert_eq!(d.find_channel(0xff00, Some(0x07)).unwrap().path_str(), "p0");
+        // JS undefined matches the collection with no usage first
+        assert_eq!(d.find_channel(0xff00, None).unwrap().path_str(), "p1");
+        assert!(d.find_channel(0xff01, None).is_none());
     }
 }

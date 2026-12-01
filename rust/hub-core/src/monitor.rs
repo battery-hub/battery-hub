@@ -1,22 +1,24 @@
-//! One poll: list devices, read every supported one, remember the last good level.
+//! A simple poll for the tray preview: list devices, read every supported one, remember the last
+//! good level. The full poller (saved cards, routes, naps, cable identities, Windows batteries)
+//! replaces this when it is ported from src/main/poller.js.
 
 use std::collections::HashMap;
 use std::time::SystemTime;
 
-use crate::device::Kind;
 use crate::drivers;
 use crate::hid::Hid;
-use crate::{ReadError, Reading};
+use crate::icons;
+use crate::Reading;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     /// Read just now.
     Live(Reading),
-    /// Asleep, off, or out of range. The last good reading is kept in `last`.
+    /// Asleep, off, or out of range (the message says which). The last good reading stays in `last`.
     Off(String),
     /// Unplugged since the last poll.
     Gone,
-    /// It answered with something we couldn't use.
+    /// It answered with something we couldn't use, or not at all.
     Error(String),
 }
 
@@ -24,7 +26,8 @@ pub enum Status {
 pub struct DeviceState {
     pub id: String,
     pub name: String,
-    pub kind: Kind,
+    /// Icon name (icons.rs), which picks the tray picture.
+    pub kind: String,
     pub driver: &'static str,
     pub status: Status,
     pub last: Option<Reading>,
@@ -43,6 +46,11 @@ impl DeviceState {
     }
 }
 
+/// poller.js TURNED_OFF / NOT_ANSWERING, plus the drivers' "asleep" answers.
+fn is_away(message: &str) -> bool {
+    message.ends_with(" is off") || message.ends_with(" is not answering") || message.ends_with(" is asleep")
+}
+
 pub struct Monitor {
     hid: Hid,
     known: HashMap<String, DeviceState>,
@@ -57,16 +65,25 @@ impl Monitor {
     /// Read every supported device once. Returns all devices seen since start, in the order
     /// they were first found.
     pub fn poll(&mut self) -> Vec<DeviceState> {
-        let devices = self.hid.list();
+        let devices = match self.hid.list() {
+            Ok(list) => drivers::lightspeed::expand_receivers(&mut self.hid, list, false),
+            Err(e) => {
+                eprintln!("{e}");
+                Vec::new()
+            }
+        };
         let mut seen = Vec::new();
         for d in &devices {
             let Some(driver) = drivers::detect(d) else { continue };
+            if driver.event_driven() {
+                continue; // read by its own listener once the full poller is ported
+            }
             seen.push(d.id.clone());
-            let result = driver.read(&mut self.hid, d);
+            let result = driver.read_battery(&mut self.hid, d, None);
             let state = self.known.entry(d.id.clone()).or_insert_with(|| DeviceState {
                 id: d.id.clone(),
                 name: d.product.clone(),
-                kind: driver.kind(d),
+                kind: icons::icon_for(&d.product, driver.id()).to_string(),
                 driver: driver.id(),
                 status: Status::Gone,
                 last: None,
@@ -78,8 +95,8 @@ impl Monitor {
                     state.last_at = Some(SystemTime::now());
                     Status::Live(r)
                 }
-                Err(ReadError::Off(m)) => Status::Off(m),
-                Err(ReadError::Failed(m)) => Status::Error(m),
+                Err(m) if is_away(&m) || m.starts_with("timeout") => Status::Off(m),
+                Err(m) => Status::Error(m),
             };
             if !self.order.contains(&d.id) {
                 self.order.push(d.id.clone());
