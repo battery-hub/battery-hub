@@ -7,6 +7,7 @@ mod autostart;
 mod flyout;
 mod lang;
 mod theme;
+mod toast;
 mod tray;
 
 use std::path::PathBuf;
@@ -25,7 +26,6 @@ use hub_core::{drivers, LogicalDevice};
 use serde_json::{json, Map, Value};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, Theme, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_notification::NotificationExt;
 
 /// window.batteryHub for the pages (see bridge.js).
 pub const BRIDGE: &str = include_str!("bridge.js");
@@ -96,7 +96,7 @@ fn post(app: &AppHandle, alert: &Alert) {
     let lang = app.state::<Shared>().lang();
     let title = lang::translate(&alert.title, lang);
     let body = lang::translate(&alert.body, lang);
-    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+    if let Err(e) = toast::show(&title, &body, alert.icon) {
         applog::error(&format!("notification failed: {e}"));
     }
 }
@@ -696,6 +696,16 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let dir = data_dir(&handle);
     applog::init(dir.join("battery-hub.log"));
+    if let Err(e) = toast::init(&dir) {
+        applog::error(&format!("toast setup failed: {e}"));
+    }
+    // --test-alert: one low-battery alert, to see that alerts reach Windows.
+    if std::env::args().any(|a| a == "--test-alert") {
+        let a = hub_core::notifier::alert_low("Test mouse", 15);
+        if let Err(e) = toast::show(&a.title, &a.body, a.icon) {
+            applog::error(&format!("test alert failed: {e}"));
+        }
+    }
     applog::info(&format!("app ready (v{}, Rust)", env!("CARGO_PKG_VERSION")));
 
     let store = Arc::new(Mutex::new(Store::open(&dir.join("battery-hub.json"))));
@@ -800,7 +810,6 @@ fn main() {
     let app = tauri::Builder::default()
         // a second launch just shows the running window
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app)))
-        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             devices_list_live,
