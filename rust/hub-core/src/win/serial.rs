@@ -546,23 +546,6 @@ mod imp {
         }
 
         #[test]
-        #[ignore]
-        fn temp_print_registry() {
-            eprintln!("present: {:?}", present_ports());
-            let usb = Key::open(HKEY_LOCAL_MACHINE, ENUM_USB).unwrap();
-            let keys = usb.subkeys();
-            eprintln!("{} usb keys, first {:?}", keys.len(), &keys[..keys.len().min(5)]);
-            for name in keys.iter().filter(|k| is_device_key(k, 0x3554, 0xf58a)) {
-                let device = Key::open(usb.0, name).unwrap();
-                for instance in device.subkeys() {
-                    let p = device.string(&format!(r"{instance}\Device Parameters"), "SymbolicName");
-                    eprintln!("{name}\\{instance}: SymbolicName {p:?}");
-                }
-            }
-            eprintln!("vxe ports: {:?}", usb_port_names(0x3554, 0xf58a));
-        }
-
-        #[test]
         fn names_that_are_not_com_ports_are_refused_before_opening() {
             assert_eq!(Port::open(r"\\.\COM1", 9600, false).err(), Some(Failure::Failed));
             assert_eq!(Port::open("LPT1", 9600, false).err(), Some(Failure::Busy));
