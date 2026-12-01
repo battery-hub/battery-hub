@@ -102,7 +102,7 @@ impl Flyout {
 
 fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let win = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("flyout.html".into()))
-        .title("Battery Hub")
+        .title("Battery Hub (Rust)")
         .inner_size(WIDTH, CHROME + ROW)
         .decorations(false)
         .transparent(true)
@@ -115,6 +115,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .visible(false)
         .effects(EffectsBuilder::new().effect(Effect::Acrylic).build())
         .initialization_script(crate::BRIDGE)
+        .initialization_script(crate::THEME)
         .build()?;
     let handle = app.clone();
     win.on_window_event(move |event| {

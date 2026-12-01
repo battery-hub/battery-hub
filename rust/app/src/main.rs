@@ -6,6 +6,7 @@ mod applog;
 mod autostart;
 mod flyout;
 mod lang;
+mod theme;
 mod tray;
 
 use std::path::PathBuf;
@@ -28,6 +29,7 @@ use tauri_plugin_notification::NotificationExt;
 
 /// window.batteryHub for the pages (see bridge.js).
 pub const BRIDGE: &str = include_str!("bridge.js");
+pub const THEME: &str = theme::SCRIPT;
 const MAIN: &str = "main";
 /// A window closed to the tray is kept this long, so reopening it soon is instant, then freed.
 const FREE_WINDOW_AFTER: Duration = Duration::from_secs(30);
@@ -193,7 +195,7 @@ fn create_main_window(app: &AppHandle, show: bool) {
     }
     let theme = theme_setting(app);
     let built = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
-        .title("Battery Hub")
+        .title("Battery Hub (Rust)")
         .inner_size(960.0, 660.0)
         .min_inner_size(720.0, 500.0)
         .decorations(false)
@@ -202,6 +204,7 @@ fn create_main_window(app: &AppHandle, show: bool) {
         .theme(theme)
         .background_color(window_color(theme == Some(Theme::Dark)))
         .initialization_script(BRIDGE)
+        .initialization_script(THEME)
         .build();
     let win = match built {
         Ok(w) => w,
@@ -850,7 +853,12 @@ fn main() {
             }
         })
         .setup(setup)
-        .build(tauri::generate_context!())
+        .build({
+            let mut context = tauri::generate_context!();
+            let embedded = context.set_assets(Box::new(theme::Empty));
+            context.set_assets(Box::new(theme::Bronze(embedded)));
+            context
+        })
         .expect("error while starting Battery Hub");
     app.run(|_app, event| {
         // With close-to-tray the window hides rather than closes: keep running in the tray.
