@@ -251,6 +251,9 @@ fn exchange_trying_ids<P: HidPort + ?Sized>(
 /// tabled.js `runStep`: one step on one collection. The parser sees the reading so far; the
 /// request is built once per step.
 pub fn run_step<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, step: &Step, product_id: u16, reading: &Partial) -> Res<Part> {
+    if step.request.skips(reading) {
+        return Ok(Part::empty()); // a step the earlier ones made needless
+    }
     let request = step.request.build(reading);
     let mut accept = |frame: &[u8]| (step.parse)(frame, product_id, reading);
     match step.via {
@@ -730,23 +733,38 @@ mod tests {
     // interface-3 collection timing out'
     #[test]
     fn ak820_pro_level_0_answer_is_kept_over_another_collections_silence() {
-        let mut answer = vec![0x20, 0x01, 0x00, 0x00];
-        answer.resize(33, 0);
-        let mut dev = Fake { answer: Some(answer), queued_noop: true, only_path: Some("ff60"), ..Default::default() };
+        let mut level_0 = vec![0x20, 0x01, 0x00, 0x00];
+        level_0.resize(33, 0);
+        let mut no_bars = vec![0x02, 0x00, 0x00, 0x00];
+        no_bars.resize(33, 0);
+        let mut dev = Fake { reads: VecDeque::from([level_0, no_bars]), queued_noop: true, only_path: Some("ff60"), ..Default::default() };
         let d = device(0x0c45, 0xfdfd, "", &[(0xff60, 0x61, 3, "ff60"), (0xff59, 0x61, 3, "other")]);
         let entry = crate::drivers::table::find(&d).expect("the AK820 Pro entry");
         assert_eq!(entry.name, "AJAZZ AK820 Pro (2.4G dongle)");
-        assert_eq!(read_entry(&mut dev, &d, entry), Err("keyboard gives no battery level over its 2.4 GHz dongle (Bluetooth shows it)".into()));
+        assert_eq!(read_entry(&mut dev, &d, entry), Err("keyboard gives no battery level over its 2.4 GHz dongle".into()));
         assert!(dev.sent.iter().all(|(path, _)| path == "ff60"), "the other collection isn't asked: {:?}", dev.sent);
     }
 
     #[test]
     fn dongle_answered_is_the_js_pattern() {
         assert!(dongle_answered("headset is off"));
-        assert!(dongle_answered("keyboard gives no battery level over its 2.4 GHz dongle (Bluetooth shows it)"));
+        assert!(dongle_answered("keyboard gives no battery level over its 2.4 GHz dongle"));
         assert!(!dongle_answered("headset is off now"));
         assert!(!dongle_answered("no battery level"), "the JS pattern wants a space on both sides");
         assert!(!dongle_answered("timeout waiting for battery response"));
+    }
+
+    #[test]
+    fn a_request_function_that_gives_none_skips_the_step() {
+        // JS runStep: `if (request === null) return {}`; nothing is written for that step.
+        let mut dev = Fake { answer: Some(vec![0x05, 61]), ..Default::default() };
+        let entry = entry_of(vec![
+            Step::new(vec![0x05, 0x01], |f, _, _| (f.first() == Some(&0x05)).then(|| Part::level(f[1]))),
+            Step::skippable(|r| r.capacity.is_none().then(|| vec![0x06]), |_, _, _| Some(Part::level(1))),
+        ]);
+        let d = device(0x1234, 0x5678, "S", &[(0xff00, 1, 0, "skip-a")]);
+        assert_eq!(read_entry(&mut dev, &d, &entry), Ok(Reading::level(61)));
+        assert_eq!(dev.writes(), [vec![0x05, 0x01]]);
     }
 
     #[test]

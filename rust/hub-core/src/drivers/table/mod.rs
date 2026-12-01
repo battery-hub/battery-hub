@@ -158,6 +158,9 @@ impl Partial {
 pub type ParseFn = Box<dyn Fn(&[u8], u16, &Partial) -> Option<Part> + Send + Sync>;
 /// A request built fresh for each call (JS `request: (reading) => [...]`, e.g. a sequence number).
 pub type RequestFn = Box<dyn Fn(&Partial) -> Vec<u8> + Send + Sync>;
+/// A request function that may return `None` (JS `null`): the step is skipped, as one the earlier
+/// steps made needless.
+pub type SkippableFn = Box<dyn Fn(&Partial) -> Option<Vec<u8>> + Send + Sync>;
 
 #[derive(Default)]
 pub enum Request {
@@ -166,9 +169,15 @@ pub enum Request {
     None,
     Bytes(Vec<u8>),
     Dynamic(RequestFn),
+    Skippable(SkippableFn),
 }
 
 impl Request {
+    /// tabled.js runStep `if (request === null) return {}`: a request function said to skip.
+    pub fn skips(&self, reading: &Partial) -> bool {
+        matches!(self, Request::Skippable(make) if make(reading).is_none())
+    }
+
     /// What tabled.js runStep sends: `typeof step.request === 'function' ? step.request(reading)
     /// : step.request` (`None` for no request).
     pub fn build(&self, reading: &Partial) -> Option<Vec<u8>> {
@@ -176,6 +185,7 @@ impl Request {
             Request::None => None,
             Request::Bytes(bytes) => Some(bytes.clone()),
             Request::Dynamic(make) => Some(make(reading)),
+            Request::Skippable(make) => make(reading),
         }
     }
 }
@@ -257,6 +267,15 @@ impl Step {
         parse: impl Fn(&[u8], u16, &Partial) -> Option<Part> + Send + Sync + 'static,
     ) -> Self {
         Step { request: Request::Dynamic(Box::new(request)), parse: Box::new(parse), ..Step::default() }
+    }
+
+    /// An exchange step whose request function may return `None` to skip the step (JS
+    /// `request: (reading) => (... ? [...] : null)`).
+    pub fn skippable(
+        request: impl Fn(&Partial) -> Option<Vec<u8>> + Send + Sync + 'static,
+        parse: impl Fn(&[u8], u16, &Partial) -> Option<Part> + Send + Sync + 'static,
+    ) -> Self {
+        Step { request: Request::Skippable(Box::new(request)), parse: Box::new(parse), ..Step::default() }
     }
 
     /// `{ via: 'feature', reportId, length, parse }` with no request: only reads feature report
