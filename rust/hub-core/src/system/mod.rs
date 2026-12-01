@@ -21,7 +21,7 @@ mod devnode;
 mod scan;
 mod usb_watch;
 
-use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{mpsc, Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -415,7 +415,8 @@ impl Drop for Inner {
 /// `readBle(only)`: the LE read in progress, or a new one for `only` (`None`: every paired LE
 /// device Windows has no level for). The read runs on a thread of its own and is given up after
 /// BLE_TIMEOUT_MS (execFile's timeout): it counts as failed, and what it finds after that is
-/// dropped.
+/// dropped. (The JS killed the helper then; a WinRT read can't be killed, so the thread runs on
+/// until its own 45 s stop and current call end, and a new read may start beside it.)
 fn start_ble_run(inner: &Arc<Inner>, st: &mut State, only: Option<Vec<String>>) -> Arc<Run> {
     if let Some(running) = &st.ble_run {
         return running.clone();
@@ -496,6 +497,13 @@ impl SystemBatteries {
     /// [`start_watching`](Self::start_watching).
     pub fn new() -> Self {
         SystemBatteries::with_source(Arc::new(Windows), Timing::default())
+    }
+
+    /// The one instance for the whole app, as system-batteries.js kept its state at module level
+    /// (`latest`, `ble`, the watcher and the LE timer). [`new`](Self::new) gives a separate one.
+    pub fn global() -> &'static SystemBatteries {
+        static GLOBAL: LazyLock<SystemBatteries> = LazyLock::new(SystemBatteries::new);
+        &GLOBAL
     }
 
     fn with_source(source: Arc<dyn Source>, timing: Timing) -> Self {

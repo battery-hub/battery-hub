@@ -235,6 +235,8 @@ mod cm {
 
     use super::{Registration, Shared};
 
+    // Zeroed first, then set: a union literal would leave the rest of the 400-byte union unset.
+    #[allow(clippy::field_reassign_with_default)]
     pub(super) fn register(shared: &Arc<Shared>) -> Option<Registration> {
         // Four DWORDs, then a union whose largest member is WCHAR[200]: 416 bytes, zeroed.
         let mut filter = CM_NOTIFY_FILTER::default();
@@ -302,7 +304,17 @@ mod tests {
         }
         fn register(&self, _shared: &Arc<Shared>) -> Option<Registration> {
             self.attempts.fetch_add(1, Ordering::SeqCst);
-            let failing = self.failures.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+            let mut failing = false;
+            let mut left = self.failures.load(Ordering::SeqCst);
+            while let Some(fewer) = left.checked_sub(1) {
+                match self.failures.compare_exchange(left, fewer, Ordering::SeqCst, Ordering::SeqCst) {
+                    Ok(_) => {
+                        failing = true;
+                        break;
+                    }
+                    Err(now) => left = now,
+                }
+            }
             (!failing).then_some(Registration { handle: 1, context: 0 })
         }
         fn unregister(&self, _registration: Registration) {
