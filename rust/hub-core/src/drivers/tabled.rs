@@ -119,9 +119,10 @@ fn timed_out(message: &str) -> bool {
     message.starts_with("timeout")
 }
 
-/// JS `/ is off$/.test(message)`.
-fn is_off(message: &str) -> bool {
-    message.ends_with(" is off")
+/// JS `/ is off$| no battery level /.test(message)`: the dongle answered (off, or no level to
+/// give), so no other collection will do better, a wake won't help, and it isn't silence.
+fn dongle_answered(message: &str) -> bool {
+    message.ends_with(" is off") || message.contains(" no battery level ")
 }
 
 /// Module state survives a panic elsewhere: take the map even from a poisoned lock.
@@ -330,8 +331,9 @@ fn wake<P: HidPort + ?Sized>(hid: &mut P, device: &LogicalDevice, entry: &Entry)
 }
 
 /// tabled.js `readBattery` for a known entry: every collection it names, until one reads. An
-/// "is off" answer ends it at once (the dongle answered: no other collection will do better). When
-/// nothing answered and the entry has a wake, the wake is sent and everything tried once more.
+/// "is off" or "no battery level" answer ends it at once (the dongle answered: no other collection
+/// will do better), so its message isn't replaced by another collection's timeout. When nothing
+/// answered and the entry has a wake, the wake is sent and everything tried once more.
 ///
 /// Several of these protocols have no "off" answer: the dongle just stays silent, which
 /// HeadsetControl and rivalcfg both read as the device being unavailable, so silence is
@@ -347,22 +349,22 @@ pub fn read_entry<P: HidPort + ?Sized>(hid: &mut P, device: &LogicalDevice, entr
                     if timed_out(&e) {
                         silent = true;
                     }
-                    let off = is_off(&e);
+                    let answered = dongle_answered(&e);
                     last_error = e;
-                    if off {
+                    if answered {
                         break;
                     }
                 }
             }
         }
-        if attempt > 0 || !silent || entry.wake.is_none() || is_off(&last_error) {
+        if attempt > 0 || !silent || entry.wake.is_none() || dongle_answered(&last_error) {
             break;
         }
         if !wake(hid, device, entry) {
             break;
         }
     }
-    if silent && !entry.wired && !is_off(&last_error) {
+    if silent && !entry.wired && !dongle_answered(&last_error) {
         return Err(format!("{} is not answering", entry.kind));
     }
     Err(last_error)
@@ -409,6 +411,8 @@ mod tests {
         refuse: Option<fn(&[u8]) -> bool>,
         /// `readQueued` does nothing (test/check-1201b.test.js's fake session).
         queued_noop: bool,
+        /// Only this collection answers; reads on the others come back empty.
+        only_path: Option<&'static str>,
         /// Every write, refused ones too: (path, bytes).
         sent: Vec<(String, Vec<u8>)>,
         features_sent: Vec<Vec<u8>>,
@@ -420,8 +424,11 @@ mod tests {
         fn acquire(&mut self, _path: &CStr) -> Res<()> {
             Ok(())
         }
-        fn read(&mut self, _path: &CStr, _timeout_ms: i32) -> Res<Vec<u8>> {
+        fn read(&mut self, path: &CStr, _timeout_ms: i32) -> Res<Vec<u8>> {
             self.reads_done += 1;
+            if self.only_path.is_some_and(|only| path.to_bytes() != only.as_bytes()) {
+                return Ok(Vec::new());
+            }
             Ok(self.reads.pop_front().or_else(|| self.answer.clone()).unwrap_or_default())
         }
         fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>> {
@@ -717,6 +724,29 @@ mod tests {
         let mut volt = Fake { reads: VecDeque::from([vec![], vec![0x11, 9]]), ..Default::default() };
         let mv = entry_of(vec![Step::new(vec![0x11], |f, _, _| (f.first() == Some(&0x11)).then(|| Fields::level(f[1]).with_voltage(3700).into()))]);
         assert_eq!(run_steps(&mut volt, &channel("volt", 0xff00, 1, 0), &mv, &mv.steps, 1), Ok(Reading::level(9).with_voltage(3700)));
+    }
+
+    // test/check-1201b 'AK820 Pro: the level-0 answer on FF60 is kept, not overwritten by another
+    // interface-3 collection timing out'
+    #[test]
+    fn ak820_pro_level_0_answer_is_kept_over_another_collections_silence() {
+        let mut answer = vec![0x20, 0x01, 0x00, 0x00];
+        answer.resize(33, 0);
+        let mut dev = Fake { answer: Some(answer), queued_noop: true, only_path: Some("ff60"), ..Default::default() };
+        let d = device(0x0c45, 0xfdfd, "", &[(0xff60, 0x61, 3, "ff60"), (0xff59, 0x61, 3, "other")]);
+        let entry = crate::drivers::table::find(&d).expect("the AK820 Pro entry");
+        assert_eq!(entry.name, "AJAZZ AK820 Pro (2.4G dongle)");
+        assert_eq!(read_entry(&mut dev, &d, entry), Err("keyboard gives no battery level over its 2.4 GHz dongle (Bluetooth shows it)".into()));
+        assert!(dev.sent.iter().all(|(path, _)| path == "ff60"), "the other collection isn't asked: {:?}", dev.sent);
+    }
+
+    #[test]
+    fn dongle_answered_is_the_js_pattern() {
+        assert!(dongle_answered("headset is off"));
+        assert!(dongle_answered("keyboard gives no battery level over its 2.4 GHz dongle (Bluetooth shows it)"));
+        assert!(!dongle_answered("headset is off now"));
+        assert!(!dongle_answered("no battery level"), "the JS pattern wants a space on both sides");
+        assert!(!dongle_answered("timeout waiting for battery response"));
     }
 
     #[test]
