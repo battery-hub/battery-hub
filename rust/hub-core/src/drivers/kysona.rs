@@ -1,76 +1,249 @@
-//! VXE / Kysona-family wireless mice (shared Compx OEM firmware), ported from
-//! src/main/hid/drivers/kysona.js. Source: Linux's drivers/hid/hid-kysona.c and hid-pulsar.c.
+//! VXE / Kysona-family wireless mice (shared OEM firmware) and the other brands on the same Compx
+//! receiver chip. Port of src/main/hid/drivers/kysona.js (upgrade-electron branch).
 //!
-//! Request: output report 0x08, sub-command 0x04, fixed trailing checksum 0x49 (17 bytes).
-//! The answer arrives as an input report on the same 0xFF02 collection:
-//!   [6] capacity percent, [7] charging flag, [8..10] voltage in mV, big-endian.
-//! The receiver also answers whether it has the mouse at all (sub-command 0x03, checksum 0x4a):
-//!   [6] = 1 while connected, 0 when not, which includes a mouse napping about 10 s after its last
-//!   move. VXE's own app (V HUB) treats that as sleeping and keeps the last level, so it is
-//!   "mouse is asleep" here too (as on the Electron branch upgrade-electron).
+//! Reverse-engineered from Linux's in-tree driver drivers/hid/hid-kysona.c:
+//! - Request: report 0x08, sub-command 0x04 (BATTERY_REPORT_ID), fixed trailing checksum 0x49.
+//! - The answer arrives asynchronously on the same 0xFF02 collection: byte 6 capacity percent
+//!   (0-100), byte 7 charging flag (0/1), bytes 8-9 voltage in mV, big-endian.
 //!
-//! This first Rust slice claims only VXE's own vendor id (0x3554) and reads the input-report way.
-//! Still to port from the JS: the other brands on this chip (ATK, VGN, Pulsar, G-Wolves, Redragon
-//! and friends), the feature-report-only receivers and the split 0xFF01 answer channel.
+//! Linux now runs this family in drivers/hid/hid-pulsar.c, which also asks the receiver whether it
+//! has the mouse at all (CMD_STATUS): sub-command 0x03, checksum 0x4a. Byte 6 of the answer is 1 while
+//! the mouse is connected and 0 when it isn't. Checked on a VXE R1 Pro: 0 within a second of
+//! switching it off, 1 again on switching it on, and also 0 once it naps, about 10 s after the last
+//! move. VXE's own app (V HUB, hub.atk.pro) asks the receiver the same before reading the battery
+//! and, when the mouse isn't there, shows it as sleeping and keeps its last battery level (its tray
+//! gets the last level with a sleep flag). So that answer is "mouse is asleep", not "off": the card
+//! keeps the last level.
+//!
+//! A receiver is asked one of three ways, picked per collection path and remembered:
+//! input reports (`read_by_input`, the usual way); the Redragon split, asked on 0xFF02 and answered
+//! as report 9 on 0xFF01 (`read_split`); or feature reports only (`read_by_feature`).
+//!
+//! The JS talked to node-hid. Here every call goes through the `HidIo` trait, which [`Hid`]
+//! implements, so the read loops also run against a scripted device in the tests (as
+//! test/hid-session.test.js does). compx.rs and mchose_mouse.rs use it too.
 
+use std::collections::HashSet;
+use std::ffi::{CStr, CString};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use super::Driver;
-use crate::{Hid, LogicalDevice, Profile, Reading, Res};
+use super::exchange::{sleep_ms, TIMEOUT};
+use super::{compx, table, Driver};
+use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
-const VXE: u16 = 0x3554;
-/// Under VXE's vendor id but another protocol: the Compx keyboard receiver (compx.js) and the
-/// Lofree / Zebronics receivers that table.js describes.
-const NOT_THIS_PROTOCOL: [u16; 3] = [0xfa09, 0xfa0a, 0xfc0a];
 const USAGE_PAGE_COMMAND: u16 = 0xff02;
 const FRAME_LENGTH: usize = 17;
-const BATTERY_REQUEST: [u8; FRAME_LENGTH] = [0x08, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x49];
-const STATUS_REQUEST: [u8; FRAME_LENGTH] = [0x08, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x4a];
+/// Battery request: report 0x08, sub-command 0x04, checksum 0x49.
+pub const BATTERY_REQUEST: [u8; FRAME_LENGTH] = [0x08, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x49];
+/// Status request (hid-pulsar.c CMD_STATUS): report 0x08, sub-command 0x03, checksum 0x4a.
+pub const STATUS_REQUEST: [u8; FRAME_LENGTH] = [0x08, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x4a];
 /// "Not connected" this many times in a row; one can catch the switch moving.
 const OFF_ANSWERS: u32 = 2;
-const ASLEEP: &str = "mouse is asleep";
+pub const ASLEEP: &str = "mouse is asleep";
 const RESPONSE_TIMEOUT: Duration = Duration::from_millis(4000);
 /// This firmware often ignores a single request; poke until it answers.
-const REPOKE: Duration = Duration::from_millis(500);
+const REPOKE_MS: u64 = 500;
+const REPOKE: Duration = Duration::from_millis(REPOKE_MS);
 const READ_SLICE_MS: i32 = 100;
 
-pub struct Kysona;
+/// VXE.
+const KNOWN_VENDOR_IDS: [u16; 1] = [0x3554];
+/// Other brands on the same Compx receiver chip: ATK/MADLIONS (0x373B, which Linux's hid-pulsar
+/// lists for the VXE R1 SE dongle 373b:1085), and receivers that call themselves Compx under
+/// 0x25A7 and 0x260D. They're only claimed with the chip's own layout, the command collection
+/// 0xFF02/0x0002 next to 0xFF04/0x0002: the same name sits on other chips (NearLink, 0xFFB1).
+/// 0x379A is HATOR's (Quasar 3 PRO 379a:3328, issue #261: its report 8 answer 08 04 .. 5f was the
+/// real 95 %).
+const COMPX_CHIP_VENDOR_IDS: [u16; 4] = [0x373b, 0x25a7, 0x260d, 0x379a];
+/// The Compx-named receivers' vendor id, Redragon's among them (25a7:fa07, fa3f, fa70, fa7c ...).
+const VENDOR_25A7: u16 = 0x25a7;
 
-/// One raw frame to a reading, or `None` if it isn't a usable battery frame.
-/// At 100 the mouse is full: it keeps saying "charging" on its cable, so that reads as done.
-pub fn parse_frame(arr: &[u8]) -> Option<Reading> {
-    if arr.len() < 8 || arr[1] != 0x04 {
-        return None;
+/// VGN (0x391D) puts several protocols under one vendor id. These mice and receivers are the ones
+/// its web driver (drive.vgnlab.com.cn, type "vgn-y2") reads with this protocol, byte for byte:
+/// Dragonfly 3 MasterGT 391d:101d with receiver 391d:1a1a (issue #235), and its siblings.
+const VGN: u16 = 0x391d;
+const VGN_COMPX_PIDS: [u16; 16] = [
+    0x1005, 0x1a05, 0x101d, 0x1a1a, 0x1032, 0x102d, 0x1034, 0x1a2f, 0x1035, 0x1a30, 0x1036, 0x1a31, 0x1038, 0x1a32,
+    0x1039, 0x1a33,
+];
+
+/// Other brands on the same frame, by exact id (each of these vendor ids also has products that
+/// speak something else), on 0xFF02/0x0002:
+/// - Pulsar 8K Dongle Gen.2 and CrazyLight cables (HaloBattery #164 and its Gen.2 notes;
+///   pulsar-mouse-linux, tested on the mice): 3710:5406, 3414, 3510, 3527, 5504, 7507
+/// - G-Wolves shared 8K receiver 33e4:3854 (HaloBattery #297: 80 %, 4013 mV)
+/// - Endgame Gear XM2we 3367:1961 and iRocks M31R 14a5:c009 / c010: the Redragon split, feature 8
+///   in and report 9 on 0xFF01 out (okms/xm2we-linux PROTOCOL.md; HaloBattery: 90 % = the official
+///   tool, #309)
+const OTHER_BRANDS: [&str; 10] = [
+    "3710:5406", "3710:3414", "3710:3510", "3710:3527", "3710:5504", "3710:7507", "33e4:3854", "3367:1961", "14a5:c009",
+    "14a5:c010",
+];
+
+/// Receivers whose report 9 level is 0-10 without saying so: VSG Aquila Fly 25a7:fa3f (issue #224,
+/// checked against VSG's own software from 10 to 100%) and 25a7:fa07, the Redragon M913's receiver,
+/// which dokutan/mouse_m908 reads as 0-10. fa07 and fa08 are the Redragon M901P-KS's receiver and
+/// cable: Redragon's own software for it (OemDrv, read 2026-12-01) takes only levels 0-10 there and
+/// shows them x10.
+const TENTHS_RECEIVERS: [u16; 3] = [0xfa3f, 0xfa07, 0xfa08];
+
+/// Some receivers in this family, such as 25a7:fa07 (Redragon M901P-KS, issue #92) and 25a7:fa7c
+/// (AJAZZ AJ199, issue #196), have report 8 only as a 17-byte feature report, so the command
+/// collection has no input report and every read fails. Those are asked with SetFeature and
+/// answered with GetFeature. A path is remembered as feature-only once a read fails there and
+/// forgotten again if the feature way fails too.
+static FEATURE_ONLY: PathSet = LazyLock::new(Default::default);
+const FEATURE_WAIT_MS: u64 = 150;
+/// The feature answer can take a moment, so it is read a few times before the request is sent again.
+const FEATURE_READS: usize = 4;
+
+/// Redragon receivers (25a7:fa07 is the M913's, issue #92; VSG Aquila Fly 25a7:fa3f, issue #224)
+/// take the request as feature report 8 on the command collection, but answer it as input report 9
+/// on 0xFF01, a collection with only an input report (shown as "ff01:----"). So that one is opened
+/// and emptied first, since Windows only keeps reports for an open handle, and the answer is read
+/// there. Sources: OpenMouse-Project/mouse-protocol (Redragon M719 Pro 25a7:fa7e, checked on the
+/// mouse; Pulsar on 25a7:fa7b/fa7c) and packerlschupfer/pulsar-mouse-linux. Paths that answered
+/// this way are remembered here.
+static SPLIT: PathSet = LazyLock::new(Default::default);
+
+/// A set of collection paths kept across reads (a JS module-level `new Set()` of paths).
+pub(crate) type PathSet = LazyLock<Mutex<HashSet<CString>>>;
+
+fn paths(set: &PathSet) -> MutexGuard<'_, HashSet<CString>> {
+    set.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) fn path_known(set: &PathSet, path: &CStr) -> bool {
+    paths(set).contains(path)
+}
+
+pub(crate) fn remember_path(set: &PathSet, path: &CStr) {
+    paths(set).insert(path.to_owned());
+}
+
+pub(crate) fn forget_path(set: &PathSet, path: &CStr) {
+    paths(set).remove(path);
+}
+
+/// The HID calls these drivers make (session.js plus node-hid), with the meaning of the [`Hid`]
+/// methods of the same name. [`Hid`] is the real one; the tests use a scripted device.
+pub(crate) trait HidIo {
+    fn acquire(&mut self, path: &CStr) -> Res<()>;
+    fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>>;
+    fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>>;
+    fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize>;
+    fn get_feature_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>>;
+    fn send_feature_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()>;
+    /// HidD_SetOutputReport (the Electron app ran output-report.ps1 for it).
+    fn send_output_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()>;
+}
+
+impl HidIo for Hid {
+    fn acquire(&mut self, path: &CStr) -> Res<()> {
+        Hid::acquire(self, path)
     }
-    match arr[0] {
-        0x08 => {
-            let capacity = arr[6];
-            // the firmware sometimes sends a zeroed "not ready yet" frame; wait for a real one
-            if !(1..=100).contains(&capacity) {
-                return None;
-            }
-            let hi = *arr.get(8).unwrap_or(&0) as u16;
-            let lo = *arr.get(9).unwrap_or(&0) as u16;
-            // charging only when byte 7 is 1, as ATK/VXE's own hub reads it
-            Some(Reading::new(capacity, capacity < 100 && arr[7] == 1).with_voltage(((hi << 8) | lo) as u32))
-        }
-        // Report 0x09 is the same answer from receivers that send it on another collection.
-        0x09 => {
-            let mut capacity = arr[6] & 0x7f;
-            if (arr[5] == 0x01 || arr[4] == 0x0a) && capacity <= 10 {
-                capacity *= 10;
-            }
-            if !(1..=100).contains(&capacity) {
-                return None;
-            }
-            Some(Reading::new(capacity, capacity < 100 && (arr[7] != 0 || arr[6] & 0x80 != 0)))
-        }
-        _ => None,
+    fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>> {
+        Hid::read(self, path, timeout_ms)
+    }
+    fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>> {
+        Hid::read_queued(self, path)
+    }
+    fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
+        Hid::write(self, path, bytes)
+    }
+    fn get_feature_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>> {
+        Hid::get_feature_report(self, path, report_id, length)
+    }
+    fn send_feature_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()> {
+        Hid::send_feature_report(self, path, bytes)
+    }
+    fn send_output_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()> {
+        Hid::send_output_report(self, path, bytes)
     }
 }
 
-/// The receiver's answer to the status request: `Some(true)` while it has the mouse,
-/// `Some(false)` when it doesn't, `None` for any other frame. Checksum checked as Linux does.
+pub struct Kysona;
+
+fn has_compx_layout(d: &LogicalDevice) -> bool {
+    d.has_collection(0xff02, 0x0002) && d.has_collection(0xff04, 0x0002)
+}
+
+/// The collection that carries the Redragon split's answers (0xFF01), if the device has one.
+fn answer_channel(d: &LogicalDevice) -> Option<&Channel> {
+    d.channels.iter().find(|c| c.usage_page == 0xff01)
+}
+
+/// kysona.js `matches`.
+pub(crate) fn matches(d: &LogicalDevice) -> bool {
+    if compx::matches(d) {
+        return false;
+    }
+    // A device the table describes with its own frame (Lofree's keyboard flag, Zebronics) is left to it.
+    if table::find(d).is_some() {
+        return false;
+    }
+    if d.vendor_id == VGN {
+        return VGN_COMPX_PIDS.contains(&d.product_id) && d.has_collection(0xff02, 0x0002);
+    }
+    if OTHER_BRANDS.contains(&d.id_hex().as_str()) {
+        return d.has_collection(0xff02, 0x0002);
+    }
+    if KNOWN_VENDOR_IDS.contains(&d.vendor_id) {
+        return d.find_channel(USAGE_PAGE_COMMAND, None).is_some();
+    }
+    if COMPX_CHIP_VENDOR_IDS.contains(&d.vendor_id) && has_compx_layout(d) {
+        return true;
+    }
+    // Redragon-style receivers with only the command collection and the answer-only 0xFF01
+    // (25a7:fa70, issue #151). Its scan shows no feature report 8, so read_split sends the request
+    // as a plain write.
+    d.vendor_id == VENDOR_25A7 && d.has_collection(0xff02, 0x0002) && answer_channel(d).is_some()
+}
+
+/// One raw frame to a reading, or `None` if it isn't a usable battery frame.
+///
+/// Report 0x09 is the same answer from receivers that send it on another collection (see
+/// `read_split`). Redragon's own software reads its level as 0-10 when byte 5 (the data length) is
+/// 1 or byte 4 is 0x0A, and bit 7 of the level as charging (OpenMouse-Project/mouse-protocol,
+/// Redragon M719 Pro). Some receivers send 0-10 without either sign: `tenths` is set for those
+/// (TENTHS_RECEIVERS). At 100 the mouse is full: it keeps saying "charging" while on its cable, so
+/// that is read as done.
+pub fn parse_frame(arr: &[u8], tenths: bool) -> Option<Reading> {
+    if arr.get(1) != Some(&0x04) {
+        return None;
+    }
+    if arr[0] == 0x08 {
+        // the firmware sometimes sends a zeroed "not ready yet" frame; keep waiting for a real one
+        let mut capacity = *arr.get(6)?;
+        if !(1..=100).contains(&capacity) {
+            return None;
+        }
+        if tenths && capacity <= 10 {
+            capacity *= 10;
+        }
+        // charging only when byte 7 is 1, as ATK/VXE's own hub reads it (COMPX GetBatteryLevel,
+        // Jr.charging)
+        let charging = capacity < 100 && arr.get(7) == Some(&1);
+        // JS `(arr[8] << 8) | arr[9]`: a missing byte counts as 0
+        let byte = |i: usize| u32::from(arr.get(i).copied().unwrap_or(0));
+        return Some(Reading::new(capacity, charging).with_voltage((byte(8) << 8) | byte(9)));
+    }
+    if arr[0] != 0x09 || arr.len() < 8 {
+        return None;
+    }
+    let mut capacity = arr[6] & 0x7f;
+    if (tenths || arr[5] == 0x01 || arr[4] == 0x0a) && capacity <= 10 {
+        capacity *= 10;
+    }
+    if !(1..=100).contains(&capacity) {
+        return None;
+    }
+    Some(Reading::new(capacity, capacity < 100 && (arr[7] != 0 || arr[6] & 0x80 != 0)))
+}
+
+/// The receiver's answer to the status request: `Some(true)` while it has the mouse, `Some(false)`
+/// when it doesn't, `None` for any other frame. The checksum is checked as Linux does.
 pub fn parse_status(arr: &[u8]) -> Option<bool> {
     if arr.len() < FRAME_LENGTH || (arr[0] != 0x08 && arr[0] != 0x09) || arr[1] != 0x03 || arr[6] > 1 {
         return None;
@@ -82,8 +255,285 @@ pub fn parse_status(arr: &[u8]) -> Option<bool> {
     Some(arr[6] == 1)
 }
 
-fn command_channel(d: &LogicalDevice) -> Option<&crate::Channel> {
-    d.find_channel(USAGE_PAGE_COMMAND, None)
+/// The command collection first, then the other vendor collections, in case a receiver in this
+/// family refuses the request on 0xFF02. (The Compx keyboard receiver that first showed this turned
+/// out to speak another protocol, which has its own driver now.)
+fn command_channels(d: &LogicalDevice) -> Vec<&Channel> {
+    let Some(main) = d.find_channel(USAGE_PAGE_COMMAND, None) else {
+        return Vec::new();
+    };
+    let mut channels = vec![main];
+    channels.extend(d.channels.iter().filter(|c| !std::ptr::eq(*c, main) && c.usage_page >= 0xff00));
+    channels
+}
+
+/// JS `/cannot write|could not read/i`: the collection can't be used this way, try the next one.
+fn refused(message: &str) -> bool {
+    let m = message.to_lowercase();
+    m.contains("cannot write") || m.contains("could not read")
+}
+
+/// How a collection is named in a combined error: "ff02:0002", or "ff03:----" without a usage.
+fn channel_name(c: &Channel) -> String {
+    let usage = if c.usage == 0 { "----".to_string() } else { format!("{:04x}", c.usage) };
+    format!("{:x}:{usage}", c.usage_page)
+}
+
+/// kysona.js `readBattery`.
+pub(crate) fn read_battery(io: &mut impl HidIo, d: &LogicalDevice) -> Res<Reading> {
+    // Cards added before the Compx keyboard receiver had its own driver are saved under this one.
+    if compx::matches(d) {
+        return compx::read_battery(io, d);
+    }
+    read_mouse(io, d)
+}
+
+/// The mouse read itself, also used by compx.rs when the 3554:fa09 receiver turns out to carry a
+/// mouse.
+pub(crate) fn read_mouse(io: &mut impl HidIo, d: &LogicalDevice) -> Res<Reading> {
+    let channels = command_channels(d);
+    if channels.is_empty() {
+        return Err("no command channel".into());
+    }
+    // A channel that refuses the request, or has no input report and doesn't answer through feature
+    // reports either, passes to the next one. If none answers, the error names what each one said,
+    // so a device report shows where it failed.
+    let answers = answer_channel(d);
+    let tenths = reads_tenths(d);
+    let mut failures: Vec<(&Channel, String)> = Vec::new();
+    for (i, channel) in channels.iter().enumerate() {
+        match read_from(io, channel, if i == 0 { answers } else { None }, tenths) {
+            Ok(reading) => return Ok(reading),
+            Err(e) if refused(&e) => failures.push((channel, e)),
+            Err(e) => return Err(e),
+        }
+    }
+    if failures.len() == 1 {
+        return Err(failures.remove(0).1);
+    }
+    Err(failures.iter().map(|(c, e)| format!("{} {e}", channel_name(c))).collect::<Vec<_>>().join("; "))
+}
+
+fn read_from(io: &mut impl HidIo, channel: &Channel, answers: Option<&Channel>, tenths: bool) -> Res<Reading> {
+    let path = channel.path.as_c_str();
+    if let Some(answers) = answers {
+        if path_known(&SPLIT, path) {
+            return read_split(io, channel, answers, tenths);
+        }
+    }
+    if path_known(&FEATURE_ONLY, path) {
+        return read_by_feature(io, channel, tenths);
+    }
+    let e = match read_by_input(io, channel, tenths) {
+        Ok(reading) => return Ok(reading),
+        Err(e) => e,
+    };
+    if !e.to_lowercase().contains("could not read") {
+        return Err(e);
+    }
+    if let Some(answers) = answers {
+        match read_split(io, channel, answers, tenths) {
+            Ok(reading) => {
+                remember_path(&SPLIT, path);
+                return Ok(reading);
+            }
+            Err(split_error) if split_error == ASLEEP => return Err(split_error),
+            Err(_) => {}
+        }
+    }
+    remember_path(&FEATURE_ONLY, path);
+    match read_by_feature(io, channel, tenths) {
+        Ok(reading) => Ok(reading),
+        Err(feature_error) if feature_error == ASLEEP => Err(feature_error),
+        // Not a feature-only receiver either: report what went wrong both ways.
+        Err(feature_error) => Err(format!("{e} (feature reports: {feature_error})")),
+    }
+}
+
+/// Send `request` as a feature report and read the answer back as feature report `request[0]`, a
+/// few times while it is our own request read back. Returns an empty frame when nothing else came.
+fn ask_by_feature(io: &mut impl HidIo, path: &CStr, request: &[u8; FRAME_LENGTH]) -> Res<Vec<u8>> {
+    io.send_feature_report(path, request)?;
+    for _ in 0..FEATURE_READS {
+        sleep_ms(FEATURE_WAIT_MS);
+        let answer = io.get_feature_report(path, request[0], FRAME_LENGTH)?;
+        // our own request read back is no answer
+        if !answer.starts_with(request) {
+            return Ok(answer);
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn read_by_feature(io: &mut impl HidIo, channel: &Channel, tenths: bool) -> Res<Reading> {
+    let path = channel.path.as_c_str();
+    let result = ask_by_feature_until_answered(io, path, tenths);
+    if let Err(e) = &result {
+        if e != ASLEEP {
+            forget_path(&FEATURE_ONLY, path);
+        }
+    }
+    result
+}
+
+fn ask_by_feature_until_answered(io: &mut impl HidIo, path: &CStr, tenths: bool) -> Res<Reading> {
+    io.acquire(path)?;
+    let deadline = Instant::now() + RESPONSE_TIMEOUT;
+    let mut off_in_a_row = 0;
+    while Instant::now() < deadline {
+        let status = parse_status(&ask_by_feature(io, path, &STATUS_REQUEST)?);
+        if status == Some(false) {
+            off_in_a_row += 1;
+            if off_in_a_row >= OFF_ANSWERS {
+                return Err(ASLEEP.into());
+            }
+        } else {
+            off_in_a_row = 0;
+            if let Some(reading) = parse_frame(&ask_by_feature(io, path, &BATTERY_REQUEST)?, tenths) {
+                return Ok(reading);
+            }
+        }
+        sleep_ms(REPOKE_MS);
+    }
+    Err(TIMEOUT.into())
+}
+
+/// The Redragon split (see SPLIT): ask on the command collection, read the answer on `answers`.
+fn read_split(io: &mut impl HidIo, channel: &Channel, answers: &Channel, tenths: bool) -> Res<Reading> {
+    let out = channel.path.as_c_str();
+    let input = answers.path.as_c_str();
+    io.acquire(out)?;
+    io.acquire(input)?;
+    io.read_queued(input)?;
+    let mut by_write = false;
+    let deadline = Instant::now() + RESPONSE_TIMEOUT;
+    let mut next_poke = Instant::now();
+    let mut off_in_a_row = 0;
+    let mut connected: Option<bool> = None;
+    while Instant::now() < deadline {
+        if Instant::now() >= next_poke {
+            split_send(io, out, &STATUS_REQUEST, &mut by_write)?;
+            if connected != Some(false) {
+                split_send(io, out, &BATTERY_REQUEST, &mut by_write)?;
+            }
+            next_poke = Instant::now() + REPOKE;
+        }
+        let frame = io.read(input, READ_SLICE_MS)?;
+        if let Some(reading) = parse_frame(&frame, tenths) {
+            return Ok(reading);
+        }
+        match parse_status(&frame) {
+            Some(true) => {
+                connected = Some(true);
+                off_in_a_row = 0;
+            }
+            Some(false) => {
+                connected = Some(false);
+                off_in_a_row += 1;
+                if off_in_a_row >= OFF_ANSWERS {
+                    return Err(ASLEEP.into());
+                }
+            }
+            None => {}
+        }
+    }
+    Err(TIMEOUT.into())
+}
+
+/// A request on the split's command collection: feature report 8 where the receiver has one, a
+/// plain write once it refuses that (25a7:fa70 has no feature report 8).
+fn split_send(io: &mut impl HidIo, out: &CStr, request: &[u8], by_write: &mut bool) -> Res<()> {
+    if !*by_write {
+        match io.send_feature_report(out, request) {
+            Ok(()) => return Ok(()),
+            Err(_) => *by_write = true,
+        }
+    }
+    io.write(out, request).map(|_| ())
+}
+
+/// Ask whether the receiver has the mouse, and for the battery only while it says yes. A battery
+/// request makes the receiver try to reach the mouse, and while it tries, its status answer can say
+/// "connected" for a mouse that is asleep or off (seen on a VXE R1 Pro), so the status question
+/// goes on until the battery answers. A receiver that never answers it gets the battery request
+/// anyway.
+fn read_by_input(io: &mut impl HidIo, channel: &Channel, tenths: bool) -> Res<Reading> {
+    let path = channel.path.as_c_str();
+    io.acquire(path)?;
+    io.read_queued(path)?; // a late reply to an old request is stale
+
+    let deadline = Instant::now() + RESPONSE_TIMEOUT;
+    let mut next_poke = Instant::now();
+    let mut pokes = 0u32;
+    let mut connected: Option<bool> = None; // the latest status answer
+    let mut off_in_a_row = 0;
+    while Instant::now() < deadline {
+        if Instant::now() >= next_poke {
+            io.write(path, &STATUS_REQUEST)?;
+            if connected == Some(true) || (connected.is_none() && pokes > 0) {
+                io.write(path, &BATTERY_REQUEST)?;
+            }
+            pokes += 1;
+            next_poke = Instant::now() + REPOKE;
+        }
+        let frame = io.read(path, READ_SLICE_MS)?;
+        if let Some(reading) = parse_frame(&frame, tenths) {
+            return Ok(reading);
+        }
+        match parse_status(&frame) {
+            Some(true) => {
+                if connected != Some(true) {
+                    next_poke = Instant::now(); // ask for the battery straight away
+                }
+                connected = Some(true);
+                off_in_a_row = 0;
+            }
+            Some(false) => {
+                connected = Some(false);
+                off_in_a_row += 1;
+                if off_in_a_row >= OFF_ANSWERS {
+                    return Err(ASLEEP.into());
+                }
+            }
+            None => {}
+        }
+    }
+    Err(TIMEOUT.into())
+}
+
+/// Whether this device's level comes in tenths (TENTHS_RECEIVERS). On its cable the mouse shows up
+/// under its own wired id, which the poller reads for the receiver's card and marks with `saved_as`
+/// (the card's id, "vendor:product:serial"). That read keeps the receiver's scale: on 2.0.9 the VSG
+/// fell back to 0-10 on the cable (issue #224).
+pub fn reads_tenths(d: &LogicalDevice) -> bool {
+    TENTHS_RECEIVERS.contains(&d.product_id) || d.saved_as.as_deref().is_some_and(tenths_id)
+}
+
+/// JS `const [v, p] = String(id).split(':').map(Number)`: a 25a7 receiver that reads 0-10.
+fn tenths_id(id: &str) -> bool {
+    let mut parts = id.split(':').map(js_number);
+    let vendor = parts.next().flatten();
+    let product = parts.next().flatten();
+    vendor == Some(f64::from(VENDOR_25A7)) && product.is_some_and(|p| TENTHS_RECEIVERS.iter().any(|&t| f64::from(t) == p))
+}
+
+/// JS `Number(text)` for the parts of a card id: surrounding whitespace is ignored, "" is 0, a
+/// decimal or 0x number is its value, anything else is NaN (`None`).
+fn js_number(text: &str) -> Option<f64> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Some(0.0);
+    }
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        return u64::from_str_radix(hex, 16).ok().map(|v| v as f64);
+    }
+    if t.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E')) {
+        return t.parse().ok();
+    }
+    None
 }
 
 impl Driver for Kysona {
@@ -92,111 +542,705 @@ impl Driver for Kysona {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        d.vendor_id == VXE && !NOT_THIS_PROTOCOL.contains(&d.product_id) && command_channel(d).is_some()
+        matches(d)
     }
 
+    fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
+        read_battery(hid, d)
+    }
+
+    /// The mouse reappears under another product id while charging over its cable.
     fn has_wired_identity(&self) -> bool {
         true
     }
+}
 
-    /// Ask whether the receiver has the mouse, and for the battery only while it says yes. A
-    /// battery request makes the receiver try to reach the mouse, and while it tries, its status
-    /// answer can say "connected" for a mouse that is asleep, so the status question goes on until
-    /// the battery answers. A receiver that never answers it gets the battery request anyway.
-    fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
-        let ch = command_channel(d).ok_or_else(|| "no command channel".to_string())?;
-        let path = ch.path.as_c_str();
-        hid.acquire(path)?;
-        hid.read_queued(path)?;
+/// A scripted stand-in for the HID layer, like FakeDevice in test/hid-session.test.js. Shared with
+/// the compx and mchose_mouse tests.
+#[cfg(test)]
+pub(crate) mod fake {
+    use std::collections::{HashMap, VecDeque};
+    use std::ffi::{CStr, CString};
+    use std::time::Duration;
 
-        let deadline = Instant::now() + RESPONSE_TIMEOUT;
-        let mut next_poke = Instant::now();
-        let mut pokes = 0u32;
-        let mut connected: Option<bool> = None;
-        let mut off_in_a_row = 0u32;
-        while Instant::now() < deadline {
-            if Instant::now() >= next_poke {
-                hid.write(path, &STATUS_REQUEST)?;
-                if connected == Some(true) || (connected.is_none() && pokes > 0) {
-                    hid.write(path, &BATTERY_REQUEST)?;
-                }
-                pokes += 1;
-                next_poke = Instant::now() + REPOKE;
+    use super::HidIo;
+    use crate::Res;
+
+    /// What a device sends back for a request: the input reports it queues.
+    pub type Answer = fn(&[u8]) -> Vec<Vec<u8>>;
+
+    #[derive(Default)]
+    pub struct Dev {
+        /// What each read returns, in order: a frame (empty: nothing came in time) or an error.
+        /// Once it runs out, reads time out with no data, as a quiet device's do.
+        pub reads: VecDeque<Res<Vec<u8>>>,
+        /// Every write, whole, refused ones included.
+        pub sent: Vec<Vec<u8>>,
+        pub write_error: Option<String>,
+        /// Input reports the device queues for each write it takes.
+        pub on_write: Option<Answer>,
+        /// Feature reports to return, in order; `None`, or running out, reads back the last one sent.
+        pub features: VecDeque<Option<Vec<u8>>>,
+        pub feature_error: Option<String>,
+        /// Every feature report sent, refused ones included.
+        pub features_sent: Vec<Vec<u8>>,
+        pub send_feature_error: Option<String>,
+        /// Every HidD_SetOutputReport, refused ones included.
+        pub outputs_sent: Vec<Vec<u8>>,
+        pub output_error: Option<String>,
+        /// Input reports the device queues for each output report it takes.
+        pub on_output: Option<Answer>,
+    }
+
+    #[derive(Default)]
+    pub struct Fake {
+        pub devices: HashMap<CString, Dev>,
+        /// Every open fails with this while it is set.
+        pub open_error: Option<String>,
+    }
+
+    impl Fake {
+        pub fn dev(&mut self, path: &str) -> &mut Dev {
+            self.devices.entry(CString::new(path).unwrap()).or_default()
+        }
+
+        fn at(&mut self, path: &CStr) -> Res<&mut Dev> {
+            if let Some(e) = &self.open_error {
+                return Err(e.clone());
             }
-            let frame = hid.read(path, READ_SLICE_MS)?;
-            if let Some(r) = parse_frame(&frame) {
-                return Ok(r);
-            }
-            match parse_status(&frame) {
-                Some(true) => {
-                    if connected != Some(true) {
-                        next_poke = Instant::now(); // ask for the battery straight away
+            Ok(self.devices.entry(path.to_owned()).or_default())
+        }
+    }
+
+    impl HidIo for Fake {
+        fn acquire(&mut self, path: &CStr) -> Res<()> {
+            self.at(path).map(|_| ())
+        }
+
+        fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>> {
+            match self.at(path)?.reads.pop_front() {
+                Some(next) => next,
+                None => {
+                    if timeout_ms > 0 {
+                        std::thread::sleep(Duration::from_millis(timeout_ms as u64));
                     }
-                    connected = Some(true);
-                    off_in_a_row = 0;
+                    Ok(Vec::new())
                 }
-                Some(false) => {
-                    connected = Some(false);
-                    off_in_a_row += 1;
-                    if off_in_a_row >= OFF_ANSWERS {
-                        return Err(ASLEEP.into());
-                    }
-                }
-                None => {}
             }
         }
-        Err("timeout waiting for battery response".into())
+
+        fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>> {
+            let mut frames = Vec::new();
+            while frames.len() < 64 {
+                let frame = self.read(path, 0)?;
+                if frame.is_empty() {
+                    break;
+                }
+                frames.push(frame);
+            }
+            Ok(frames)
+        }
+
+        fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
+            let dev = self.at(path)?;
+            dev.sent.push(bytes.to_vec());
+            if let Some(e) = &dev.write_error {
+                return Err(e.clone());
+            }
+            if let Some(answer) = dev.on_write {
+                dev.reads.extend(answer(bytes).into_iter().map(Ok));
+            }
+            Ok(bytes.len())
+        }
+
+        fn get_feature_report(&mut self, path: &CStr, _report_id: u8, _length: usize) -> Res<Vec<u8>> {
+            let dev = self.at(path)?;
+            if let Some(e) = &dev.feature_error {
+                return Err(e.clone());
+            }
+            let next = dev.features.pop_front().flatten();
+            Ok(next.or_else(|| dev.features_sent.last().cloned()).unwrap_or_default())
+        }
+
+        fn send_feature_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()> {
+            let dev = self.at(path)?;
+            dev.features_sent.push(bytes.to_vec());
+            match &dev.send_feature_error {
+                Some(e) => Err(e.clone()),
+                None => Ok(()),
+            }
+        }
+
+        fn send_output_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()> {
+            let dev = self.at(path)?;
+            dev.outputs_sent.push(bytes.to_vec());
+            if let Some(e) = &dev.output_error {
+                return Err(e.clone());
+            }
+            if let Some(answer) = dev.on_output {
+                dev.reads.extend(answer(bytes).into_iter().map(Ok));
+            }
+            Ok(())
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::ffi::CString;
 
-    fn status(connected: bool) -> Vec<u8> {
-        let mut f = vec![0u8; FRAME_LENGTH];
-        f[0] = 0x08;
-        f[1] = 0x03;
-        f[6] = connected as u8;
-        let sum = f[..FRAME_LENGTH - 1].iter().fold(0u8, |s, b| s.wrapping_add(*b));
-        f[FRAME_LENGTH - 1] = 0x55u8.wrapping_sub(sum);
+    use super::fake::Fake;
+    use super::*;
+    use crate::device::test_device;
+    use crate::drivers::detect;
+
+    /// A device whose collections have the given paths. Paths are unique per test: the remembered
+    /// feature-only and split paths are shared by every test in the process.
+    fn device(vendor_id: u16, product_id: u16, channels: &[(u16, u16, &str)]) -> LogicalDevice {
+        let pages: Vec<(u16, u16)> = channels.iter().map(|(p, u, _)| (*p, *u)).collect();
+        let mut d = test_device(vendor_id, product_id, "test", &pages);
+        for (c, (_, _, path)) in d.channels.iter_mut().zip(channels) {
+            c.path = CString::new(*path).unwrap();
+        }
+        d
+    }
+
+    /// hid-session.test.js `mouse()`: one 0xFF02/0x0002 collection, no ids.
+    fn mouse(path: &str) -> LogicalDevice {
+        device(0, 0, &[(0xff02, 2, path)])
+    }
+
+    fn reply(capacity: u8, charging: u8) -> Vec<u8> {
+        vec![8, 4, 0, 0, 0, 0, capacity, charging, 0x0f, 0xa0]
+    }
+
+    fn hex(text: &str) -> Vec<u8> {
+        text.split(' ').map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
+    }
+
+    // Status answers exactly as a VXE R1 Pro receiver sent them, with the mouse on and off.
+    fn status_on() -> Vec<u8> {
+        hex("08 03 00 00 00 01 01 b5 b6 0d 00 00 00 00 00 00 d0")
+    }
+
+    fn status_off() -> Vec<u8> {
+        hex("08 03 00 00 00 01 00 b5 b6 0d 00 00 00 00 00 00 d1")
+    }
+
+    /// A 17-byte report with the status checksum (hid-session.test.js `frame9`).
+    fn frame9(bytes: &[u8]) -> Vec<u8> {
+        let mut f = bytes.to_vec();
+        f.resize(17, 0);
+        let sum = f[..16].iter().fold(0u8, |s, b| s.wrapping_add(*b));
+        f[16] = 0x55u8.wrapping_sub(sum);
         f
     }
 
+    fn script(fake: &mut Fake, path: &str, reads: Vec<Vec<u8>>) {
+        fake.dev(path).reads = reads.into_iter().map(Ok).collect();
+    }
+
+    fn could_not_read() -> Res<Vec<u8>> {
+        Err("could not read data from device".into())
+    }
+
+    fn commands(sent: &[Vec<u8>]) -> Vec<u8> {
+        sent.iter().map(|f| f[1]).collect()
+    }
+
+    fn capacity(r: Res<Reading>) -> u8 {
+        r.unwrap().capacity
+    }
+
+    fn detected(d: &LogicalDevice) -> Option<&'static str> {
+        detect(d).map(|x| x.id())
+    }
+
     #[test]
-    fn battery_frame() {
+    fn two_no_mouse_answers_mean_asleep() {
+        let mut fake = Fake::default();
+        let d = mouse("k-asleep");
+        script(&mut fake, "k-asleep", vec![vec![], status_off(), vec![], vec![], vec![], vec![], vec![], status_off()]);
+        assert_eq!(read_battery(&mut fake, &d), Err("mouse is asleep".to_string()));
+    }
+
+    #[test]
+    fn one_no_mouse_answer_while_the_switch_moves_is_not_enough() {
+        let mut fake = Fake::default();
+        let d = mouse("k-switch");
+        script(&mut fake, "k-switch", vec![vec![], status_off(), status_on(), status_off(), reply(88, 0)]);
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 88);
+    }
+
+    #[test]
+    fn connected_from_a_receiver_busy_reaching_a_sleeping_mouse_is_not_trusted() {
+        // As seen with two programs asking at once: "connected" first, then the truth.
+        let mut fake = Fake::default();
+        let d = mouse("k-busy");
+        script(&mut fake, "k-busy", vec![vec![], status_on(), vec![], vec![], status_off(), vec![], vec![], status_off()]);
+        assert_eq!(read_battery(&mut fake, &d), Err(ASLEEP.to_string()));
+    }
+
+    #[test]
+    fn no_battery_request_while_the_receiver_has_no_mouse() {
+        let mut fake = Fake::default();
+        let d = mouse("k-nobattery");
+        script(&mut fake, "k-nobattery", vec![vec![], status_off(), vec![], vec![], status_off()]);
+        assert_eq!(read_battery(&mut fake, &d), Err(ASLEEP.to_string()));
+        let sent = commands(&fake.dev("k-nobattery").sent);
+        assert!(!sent.is_empty() && !sent.contains(&0x04), "sent {sent:?}");
+    }
+
+    #[test]
+    fn battery_is_asked_straight_away_once_the_receiver_has_the_mouse() {
+        let mut fake = Fake::default();
+        let d = mouse("k-straight");
+        script(&mut fake, "k-straight", vec![vec![], status_on(), vec![], reply(77, 0)]);
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 77);
+        assert_eq!(commands(&fake.dev("k-straight").sent), [0x03, 0x03, 0x04]);
+        // the requests go out whole, checksums included
+        assert_eq!(fake.dev("k-straight").sent[0], STATUS_REQUEST.to_vec());
+        assert_eq!(fake.dev("k-straight").sent[2], BATTERY_REQUEST.to_vec());
+    }
+
+    #[test]
+    fn a_battery_answer_wins_over_a_stale_no_mouse() {
+        let mut fake = Fake::default();
+        let d = mouse("k-stale");
+        script(&mut fake, "k-stale", vec![vec![], status_off(), reply(90, 0)]);
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 90);
+    }
+
+    #[test]
+    fn a_feature_only_receiver_is_asked_with_feature_reports() {
+        // #92, #196
+        let mut fake = Fake::default();
+        let d = mouse("k-feature");
+        let dev = fake.dev("k-feature");
+        dev.reads = vec![could_not_read()].into();
+        let mut battery = reply(80, 0);
+        battery.resize(17, 0);
+        dev.features = vec![Some(status_on()), Some(battery)].into();
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 80);
+        assert_eq!(commands(&fake.dev("k-feature").features_sent), [0x03, 0x04]);
+        // remembered: the next read goes straight to feature reports
+        let mut battery = reply(79, 0);
+        battery.resize(17, 0);
+        fake.dev("k-feature").features = vec![Some(status_on()), Some(battery)].into();
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 79);
+        assert!(fake.dev("k-feature").sent.is_empty(), "no output report written");
+    }
+
+    #[test]
+    fn on_a_feature_only_receiver_our_own_request_read_back_is_not_no_mouse() {
+        let mut fake = Fake::default();
+        let d = mouse("k-echo");
+        let dev = fake.dev("k-echo");
+        dev.reads = vec![could_not_read()].into();
+        let mut battery = reply(64, 0);
+        battery.resize(17, 0);
+        dev.features = vec![None, None, Some(status_on()), Some(battery)].into();
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 64);
+    }
+
+    #[test]
+    fn when_the_command_collection_fails_both_ways_the_next_one_is_asked_and_the_error_names_both() {
+        let mut fake = Fake::default();
+        let first = fake.dev("k-both-a");
+        first.reads = vec![could_not_read()].into();
+        first.feature_error = Some("could not get feature report".into());
+        script(&mut fake, "k-both-b", vec![vec![], reply(55, 0)]);
+        let d = device(0, 0, &[(0xff02, 2, "k-both-a"), (0xff04, 2, "k-both-b")]);
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 55);
+
+        let a = fake.dev("k-both-c");
+        a.reads = vec![could_not_read()].into();
+        a.feature_error = Some("could not get feature report".into());
+        fake.dev("k-both-d").write_error = Some("Cannot write to hid device".into());
+        let both = device(0, 0, &[(0xff02, 2, "k-both-c"), (0xff03, 0, "k-both-d")]);
+        let e = read_battery(&mut fake, &both).unwrap_err();
+        assert_eq!(
+            e,
+            "ff02:0002 could not read data from device (feature reports: could not get feature report); \
+             ff03:---- Cannot write to hid device"
+        );
+    }
+
+    #[test]
+    fn status_answers_are_checked_like_linux_checks_them() {
+        assert_eq!(parse_status(&status_on()), Some(true));
+        assert_eq!(parse_status(&status_off()), Some(false));
+        let mut corrupt = status_off();
+        corrupt[16] = 0xd0; // checksum of the "on" frame
+        assert_eq!(parse_status(&corrupt), None);
+        assert_eq!(parse_status(&reply(50, 0)), None);
+        assert_eq!(parse_status(&[8, 3, 0, 0, 0, 1, 1]), None, "too short to carry a checksum");
+        assert_eq!(parse_status(&[]), None);
+        // report 9 too (the split), and a level other than 0/1 is no status
+        assert_eq!(parse_status(&frame9(&[9, 3, 0, 0, 0, 1, 1])), Some(true));
+        assert_eq!(parse_status(&frame9(&[8, 3, 0, 0, 0, 1, 2])), None);
+        // the requests carry the same checksum the answers do
+        assert_eq!(frame9(&[8, 3]), STATUS_REQUEST.to_vec());
+        assert_eq!(frame9(&[8, 4]), BATTERY_REQUEST.to_vec());
+    }
+
+    #[test]
+    fn reads_a_reply_and_again_on_the_next_poll() {
+        let mut fake = Fake::default();
+        let d = mouse("k-reply");
+        script(&mut fake, "k-reply", vec![vec![], reply(65, 1)]);
+        assert_eq!(read_battery(&mut fake, &d), Ok(Reading::new(65, true).with_voltage(4000)));
+        script(&mut fake, "k-reply", vec![vec![], reply(64, 0)]);
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 64);
+    }
+
+    #[test]
+    fn discards_a_late_reply_left_over_from_an_earlier_request() {
+        let mut fake = Fake::default();
+        let d = mouse("k-late");
+        script(&mut fake, "k-late", vec![reply(99, 0), vec![], reply(70, 0)]);
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 70);
+    }
+
+    #[test]
+    fn skips_zeroed_not_ready_frames() {
+        let mut fake = Fake::default();
+        let d = mouse("k-zero");
+        script(&mut fake, "k-zero", vec![vec![], reply(0, 0), reply(42, 0)]);
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 42);
+    }
+
+    #[test]
+    fn a_rejected_write_fails_the_read_and_stops_writing() {
+        let mut fake = Fake::default();
+        let d = mouse("k-nowrite");
+        fake.dev("k-nowrite").write_error = Some("Cannot write to hid device".into());
+        let e = read_battery(&mut fake, &d).unwrap_err();
+        assert!(e.contains("Cannot write"), "{e}");
+        assert_eq!(fake.dev("k-nowrite").sent.len(), 1);
+    }
+
+    #[test]
+    fn a_failed_read_both_ways_fails_and_the_next_poll_tries_input_reports_again() {
+        let mut fake = Fake::default();
+        let d = mouse("k-failed");
+        let dev = fake.dev("k-failed");
+        dev.reads = vec![could_not_read()].into();
+        dev.feature_error = Some("could not get feature report".into()); // not a feature-only receiver either
+        let e = read_battery(&mut fake, &d).unwrap_err();
+        assert!(e.contains("could not read"), "{e}");
+        fake.dev("k-failed").feature_error = None;
+        script(&mut fake, "k-failed", vec![vec![], reply(30, 0)]);
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 30);
+    }
+
+    #[test]
+    fn a_failed_open_can_be_retried() {
+        let mut fake = Fake::default();
+        let d = mouse("k-open");
+        fake.open_error = Some("cannot open device with path x".into());
+        let e = read_battery(&mut fake, &d).unwrap_err();
+        assert!(e.contains("cannot open"), "{e}");
+        fake.open_error = None;
+        script(&mut fake, "k-open", vec![vec![], reply(30, 0)]);
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 30);
+    }
+
+    #[test]
+    fn a_receiver_that_refuses_writes_on_ff02_is_tried_on_its_other_vendor_collections() {
+        let mut fake = Fake::default();
+        fake.dev("k-fa09-ff02").write_error = Some("Cannot write to hid device".into());
+        script(&mut fake, "k-fa09-ff04", vec![vec![], reply(66, 0)]);
+        let d = device(0, 0, &[(0x01, 2, "k-fa09-mouse"), (0xff04, 2, "k-fa09-ff04"), (0xff02, 2, "k-fa09-ff02")]);
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 66);
+        assert_eq!(fake.dev("k-fa09-ff02").sent.len(), 1, "the command collection is still tried first");
+        assert!(fake.dev("k-fa09-mouse").sent.is_empty(), "never the mouse collection");
+    }
+
+    #[test]
+    fn when_every_collection_refuses_writes_that_is_the_error() {
+        let mut fake = Fake::default();
+        fake.dev("k-only-ff02").write_error = Some("Cannot write to hid device".into());
+        let d = mouse("k-only-ff02");
+        assert_eq!(read_battery(&mut fake, &d), Err("Cannot write to hid device".to_string()));
+    }
+
+    #[test]
+    fn other_errors_stop_at_the_first_collection() {
+        let mut fake = Fake::default();
+        let d = device(0, 0, &[(0xff02, 2, "k-timeout-a"), (0xff04, 2, "k-timeout-b")]);
+        let started = Instant::now();
+        assert_eq!(read_battery(&mut fake, &d), Err(TIMEOUT.to_string()));
+        assert!(started.elapsed() >= RESPONSE_TIMEOUT);
+        assert!(fake.dev("k-timeout-b").sent.is_empty());
+        // a quiet receiver is poked every 500 ms: status first, then status and battery
+        let sent = commands(&fake.dev("k-timeout-a").sent);
+        assert_eq!(&sent[..3], [0x03, 0x03, 0x04]);
+        assert!(sent.len() >= 5 && sent.len() <= 15, "sent {sent:?}");
+    }
+
+    #[test]
+    fn no_command_channel() {
+        let mut fake = Fake::default();
+        let d = device(0x3554, 0xf58a, &[(0x01, 2, "k-none"), (0xff04, 2, "k-none-ff04")]);
+        assert_eq!(read_battery(&mut fake, &d), Err("no command channel".to_string()));
+    }
+
+    #[test]
+    fn a_card_saved_for_the_compx_keyboard_receiver_is_read_with_the_compx_protocol() {
+        let mut fake = Fake::default();
+        let mut push = vec![0x13, 0x0a, 0x01, 0x00, 0x04, 0x05, 0x47, 0x01];
+        push.resize(19, 0);
+        push.push(push.iter().fold(0u8, |s, b| s.wrapping_add(*b)));
+        script(&mut fake, "k-fa09-cmd", vec![vec![], push]);
+        let receiver = device(0x3554, 0xfa09, &[(0xff02, 2, "k-fa09-cmd")]);
+        assert_eq!(read_battery(&mut fake, &receiver), Ok(Reading::new(71, false)));
+        let sent = commands(&fake.dev("k-fa09-cmd").sent);
+        assert!(sent.contains(&0x05) && sent.contains(&0x4a), "session and battery requests in report 0x13 format");
+        assert!(fake.dev("k-fa09-cmd").sent.iter().all(|f| f[0] == 0x13));
+    }
+
+    /// hid-session.test.js `redragon()`: the request goes out as feature report 8 on 0xFF02, the
+    /// answer comes back as input report 9 on 0xFF01 (issues #92, #224).
+    fn redragon(fake: &mut Fake, name: &str, answers: Vec<Vec<u8>>) -> LogicalDevice {
+        let command = format!("{name}-ff02");
+        let input = format!("{name}-ff01");
+        fake.dev(&command).reads = vec![could_not_read()].into();
+        script(fake, &input, answers);
+        device(0, 0, &[(0xff02, 2, &command), (0xff01, 0, &input)])
+    }
+
+    #[test]
+    fn a_redragon_receiver_is_asked_on_ff02_and_answers_with_report_9_on_ff01_level_0_to_10() {
+        let mut fake = Fake::default();
+        let d = redragon(&mut fake, "k-redragon", vec![vec![], frame9(&[9, 3, 0, 0, 0, 1, 1]), frame9(&[9, 4, 0, 0, 0x0a, 1, 8, 0])]);
+        assert_eq!(read_battery(&mut fake, &d), Ok(Reading::new(80, false)));
+        assert_eq!(&commands(&fake.dev("k-redragon-ff02").features_sent)[..2], [0x03, 0x04]);
+        assert_eq!(fake.dev("k-redragon-ff02").features_sent[0], STATUS_REQUEST.to_vec());
+        // remembered: the next read goes straight to the split, without an input read on 0xFF02
+        fake.dev("k-redragon-ff02").reads = vec![Ok(reply(12, 0))].into();
+        script(&mut fake, "k-redragon-ff01", vec![vec![], frame9(&[9, 4, 0, 0, 0, 2, 64, 1])]);
+        assert_eq!(read_battery(&mut fake, &d), Ok(Reading::new(64, true)));
+        assert_eq!(fake.dev("k-redragon-ff02").reads.len(), 1, "0xFF02 was not read");
+    }
+
+    #[test]
+    fn report_9_with_a_percent_level_and_charging() {
+        assert_eq!(parse_frame(&frame9(&[9, 4, 0, 0, 0, 2, 64, 1]), false), Some(Reading::new(64, true)));
+        assert_eq!(parse_frame(&frame9(&[9, 4, 0, 0, 0, 1, 0x85, 0]), false), Some(Reading::new(50, true)));
+        assert_eq!(parse_frame(&frame9(&[9, 4, 0, 0, 0, 1, 0, 0]), false), None);
+        assert_eq!(parse_frame(&frame9(&[9, 0x0a, 0, 0, 0, 1, 5, 0]), false), None);
+        // the partial port's vector: tenths by byte 5, charging by bit 7
+        assert_eq!(parse_frame(&[0x09, 0x04, 0, 0, 0, 0x01, 0x87, 0, 0], false), Some(Reading::new(70, true)));
+    }
+
+    #[test]
+    fn a_redragon_receiver_saying_twice_it_has_no_mouse_means_asleep() {
+        let mut fake = Fake::default();
+        let d = redragon(&mut fake, "k-redragon-off", vec![vec![], frame9(&[9, 3, 0, 0, 0, 1, 0]), frame9(&[9, 3, 0, 0, 0, 1, 0])]);
+        assert_eq!(read_battery(&mut fake, &d), Err(ASLEEP.to_string()));
+        // asleep is no failure of the split: it is not remembered as feature-only
+        assert!(!path_known(&FEATURE_ONLY, &CString::new("k-redragon-off-ff02").unwrap()));
+        // and no battery request goes out once it says it has no mouse
+        assert_eq!(commands(&fake.dev("k-redragon-off-ff02").features_sent), [0x03, 0x04]);
+    }
+
+    #[test]
+    fn the_vsg_aquila_fly_reads_0_to_10_and_100_on_the_cable_is_full() {
+        // #224
+        assert_eq!(parse_frame(&frame9(&[9, 4, 0, 0, 0, 2, 6, 0]), true), Some(Reading::new(60, false)));
+        assert_eq!(parse_frame(&frame9(&[9, 4, 0, 0, 0, 2, 8, 1]), true), Some(Reading::new(80, true)));
+        assert_eq!(parse_frame(&frame9(&[9, 4, 0, 0, 0, 2, 10, 1]), true), Some(Reading::new(100, false)));
+        assert_eq!(parse_frame(&frame9(&[9, 4, 0, 0, 0, 2, 6, 0]), false), Some(Reading::new(6, false)));
+        let mut fake = Fake::default();
+        let mut d = redragon(&mut fake, "k-vsg", vec![vec![], frame9(&[9, 4, 0, 0, 0, 2, 7, 0])]);
+        d.product_id = 0xfa3f;
+        assert_eq!(capacity(read_battery(&mut fake, &d)), 70);
+    }
+
+    #[test]
+    fn a_split_receiver_without_feature_report_8_is_asked_by_plain_write() {
+        // 25a7:fa70 (issue #151)
+        let mut fake = Fake::default();
+        let d = redragon(&mut fake, "k-fa70", vec![vec![], frame9(&[9, 4, 0, 0, 0, 2, 45, 0])]);
+        fake.dev("k-fa70-ff02").send_feature_error = Some("could not send feature report to device".into());
+        assert_eq!(read_battery(&mut fake, &d), Ok(Reading::new(45, false)));
+        let command = fake.dev("k-fa70-ff02");
+        assert_eq!(command.features_sent.len(), 1, "the feature report is tried once");
+        // the status request refused as a feature report goes again as a plain write, then the battery
+        assert_eq!(commands(&command.sent), [0x03, 0x04]);
+        assert_eq!(command.sent[0], STATUS_REQUEST.to_vec());
+    }
+
+    #[test]
+    fn a_feature_only_receiver_saying_twice_it_has_no_mouse_is_asleep_and_stays_feature_only() {
+        let mut fake = Fake::default();
+        let d = mouse("k-feature-off");
+        let dev = fake.dev("k-feature-off");
+        dev.reads = vec![could_not_read()].into();
+        dev.features = vec![Some(status_off()), Some(status_off())].into();
+        assert_eq!(read_battery(&mut fake, &d), Err(ASLEEP.to_string()));
+        assert!(path_known(&FEATURE_ONLY, &CString::new("k-feature-off").unwrap()));
+        assert_eq!(commands(&fake.dev("k-feature-off").features_sent), [0x03, 0x03], "no battery request");
+    }
+
+    #[test]
+    fn battery_frames_report_8() {
         // 50 %, not charging, 3892 mV: what the user's VXE NordicMouse 1K dongle reported.
         let f = [0x08, 0x04, 0, 0, 0, 0, 50, 0, 0x0f, 0x34, 0, 0, 0, 0, 0, 0, 0];
-        assert_eq!(parse_frame(&f), Some(Reading::new(50, false).with_voltage(3892)));
+        assert_eq!(parse_frame(&f, false), Some(Reading::new(50, false).with_voltage(3892)));
         let mut charging = f;
         charging[7] = 1;
-        assert_eq!(parse_frame(&charging).unwrap().charging, Some(true));
+        assert_eq!(parse_frame(&charging, false).unwrap().charging, Some(true));
         charging[7] = 2;
-        assert_eq!(parse_frame(&charging).unwrap().charging, Some(false));
+        assert_eq!(parse_frame(&charging, false).unwrap().charging, Some(false));
         let mut full = f;
         full[6] = 100;
         full[7] = 1;
-        assert_eq!(parse_frame(&full).unwrap().charging, Some(false)); // full on its cable is done
-        let mut zero = f;
-        zero[6] = 0;
-        assert_eq!(parse_frame(&zero), None); // "not ready yet"
-        assert_eq!(parse_frame(&BATTERY_REQUEST), None);
+        assert_eq!(parse_frame(&full, false).unwrap().charging, Some(false)); // full on its cable is done
+        let mut over = f;
+        over[6] = 101;
+        assert_eq!(parse_frame(&over, false), None);
+        assert_eq!(parse_frame(&BATTERY_REQUEST, false), None); // our own request: level 0
+        // HATOR Quasar 3 PRO (#261)
+        let quasar = [0x08, 0x04, 0, 0, 0, 0x02, 0x5f, 0x00, 0x0f, 0xeb, 0, 0, 0, 0, 0, 0, 0xee];
+        assert_eq!(parse_frame(&quasar, false), Some(Reading::new(95, false).with_voltage(0x0feb)));
     }
 
     #[test]
-    fn report_9_in_tenths() {
-        let f = [0x09, 0x04, 0, 0, 0, 0x01, 0x87, 0, 0];
-        assert_eq!(parse_frame(&f), Some(Reading::new(70, true)));
+    fn short_frames_never_panic() {
+        let frames: [&[u8]; 5] = [&[], &[0x08], &[0x08, 0x04], &[0x09, 0x04, 0, 0, 0, 0, 5], &[0x08, 0x04, 0, 0, 0, 0]];
+        for f in frames {
+            assert_eq!(parse_frame(f, false), None, "{f:?}");
+            assert_eq!(parse_frame(f, true), None, "{f:?}");
+            assert_eq!(parse_status(f), None, "{f:?}");
+        }
+        // JS reads the missing bytes as undefined: not charging, and 0 in the voltage
+        assert_eq!(parse_frame(&[0x08, 0x04, 0, 0, 0, 0, 50], false), Some(Reading::new(50, false).with_voltage(0)));
+        assert_eq!(parse_frame(&[0x08, 0x04, 0, 0, 0, 0, 50, 1, 0x0f], false), Some(Reading::new(50, true).with_voltage(0x0f00)));
     }
 
     #[test]
-    fn status_answers() {
-        assert_eq!(parse_status(&status(true)), Some(true));
-        assert_eq!(parse_status(&status(false)), Some(false));
-        let mut bad = status(true);
-        bad[16] ^= 1;
-        assert_eq!(parse_status(&bad), None);
-        // The requests carry the same checksum the answers do.
-        assert_eq!(status(false), STATUS_REQUEST.to_vec());
+    fn the_vsg_on_its_cable_keeps_the_receiver_scale() {
+        // issue #224
+        let mut wired = test_device(0x25a7, 0xfa40, "VSG", &[]);
+        wired.saved_as = Some(format!("{}:{}:", 0x25a7, 0xfa3f));
+        assert!(reads_tenths(&wired));
+        assert!(!reads_tenths(&test_device(0x25a7, 0xfa40, "VSG", &[])));
+        assert!(reads_tenths(&test_device(0x25a7, 0xfa3f, "VSG", &[])));
+        wired.saved_as = Some(format!("{}:{}:", 0x1234, 0xfa3f));
+        assert!(!reads_tenths(&wired));
+        let frame8 = |level: u8, charging: u8| [0x08, 0x04, 0, 0, 0, 0, level, charging, 0x0f, 0xa0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(parse_frame(&frame8(6, 1), true), Some(Reading::new(60, true).with_voltage(4000)));
+        assert_eq!(parse_frame(&frame8(10, 1), true).unwrap().charging, Some(false));
+        assert_eq!(parse_frame(&frame8(60, 1), false).unwrap().capacity, 60);
+        let frame9 = [0x09, 0x04, 0, 0, 0, 0, 0x86, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(parse_frame(&frame9, true), Some(Reading::new(60, true)));
+    }
+
+    #[test]
+    fn the_redragon_m901p_ks_cable_reads_0_to_10_like_its_receiver() {
+        let frame9 = [0x09, 0x04, 0x00, 0x00, 0x00, 0x00, 8, 0];
+        assert_eq!(parse_frame(&frame9, true).unwrap().capacity, 80);
+        assert!(reads_tenths(&test_device(0x25a7, 0xfa08, "M901P-KS", &[])));
+        assert!(reads_tenths(&test_device(0x25a7, 0xfa07, "M901P-KS", &[])));
+    }
+
+    #[test]
+    fn card_ids_are_read_like_js_number() {
+        assert!(tenths_id("9639:64063:"));
+        assert!(tenths_id("9639:64063"));
+        assert!(tenths_id(" 9639 :64063:abc"));
+        assert!(tenths_id("0x25a7:64007:"));
+        assert!(!tenths_id("9639:64064:"));
+        assert!(!tenths_id("9639"));
+        assert!(!tenths_id(""));
+        assert!(!tenths_id("abc:64063:"));
+        assert_eq!(js_number(""), Some(0.0));
+        assert_eq!(js_number("12"), Some(12.0));
+        assert_eq!(js_number("0x"), None);
+        assert_eq!(js_number("inf"), None);
+    }
+
+    #[test]
+    fn compx_chip_mice_use_the_vxe_protocol_other_chips_with_the_same_name_do_not() {
+        let compx_layout = [(1, 2, "c1"), (1, 6, "c2"), (0xff02, 2, "c3"), (0xff04, 2, "c4"), (0xff03, 0, "c5")];
+        assert_eq!(detected(&device(0x373b, 0x1085, &compx_layout)), Some("kysona")); // Linux hid-pulsar's ATK dongle
+        assert_eq!(detected(&device(0x260d, 0x1074, &compx_layout)), Some("kysona"));
+        assert_eq!(detected(&device(0x25a7, 0xfa07, &compx_layout)), Some("kysona"));
+        let nearlink = [(1, 2, "n1"), (1, 6, "n2"), (0xffb1, 1, "n3"), (0xffb2, 1, "n4")];
+        assert!(!matches(&device(0x373b, 0x108b, &nearlink)));
+        let no_command = [(1, 2, "f1"), (0xff01, 0, "f2"), (0xff02, 2, "f3")];
+        assert_eq!(detected(&device(0x25a7, 0xfa70, &no_command)), Some("kysona")); // issue #151: the split, by plain write
+        assert!(!matches(&device(0x25a7, 0xfa70, &[(1, 2, "g1"), (0xff02, 2, "g2")])));
+        assert_eq!(detected(&device(0x379a, 0x3328, &compx_layout)), Some("kysona")); // HATOR Quasar 3 PRO, issue #261
+        assert_eq!(detected(&device(0x3554, 0xf58a, &[(0xff02, 2, "v1")])), Some("kysona"));
+        assert_eq!(detected(&device(0x3554, 0xfa09, &compx_layout)), Some("compx"));
+        // ATK 373b:101b with an 0xFF05 collection that has no usage
+        let atk = [(0xff05, 0, "a1"), (0xff02, 2, "a2"), (0xff04, 2, "a3"), (1, 2, "a4")];
+        assert_eq!(detected(&device(0x373b, 0x101b, &atk)), Some("kysona"));
+        assert_eq!(detected(&device(0x373b, 0x1085, &[(0xff02, 2, "b1"), (0xff04, 2, "b2")])), Some("kysona"));
+        // the chip layout needs both collections, with these usages
+        assert!(!matches(&device(0x373b, 0x1085, &[(0xff02, 2, "d1"), (0xff04, 1, "d2")])));
+        assert!(!matches(&device(0x260d, 0x1074, &[(0xff02, 2, "e1")])));
+    }
+
+    #[test]
+    fn vgn_dragonfly_3_uses_the_vxe_protocol() {
+        let compx_layout = [(1, 2, "c1"), (0xff02, 2, "c2"), (0xff04, 2, "c3")];
+        assert_eq!(detected(&device(0x391d, 0x101d, &compx_layout)), Some("kysona"));
+        assert_eq!(detected(&device(0x391d, 0x1a1a, &compx_layout)), Some("kysona"));
+        assert!(!matches(&device(0x391d, 0x9999, &compx_layout)));
+        assert!(!matches(&device(0x391d, 0x101d, &[(0xff02, 1, "c4")])));
+    }
+
+    #[test]
+    fn pulsar_g_wolves_endgame_gear_and_irocks_by_exact_id() {
+        let compx_layout = [(1, 2, "c1"), (0xff02, 2, "c2"), (0xff04, 2, "c3"), (0xff01, 0, "c4")];
+        for (v, p) in [(0x3710, 0x5406), (0x3710, 0x3414), (0x33e4, 0x3854), (0x3367, 0x1961), (0x14a5, 0xc009)] {
+            assert_eq!(detected(&device(v, p, &compx_layout)), Some("kysona"), "{v:04x}:{p:04x}");
+        }
+        assert!(!matches(&device(0x3710, 0x5402, &compx_layout)));
+        assert!(!matches(&device(0x3710, 0x5406, &[(0xff00, 1, "c5")])));
+        // VXE R1 Pro still kysona
+        assert_eq!(detected(&device(0x3554, 0xf58a, &compx_layout)), Some("kysona"));
+    }
+
+    #[test]
+    fn vxe_ids_left_to_other_drivers() {
+        let ch = [(0xff02, 2, "x"), (0xff04, 2, "y")];
+        // the Compx keyboard receiver has its own driver
+        let receiver = device(0x3554, 0xfa09, &[(0x01, 6, "r1"), (0xff02, 2, "r2"), (0xff04, 2, "r3")]);
+        assert!(!matches(&receiver));
+        assert_eq!(detected(&receiver), Some("compx"));
+        // a VXE receiver that isn't Lofree's: the table's Lofree entry goes by its name
+        let mut vxe = device(0x3554, 0xfa0a, &ch);
+        vxe.product = "VXE R1".into();
+        assert!(matches(&vxe));
+        // Lofree's "2.4G Wireless Receiver" and Zebronics' 3554:fc0a are the table's (once it is
+        // filled in, which another port does): kysona leaves whatever the table describes alone.
+        let mut lofree = device(0x3554, 0xfa0a, &ch);
+        lofree.product = "2.4G Wireless Receiver".into();
+        assert_eq!(matches(&lofree), table::find(&lofree).is_none());
+    }
+
+    #[test]
+    fn driver_flags() {
+        assert_eq!(Kysona.id(), "kysona");
+        assert!(Kysona.has_wired_identity());
+        assert!(!Kysona.slow());
+        assert!(!Kysona.needs_identify());
+        assert!(!Kysona.event_driven());
+    }
+
+    #[test]
+    fn channel_names_in_errors() {
+        let d = device(0, 0, &[(0xff02, 2, "n1"), (0xff03, 0, "n2"), (0xff0a, 0x104, "n3")]);
+        let names: Vec<String> = d.channels.iter().map(channel_name).collect();
+        assert_eq!(names, ["ff02:0002", "ff03:----", "ff0a:0104"]);
+        // the command collection first, then the other vendor collections in their order
+        let d = device(0, 0, &[(1, 2, "o1"), (0xff04, 2, "o2"), (0xff02, 2, "o3"), (0xff05, 0, "o4"), (0x0c, 1, "o5")]);
+        let order: Vec<String> = command_channels(&d).iter().map(|c| c.path_str()).collect();
+        assert_eq!(order, ["o3", "o2", "o4"]);
     }
 }
