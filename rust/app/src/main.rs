@@ -6,6 +6,7 @@ mod applog;
 mod autostart;
 mod flyout;
 mod lang;
+mod support;
 mod theme;
 mod toast;
 mod tray;
@@ -571,25 +572,22 @@ fn app_quit(app: AppHandle) {
     quit_app(&app);
 }
 
-// ---- IPC: support (the Check for problems report and device reports come with their port) ----
-
-const NOT_YET: &str = "This isn't in the Rust preview yet. Use the Electron app for support reports.";
+// ---- IPC: support (support.rs: Check for problems, device reports, reports without GitHub) ----
 
 #[tauri::command]
-fn support_run() -> Result<Value, String> {
-    Err(NOT_YET.into())
+async fn support_run(app: AppHandle) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || support::run(&app)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn support_device_report(request: Value) -> Result<Value, String> {
-    let _ = request;
-    Err(NOT_YET.into())
+async fn support_device_report(app: AppHandle, request: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || support::device_report(&app, &request)).await.map_err(|e| e.to_string())?
 }
 
+/// "It works": opens the filled-in form, and remembers the device so the card doesn't come back.
 #[tauri::command]
-fn support_works_report(id: String) -> Result<Value, String> {
-    let _ = id;
-    Err(NOT_YET.into())
+async fn support_works_report(app: AppHandle, id: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || support::works_report(&app, &id)).await.map_err(|e| e.to_string())?
 }
 
 /// Remembers that this PC opened a report on a piece of hardware, so it isn't sent again.
@@ -613,24 +611,22 @@ fn support_mark_reported(state: State<Shared>, hardware: Value) {
 /// Reports without a GitHub account need the relay, which is off in this version (as in Electron).
 #[tauri::command]
 fn support_relay_available() -> bool {
-    false
+    support::relay_available()
 }
 
 #[tauri::command]
-fn support_send_direct(form: Value, hardware: Value) -> Result<Value, String> {
-    let _ = (form, hardware);
-    Err("Sending without a GitHub account isn't available".into())
+async fn support_send_direct(app: AppHandle, form: Value, hardware: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || support::send_direct(&app, &form, &hardware)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn support_my_reports() -> Value {
-    json!([])
+async fn support_my_reports(app: AppHandle) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || support::my_reports(&app)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn support_reply(number: Value, text: Value) -> Result<Value, String> {
-    let _ = (number, text);
-    Err("Sending without a GitHub account isn't available".into())
+async fn support_reply(app: AppHandle, number: Value, text: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || support::reply(&app, &number, &text)).await.map_err(|e| e.to_string())?
 }
 
 // ---- IPC: flyout and window ----
@@ -802,6 +798,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             });
         }
     })?;
+    // main.js scheduleReplyChecks: replies to reports sent without an account (none until the
+    // relay has an address).
+    support::schedule_reply_checks(&handle);
     Ok(())
 }
 
