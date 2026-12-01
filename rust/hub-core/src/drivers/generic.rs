@@ -135,8 +135,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// would leak an open handle on every poll (every 60 s by default). A failed write was not taken
 /// by the device, and the same bytes fail the same way again: the wizard's trigger is all zeros,
 /// so report id 0, which a collection that numbers its reports refuses. A trigger with other
-/// bytes (a new calibration) is tried again. This can go once hid.rs has a write that keeps the
-/// handle on failure.
+/// bytes (a new calibration) is tried again, and so is a refused trigger once its collection has
+/// failed to open or read (unplugged; see [`forget_refusals`]), since a write that failed on a
+/// device going away says nothing about the trigger. This can go once hid.rs has a write that
+/// keeps the handle on failure.
 fn send_trigger<S: Session>(s: &mut S, path: &CStr, trigger: &[u8], refused: &Mutex<HashSet<Refusal>>) {
     let key = (path.to_owned(), trigger.to_vec());
     if lock(refused).contains(&key) {
@@ -147,8 +149,24 @@ fn send_trigger<S: Session>(s: &mut S, path: &CStr, trigger: &[u8], refused: &Mu
     }
 }
 
+/// The collection failed to open or read (usually unplugged): its refused triggers get another
+/// chance once it is back.
+fn forget_refusals(path: &CStr, refused: &Mutex<HashSet<Refusal>>) {
+    lock(refused).retain(|(p, _)| p.as_c_str() != path);
+}
+
 /// generic.js `readInput`.
 fn read_input<S: Session>(s: &mut S, path: &CStr, profile: &Profile, refused: &Mutex<HashSet<Refusal>>) -> Res<Reading> {
+    let result = listen_input(s, path, profile, refused);
+    if matches!(&result, Err(e) if e != TIMEOUT) {
+        forget_refusals(path, refused);
+    }
+    result
+}
+
+const TIMEOUT: &str = "timeout waiting for device response";
+
+fn listen_input<S: Session>(s: &mut S, path: &CStr, profile: &Profile, refused: &Mutex<HashSet<Refusal>>) -> Res<Reading> {
     // The handle stays open between polls, so a frame broadcast since the last one is waiting.
     // The newest one counts.
     let mut latest = None;
@@ -173,7 +191,7 @@ fn read_input<S: Session>(s: &mut S, path: &CStr, profile: &Profile, refused: &M
             return Ok(reading);
         }
     }
-    Err("timeout waiting for device response".into())
+    Err(TIMEOUT.into())
 }
 
 /// generic.js `readBattery`.
@@ -188,7 +206,10 @@ fn read_with<S: Session>(
         .find_channel(profile.usage_page, profile.usage)
         .ok_or_else(|| "calibrated channel not present on this device".to_string())?;
     let path = channel.path.as_c_str();
-    s.acquire(path)?;
+    if let Err(e) = s.acquire(path) {
+        forget_refusals(path, refused);
+        return Err(e);
+    }
     if profile.report_kind != "feature" {
         return read_input(s, path, profile, refused);
     }
@@ -499,6 +520,27 @@ mod tests {
         ok.reads = frames(&[&[], &[5, 1, 60]]);
         poll(&mut ok, &taken).unwrap();
         assert_eq!(ok.writes.len(), 2);
+    }
+
+    #[test]
+    fn a_refused_trigger_is_tried_again_after_the_collection_failed() {
+        let refused = Mutex::new(HashSet::new());
+        let profile = Profile { trigger: Some(vec![0; 4]), ..input_profile() };
+        let mut fake = Fake { reads: frames(&[&[], &[5, 1, 70]]), write_error: true, ..Fake::default() };
+        read_with(&mut fake, &mouse(), Some(&profile), &refused).unwrap();
+        assert_eq!(lock(&refused).len(), 1);
+        // A timeout keeps the refusal: the device is there, it just said nothing.
+        fake.reads = VecDeque::new();
+        assert_eq!(read_with(&mut fake, &mouse(), Some(&profile), &refused), Err(TIMEOUT.into()));
+        assert_eq!((fake.writes.len(), lock(&refused).len()), (1, 1));
+        // Unplugged: the read fails, and the trigger goes out again on the next poll.
+        fake.reads = [Err(ERR_READ.to_string())].into();
+        assert_eq!(read_with(&mut fake, &mouse(), Some(&profile), &refused), Err(ERR_READ.into()));
+        assert!(lock(&refused).is_empty());
+        fake.reads = frames(&[&[], &[5, 1, 71]]);
+        fake.write_error = false;
+        assert_eq!(read_with(&mut fake, &mouse(), Some(&profile), &refused).unwrap().capacity, 71);
+        assert_eq!(fake.writes.len(), 2);
     }
 
     #[test]
