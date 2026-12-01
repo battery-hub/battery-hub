@@ -43,8 +43,8 @@ fn ak820_pro_bars_request(reading: &Partial) -> Option<Vec<u8>> {
     })
 }
 
-/// The 02 00 00 answer: byte 3's high nibble is the bar count (1-4, low nibble 0), shown as the
-/// middle of its quarter (13, 38, 63, 88 %).
+/// The 02 00 00 answer: byte 3's high nibble is the bar count (1-4, low nibble 0), shown as
+/// 25, 50, 75 and 100 %.
 fn ak820_pro_bars(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     if f.len() < 4 || f[0] != 0x02 || f[1] != 0x00 || f[2] != 0x00 {
         return None;
@@ -53,7 +53,7 @@ fn ak820_pro_bars(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part
     if f[3] & 0x0f != 0 || !(1..=4).contains(&bars) {
         return Some(Part::fail("keyboard gives no battery level over its 2.4 GHz dongle"));
     }
-    Some(Part::level(bars * 25 - 12))
+    Some(Part::level(bars * 25))
 }
 
 /// VGN V4 / BY Tech getBatteryStatus: report 9, 64 bytes, 87 00 00 01 00 00, the last byte 255
@@ -281,8 +281,7 @@ pub(super) fn entries() -> Vec<Entry> {
         // (the handshake its send routine makes first; sum 02 at byte 32), was answered in #774's
         // capture with 02 00 00 40 30 00 00 45 0C 09 80 14 01 FF FF at full battery, 4 bars: byte 3's
         // high nibble read as the bar count. So when 20 01 gives 0, 02 is asked and 1-4 bars are shown
-        // as the middle of their quarter (13, 38, 63, 88 %). Only one capture, at 4 bars: not
-        // confirmed. With neither, the card says the dongle gives no level (#314, #333, #334) rather
+        // as 25, 50, 75 and 100 %. Only one capture, at 4 bars: not confirmed. With neither, the card says the dongle gives no level (#314, #333, #334) rather
         // than that the keyboard doesn't answer.
         Entry {
             channel: Some(vec![Rule::page(0xff60).interface(3), Rule::any().interface(3)]),
@@ -822,9 +821,9 @@ mod tests {
         assert_eq!((hs[1], hs[32]), (0x02, 0x02));
         let mut reply = vec![0x02, 0x00, 0x00, 0x40, 0x30, 0x00, 0x00, 0x45, 0x0c, 0x09, 0x80, 0x14, 0x01, 0xff, 0xff];
         reply.resize(32, 0);
-        assert_eq!((bars.parse)(&reply, 0xfdfd, &after), Some(Part::level(88)), "4 bars, as captured in #774");
+        assert_eq!((bars.parse)(&reply, 0xfdfd, &after), Some(Part::level(100)), "4 bars, as captured in #774");
         reply[3] = 0x10;
-        assert_eq!((bars.parse)(&reply, 0xfdfd, &after), Some(Part::level(13)));
+        assert_eq!((bars.parse)(&reply, 0xfdfd, &after), Some(Part::level(25)));
         reply[3] = 0x45;
         assert_eq!((bars.parse)(&reply, 0xfdfd, &after), Some(Part::fail("keyboard gives no battery level over its 2.4 GHz dongle")));
         assert_eq!(parse(&[0, 0, 0, 0], 0xfdfd, &p()), None);
