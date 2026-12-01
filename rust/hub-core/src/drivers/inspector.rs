@@ -25,6 +25,12 @@
 //! channel for its share of the 100 ms slice. A round still takes about 100 ms, as one JS
 //! iteration does, and input frames wait in the OS buffer of their handle meanwhile.
 //!
+//! The pings and feature reports go straight to the handle, as inspector.js calls node-hid's
+//! `dev.write` and `dev.getFeatureReport` without session.js: a refused one (most of the sweep's
+//! id/length pairs, and the ping on a collection that numbers its reports) leaves the handle open,
+//! and the ping goes out again every second. A failed read drops the handle (it leaves no read
+//! pending, so hid.rs can close it); the next feature poll opens a fresh one.
+//!
 //! Handles stay open afterwards, like session.js's. The Electron app recycles its HID worker after
 //! a scan to release them (hid-client.js); this process keeps them, and the poller reuses them.
 
@@ -97,6 +103,7 @@ fn is_absent(v: &u16) -> bool {
 type Key = (u16, u16, ReportKind, u8, String);
 
 /// The calls the capture makes, plus the clock, so it can be tested against a scripted device.
+/// `write` and `get_feature_report` are node-hid's own: a refused one leaves the handle open.
 trait Session {
     fn acquire(&mut self, path: &CStr) -> Res<()>;
     fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>>;
@@ -123,10 +130,10 @@ impl Session for Live<'_> {
         self.hid.read(path, timeout_ms)
     }
     fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
-        self.hid.write(path, bytes)
+        self.hid.write_keeping_handle(path, bytes)
     }
     fn get_feature_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>> {
-        self.hid.get_feature_report(path, report_id, length)
+        self.hid.get_feature_report_keeping_handle(path, report_id, length)
     }
     fn now_ms(&mut self) -> u64 {
         self.epoch_ms + self.started.elapsed().as_millis() as u64
@@ -185,8 +192,6 @@ struct Watch<'d> {
     supported: Vec<(u8, usize)>,
     next_feature_poll: u64,
     next_ping: u64,
-    /// See [`capture_with`]: false once the collection refused a ping.
-    pinging: bool,
 }
 
 /// The scan's shared state: clock, deadline, cancellation and the progress reports.
@@ -245,13 +250,6 @@ pub fn capture(hid: &mut Hid, device: &LogicalDevice, on_progress: &mut dyn FnMu
 
 /// The scan, on any [`Session`]. `ping_outputs` is the JS option of that name (always true in the
 /// app).
-///
-/// One difference from the JS: a vendor collection that refuses a ping is not pinged again in
-/// this scan. node-hid keeps its handle after a failed write, so the JS retries every second for
-/// free; hid.rs drops the handle when a write fails, and with a read pending on it (every
-/// listening channel has one) parks it until the app exits, so retrying would leave up to 30
-/// handles behind per scan. The same 17 zero bytes fail the same way every time (a collection
-/// that numbers its reports refuses report id 0).
 fn capture_with<S: Session>(
     s: S,
     device: &LogicalDevice,
@@ -281,7 +279,6 @@ fn capture_with<S: Session>(
             supported: Vec::new(),
             next_feature_poll: 0,
             next_ping: 0,
-            pinging: true,
         });
     }
 
@@ -311,10 +308,8 @@ fn capture_with<S: Session>(
                 break;
             }
             let path = w.channel.path.as_c_str();
-            if ping_outputs && w.is_vendor && w.pinging && scan.s.now_ms() >= w.next_ping {
-                if scan.s.write(path, &PING).is_err() {
-                    w.pinging = false;
-                }
+            if ping_outputs && w.is_vendor && scan.s.now_ms() >= w.next_ping {
+                let _ = scan.s.write(path, &PING); // refused or not, the next one goes out in a second
                 w.next_ping = scan.s.now_ms() + PING_MS;
             }
             if scan.s.now_ms() >= w.next_feature_poll {
@@ -560,12 +555,12 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_ping_is_not_sent_again_but_the_scan_goes_on() {
+    fn a_refused_ping_goes_out_again_every_second_and_the_scan_goes_on() {
         let sleeps = Cell::new(0);
         let mut fake = Fake::new(&sleeps, |_| Ok(vec![2, 64]), invalid);
         fake.write_error = true;
         let frames = scan(&mut fake, &one(0xff00, 1), &AtomicBool::new(false));
-        assert_eq!(fake.counts.writes.len(), 1);
+        assert_eq!(fake.counts.writes.len(), 30, "as in the JS: node-hid keeps the handle");
         assert_eq!(frames.len(), 1);
         assert!(frames[0].count >= 290, "{}", frames[0].count);
     }

@@ -14,12 +14,17 @@
 //! one open between polls, so each poll reads what arrived since the last one. The level is
 //! remembered, since a report can come an hour after the last; on each new handle, the current
 //! report is asked for once with HidD_GetInputReport, which some dongles answer.
+//!
+//! A new handle is told by its generation (`Hid::generation`), where the JS compared the session's
+//! handle objects. The ask was get-input-report.ps1, which the JS gave 6 s; here it is
+//! `Hid::get_input_report`, the same call on a handle of its own like the script's, within the same
+//! time.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::Duration;
 
-use super::exchange::pad;
 use super::Driver;
 use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
@@ -32,6 +37,8 @@ const CHARGING: u8 = 0x80;
 const CONNECTED: u8 = 0x08;
 const REPORT_SIZE: usize = 8;
 const WAITING: &str = "waiting for headset update";
+/// The Electron app stopped get-input-report.ps1 after this long (the execFile timeout).
+const SCRIPT_TIMEOUT: Duration = Duration::from_millis(6000);
 
 pub struct Pulse3d;
 
@@ -77,8 +84,8 @@ pub fn remember(last: Option<State>, f: Option<&[u8]>) -> Option<State> {
 /// What a read needs from the HID side, behind a trait so the tests can script it as the JS tests
 /// do (they replace session.js and the PowerShell call).
 trait StatusIo {
-    /// session.acquire: open the channel if needed, and say which handle it is. A new number
-    /// means a new handle (JS compares the handle objects).
+    /// session.acquire: open the channel if needed, and say which handle it is: its generation,
+    /// new on every open (JS compares the handle objects).
     fn acquire(&mut self, path: &CStr) -> Res<u64>;
     /// session.readQueued: everything that arrived since the last poll, oldest first.
     fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>>;
@@ -140,73 +147,30 @@ fn read(memory: &mut Memory, io: &mut impl StatusIo, d: &LogicalDevice) -> Res<R
     }
 }
 
-/// Which handle the poller's `Hid` has open on each path, as far as this driver can tell. The JS
-/// compares session handle objects; the Rust `Hid` doesn't show its handles, so a handle counts as
-/// new after a call here found none open (acquire failed) or made the `Hid` close it (a failed
-/// read). Only this driver uses the path. A handle closed some other way (`Hid::drop_handle` from
-/// outside, or a new `Hid`) isn't seen.
-#[derive(Default)]
-struct HandleIds {
-    last: u64,
-    open: HashMap<CString, u64>,
-}
-
-impl HandleIds {
-    fn id(&mut self, path: &CStr) -> u64 {
-        if let Some(id) = self.open.get(path) {
-            return *id;
-        }
-        self.last += 1;
-        self.open.insert(path.to_owned(), self.last);
-        self.last
-    }
-
-    fn lost(&mut self, path: &CStr) {
-        self.open.remove(path);
-    }
-}
-
 struct Live<'a> {
     hid: &'a mut Hid,
-    ids: &'a mut HandleIds,
 }
 
 impl StatusIo for Live<'_> {
     fn acquire(&mut self, path: &CStr) -> Res<u64> {
-        match self.hid.acquire(path) {
-            Ok(()) => Ok(self.ids.id(path)),
-            Err(e) => {
-                self.ids.lost(path);
-                Err(e)
-            }
-        }
+        self.hid.acquire(path)?;
+        // acquire just made sure a handle is open there.
+        Ok(self.hid.generation(path).unwrap_or_default())
     }
 
     fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>> {
-        self.hid.read_queued(path).map_err(|e| {
-            self.ids.lost(path);
-            e
-        })
+        self.hid.read_queued(path)
     }
 
-    /// The PowerShell helper opened a handle of its own, so a dongle that refuses the request left
-    /// the session handle, and the reports queued on it, alone. A short-lived `Hid` does the same
-    /// here: a failed call on the poller's `Hid` would close the session handle. The helper printed
-    /// its whole 8-byte buffer.
+    /// The PowerShell helper opened a handle of its own, so a dongle that refuses the request, or
+    /// never answers it, leaves the session handle, and the reports queued on it, alone; so does
+    /// `Hid::get_input_report`. It returns the whole 8-byte buffer, as the helper printed it.
     fn ask_once(&mut self, path: &CStr) -> Option<Vec<u8>> {
-        let mut own = Hid::new().ok()?;
-        let report = own.get_input_report(path, STATUS, REPORT_SIZE).ok()?;
-        Some(pad(&report, REPORT_SIZE))
+        self.hid.get_input_report(path, STATUS, REPORT_SIZE, SCRIPT_TIMEOUT).ok()
     }
 }
 
-#[derive(Default)]
-struct Shared {
-    memory: Memory,
-    ids: HandleIds,
-}
-
-static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared::default()));
+static MEMORY: LazyLock<Mutex<Memory>> = LazyLock::new(|| Mutex::new(Memory::default()));
 
 impl Driver for Pulse3d {
     fn id(&self) -> &'static str {
@@ -218,9 +182,8 @@ impl Driver for Pulse3d {
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
-        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-        let Shared { memory, ids } = &mut *shared;
-        read(memory, &mut Live { hid, ids }, d)
+        let mut memory = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
+        read(&mut memory, &mut Live { hid }, d)
     }
 }
 
@@ -365,19 +328,5 @@ mod tests {
         assert_eq!(read(&mut memory, &mut io, &d), Err(crate::hid::ERR_READ.to_string()));
         io.fail_read = false;
         assert_eq!(read(&mut memory, &mut io, &d), Ok(Reading::new(70, false)));
-    }
-
-    #[test]
-    fn handle_ids_change_only_after_a_handle_was_lost() {
-        let mut ids = HandleIds::default();
-        let a = CString::new("a").unwrap();
-        let b = CString::new("b").unwrap();
-        let first = ids.id(&a);
-        assert_eq!(ids.id(&a), first);
-        assert_ne!(ids.id(&b), first);
-        ids.lost(&a);
-        let second = ids.id(&a);
-        assert_ne!(second, first);
-        assert_eq!(ids.id(&a), second);
     }
 }

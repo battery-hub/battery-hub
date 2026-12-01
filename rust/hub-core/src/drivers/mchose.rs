@@ -31,7 +31,6 @@
 //! it is pulled out.
 
 use std::ffi::{CStr, CString};
-use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -392,22 +391,22 @@ impl Drop for RunningFlag {
 /// the device list, since hid.enumerate(vendor, product) only looks at those ids (about 50 ms here
 /// against 120 ms for a full `Hid::list`, and the reader looks every 2 s).
 ///
-/// The `Hid` is never dropped. Its reads don't wait (Python's set_nonblocking), so nearly every
-/// handle has a read pending, and dropping the `Hid` would close those handles under the kernel
-/// (see lib.rs). They stay open until the process ends instead, as the `Hid` itself parks such
-/// handles; that is a few handles per reader started.
+/// The `Hid`'s reads don't wait (Python's set_nonblocking), so nearly every handle has a read
+/// pending. Dropping the `Hid` when the reader ends leaves those open until the process ends
+/// (closing them under the kernel would corrupt the heap, see hid.rs) and closes the others: a few
+/// handles per reader started.
 struct Live<F> {
     control: Arc<Control>,
     epoch: Instant,
     on_event: F,
-    hid: ManuallyDrop<Hid>,
+    hid: Hid,
     api: HidApi,
 }
 
 impl<F: Fn(HeadsetEvent)> Live<F> {
     fn new(control: Arc<Control>, on_event: F) -> Option<Self> {
         match (Hid::new(), HidApi::new()) {
-            (Ok(hid), Ok(api)) => Some(Live { control, epoch: Instant::now(), on_event, hid: ManuallyDrop::new(hid), api }),
+            (Ok(hid), Ok(api)) => Some(Live { control, epoch: Instant::now(), on_event, hid, api }),
             _ => {
                 on_event(HeadsetEvent::Status(UNAVAILABLE.into()));
                 None

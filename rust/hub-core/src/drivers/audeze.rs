@@ -7,9 +7,10 @@
 //! an acknowledgement, then a result: 05 5D 05 00 D6 0C 00 00 <percent>.
 //!
 //! Replies only arrive through HidD_GetInputReport. The Electron app did the exchange in a
-//! PowerShell script (src/main/hid/input-report.ps1); here it is a direct call that keeps the
-//! script's lengths and timing: write the 62-byte request, then for 2.5 s ask for input report 7
-//! every 50 ms, keeping each report whose fragment length (byte 1) is not 0.
+//! PowerShell script (src/main/hid/input-report.ps1) and gave it 6 s; here it is the same calls,
+//! on a handle of its own like the script's (hid.rs `OwnHandle`), with the script's lengths,
+//! timing and time limit: write the 62-byte request, then for 2.5 s ask for input report 7 every
+//! 50 ms, keeping each report whose fragment length (byte 1) is not 0.
 
 use std::cmp::Reverse;
 use std::ffi::CStr;
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use super::exchange::{pad, sleep_ms};
 use super::Driver;
+use crate::hid::{OwnFailure, OwnHandle};
 use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
 /// Maxwell and Maxwell 2, PC and Xbox; 4b1e is the Xbox Maxwell on USB-C and 4ba9 the Maxwell 2
@@ -42,6 +44,8 @@ const INPUT_REPORT_ID: u8 = 7;
 const LISTEN: Duration = Duration::from_millis(2500);
 /// The script's pause before each HidD_GetInputReport.
 const ASK_EVERY_MS: u64 = 50;
+/// The Electron app stopped input-report.ps1 after this long (SCRIPT_TIMEOUT_MS).
+const SCRIPT_TIMEOUT: Duration = Duration::from_millis(6000);
 /// What the Electron app reported for any failure of the script (open, write or its timeout).
 const COULD_NOT_READ: &str = "could not read device";
 
@@ -141,23 +145,28 @@ fn kept(report: &[u8]) -> Option<Vec<u8>> {
     (report[1] > 0).then_some(report)
 }
 
-struct Live<'a>(&'a mut Hid);
+/// The script itself, on a handle of its own: the app's handles on the headset are left alone.
+struct Live;
 
-impl InputExchange for Live<'_> {
+impl InputExchange for Live {
     fn exchange(&mut self, path: &CStr, request: &[u8]) -> Res<Vec<Vec<u8>>> {
         // The script copies the request into a 62-byte buffer and writes all of it.
         let mut out = vec![0u8; REPORT_SIZE];
         let n = request.len().min(REPORT_SIZE);
         out[..n].copy_from_slice(&request[..n]);
-        // The collection can't be opened or doesn't take the request.
-        self.0.write(path, &out).map_err(|_| COULD_NOT_READ.to_string())?;
+        // The collection can't be opened, doesn't take the request, or the time runs out.
+        let mut own = OwnHandle::open(path, SCRIPT_TIMEOUT).map_err(|_| COULD_NOT_READ.to_string())?;
+        own.write(&out).map_err(|_| COULD_NOT_READ.to_string())?;
         let stop_at = Instant::now() + LISTEN;
         let mut reports = Vec::new();
         while Instant::now() < stop_at {
             sleep_ms(ASK_EVERY_MS);
-            // A failed ask is skipped, as the script does.
-            if let Ok(report) = self.0.get_input_report(path, INPUT_REPORT_ID, REPORT_SIZE) {
-                reports.extend(kept(&report));
+            match own.get_input_report(INPUT_REPORT_ID, REPORT_SIZE) {
+                Ok(report) => reports.extend(kept(&report)),
+                // Past its time the script was killed, and what it had printed was dropped.
+                Err(OwnFailure::TimedOut) => return Err(COULD_NOT_READ.into()),
+                // A failed ask is skipped, as the script does.
+                Err(_) => {}
             }
         }
         Ok(reports)
@@ -194,8 +203,8 @@ impl Driver for Audeze {
         products(d.vendor_id).contains(&d.product_id)
     }
 
-    fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
-        read(&mut Live(hid), d)
+    fn read_battery(&self, _hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
+        read(&mut Live, d)
     }
 }
 

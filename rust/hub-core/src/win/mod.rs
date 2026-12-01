@@ -5,16 +5,21 @@
 //! - [`listen`]: src/main/hid/listen-input.ps1, a HID collection opened read-only, for receivers
 //!   that only broadcast while their vendor's app holds the collection (drivers::beken's fallback).
 //! - [`processes`]: the `tasklist.exe /fo csv /nh` check kraken-serial makes for Razer Synapse.
+//! - [`report`]: get-input-report.ps1, input-report.ps1 and output-report.ps1, HID input and output
+//!   reports on a handle of their own (hid.rs's `OwnHandle`).
 //!
 //! The pure parts (frames, reply detection, port choice) build and are tested on every platform.
 //! The I/O is `#[cfg(windows)]`; elsewhere it fails the way the JS did when it could not start
 //! powershell.exe or tasklist.exe (no frames, no processes, "not answering").
 //!
 //! Everything runs on the calling thread (the poller's), and every handle opened here is closed
-//! before the call returns, never with an I/O still pending on it (see [`overlapped`]).
+//! before the call returns, never with an I/O still pending on it (see [`overlapped`]). The
+//! exception is [`report`], whose handle lives on a worker thread of its own so a stuck call can be
+//! given up on: that thread closes it once no call is running on it.
 
 pub mod listen;
 pub mod processes;
+pub mod report;
 pub mod serial;
 
 #[cfg(windows)]

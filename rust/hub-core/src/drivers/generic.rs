@@ -17,9 +17,7 @@
 //! generic.js has no `matches`: it is never detected, only chosen by id for calibrated cards and
 //! for driver ids this build doesn't know (drivers/index.js `driverById`, here `drivers::by_id`).
 
-use std::collections::HashSet;
-use std::ffi::{CStr, CString};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::ffi::CStr;
 use std::time::Instant;
 
 use super::exchange::js_round;
@@ -35,12 +33,6 @@ const READ_SLICE_MS: i32 = 100;
 const NO_PROFILE: &str = "Cannot read properties of null (reading 'usagePage')";
 /// node-hid's error for a feature read of 0 bytes, which it refuses before asking the device.
 const ZERO_LENGTH: &str = "Length parameter cannot be zero in getFeatureReport";
-
-/// A trigger a collection refused: its path and the trigger's bytes.
-type Refusal = (CString, Vec<u8>);
-
-/// Triggers refused so far, for as long as the app runs (see [`send_trigger`]).
-static REFUSED_TRIGGERS: LazyLock<Mutex<HashSet<Refusal>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 pub struct Generic;
 
@@ -84,6 +76,8 @@ trait Session {
     fn acquire(&mut self, path: &CStr) -> Res<()>;
     fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>>;
     fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>>;
+    /// node-hid's own `dev.write` (generic.js writes the trigger on the handle, not through
+    /// session.js): a refused write leaves the handle open.
     fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize>;
     fn get_feature_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>>;
     fn drop_handle(&mut self, path: &CStr);
@@ -108,7 +102,7 @@ impl Session for Live<'_> {
         self.hid.read(path, timeout_ms)
     }
     fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
-        self.hid.write(path, bytes)
+        self.hid.write_keeping_handle(path, bytes)
     }
     fn get_feature_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>> {
         self.hid.get_feature_report(path, report_id, length)
@@ -121,52 +115,10 @@ impl Session for Live<'_> {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Write the trigger, ignoring a failure: many wireless devices broadcast the frame on their own
-/// and reject writes ("Cannot write to hid device"), so a failed trigger must NOT abort the read.
-///
-/// Unlike generic.js, a trigger the collection refused is not written to it again while the app
-/// runs. The JS writes on node-hid's own handle, which a failed write leaves alone, so it can
-/// retry on every poll for free. hid.rs instead drops the handle when a write fails, and since
-/// `read_queued` always leaves a read pending, it parks that handle until the app exits: retrying
-/// would leak an open handle on every poll (every 60 s by default). A failed write was not taken
-/// by the device, and the same bytes fail the same way again: the wizard's trigger is all zeros,
-/// so report id 0, which a collection that numbers its reports refuses. A trigger with other
-/// bytes (a new calibration) is tried again, and so is a refused trigger once its collection has
-/// failed to open or read (unplugged; see [`forget_refusals`]), since a write that failed on a
-/// device going away says nothing about the trigger. This can go once hid.rs has a write that
-/// keeps the handle on failure.
-fn send_trigger<S: Session>(s: &mut S, path: &CStr, trigger: &[u8], refused: &Mutex<HashSet<Refusal>>) {
-    let key = (path.to_owned(), trigger.to_vec());
-    if lock(refused).contains(&key) {
-        return;
-    }
-    if s.write(path, trigger).is_err() {
-        lock(refused).insert(key);
-    }
-}
-
-/// The collection failed to open or read (usually unplugged): its refused triggers get another
-/// chance once it is back.
-fn forget_refusals(path: &CStr, refused: &Mutex<HashSet<Refusal>>) {
-    lock(refused).retain(|(p, _)| p.as_c_str() != path);
-}
-
-/// generic.js `readInput`.
-fn read_input<S: Session>(s: &mut S, path: &CStr, profile: &Profile, refused: &Mutex<HashSet<Refusal>>) -> Res<Reading> {
-    let result = listen_input(s, path, profile, refused);
-    if matches!(&result, Err(e) if e != TIMEOUT) {
-        forget_refusals(path, refused);
-    }
-    result
-}
-
 const TIMEOUT: &str = "timeout waiting for device response";
 
-fn listen_input<S: Session>(s: &mut S, path: &CStr, profile: &Profile, refused: &Mutex<HashSet<Refusal>>) -> Res<Reading> {
+/// generic.js `readInput`.
+fn read_input<S: Session>(s: &mut S, path: &CStr, profile: &Profile) -> Res<Reading> {
     // The handle stays open between polls, so a frame broadcast since the last one is waiting.
     // The newest one counts.
     let mut latest = None;
@@ -179,9 +131,11 @@ fn listen_input<S: Session>(s: &mut S, path: &CStr, profile: &Profile, refused: 
         return Ok(reading);
     }
 
-    // Optionally nudge the device, then wait.
+    // Optionally nudge the device, then wait. Many wireless devices broadcast the frame on their
+    // own and reject writes ("Cannot write to hid device"), so a failed trigger must NOT abort the
+    // read. It goes out again on the next poll: the handle stays open either way.
     if let Some(trigger) = &profile.trigger {
-        send_trigger(s, path, trigger, refused);
+        let _ = s.write(path, trigger);
     }
 
     let deadline = s.now_ms() + INPUT_TIMEOUT_MS;
@@ -195,23 +149,15 @@ fn listen_input<S: Session>(s: &mut S, path: &CStr, profile: &Profile, refused: 
 }
 
 /// generic.js `readBattery`.
-fn read_with<S: Session>(
-    s: &mut S,
-    device: &LogicalDevice,
-    profile: Option<&Profile>,
-    refused: &Mutex<HashSet<Refusal>>,
-) -> Res<Reading> {
+fn read_with<S: Session>(s: &mut S, device: &LogicalDevice, profile: Option<&Profile>) -> Res<Reading> {
     let profile = profile.ok_or_else(|| NO_PROFILE.to_string())?;
     let channel = device
         .find_channel(profile.usage_page, profile.usage)
         .ok_or_else(|| "calibrated channel not present on this device".to_string())?;
     let path = channel.path.as_c_str();
-    if let Err(e) = s.acquire(path) {
-        forget_refusals(path, refused);
-        return Err(e);
-    }
+    s.acquire(path)?;
     if profile.report_kind != "feature" {
-        return read_input(s, path, profile, refused);
+        return read_input(s, path, profile);
     }
 
     // node-hid refuses a 0-byte feature read before asking the device, and session.js drops the
@@ -236,7 +182,7 @@ impl Driver for Generic {
 
     fn read_battery(&self, hid: &mut Hid, device: &LogicalDevice, profile: Option<&Profile>) -> Res<Reading> {
         let mut live = Live { hid, started: Instant::now() };
-        read_with(&mut live, device, profile, &REFUSED_TRIGGERS)
+        read_with(&mut live, device, profile)
     }
 }
 
@@ -338,7 +284,7 @@ mod tests {
     }
 
     fn read(fake: &mut Fake, device: &LogicalDevice, profile: &Profile) -> Res<Reading> {
-        read_with(fake, device, Some(profile), &Mutex::new(HashSet::new()))
+        read_with(fake, device, Some(profile))
     }
 
     // ---- test/drivers.test.js: calibrated (generic) scaling ----
@@ -497,50 +443,22 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_trigger_is_not_written_again_but_a_new_one_is() {
-        let refused = Mutex::new(HashSet::new());
+    fn a_refused_trigger_goes_out_again_on_every_poll() {
+        // As in the JS: the write is node-hid's own, which keeps the handle, so nothing is lost by
+        // trying again, and a device that refused once may take it later.
         let profile = Profile { trigger: Some(vec![0; 4]), ..input_profile() };
-        let poll = |fake: &mut Fake, profile: &Profile| read_with(fake, &mouse(), Some(profile), &refused);
-
         let mut fake = Fake { reads: frames(&[&[], &[5, 1, 70]]), write_error: true, ..Fake::default() };
-        assert_eq!(poll(&mut fake, &profile).unwrap().capacity, 70);
+        assert_eq!(read(&mut fake, &mouse(), &profile).unwrap().capacity, 70);
         fake.reads = frames(&[&[], &[5, 1, 69]]);
-        assert_eq!(poll(&mut fake, &profile).unwrap().capacity, 69);
-        assert_eq!(fake.writes.len(), 1, "refused once, not sent again");
-
-        let recalibrated = Profile { trigger: Some(vec![0; 9]), ..input_profile() };
-        fake.reads = frames(&[&[], &[5, 1, 68]]);
-        assert_eq!(poll(&mut fake, &recalibrated).unwrap().capacity, 68);
-        assert_eq!(fake.writes.len(), 2, "a different trigger is tried");
-
-        // A trigger the device takes keeps going out on every poll, as in the JS.
-        let mut ok = Fake { reads: frames(&[&[], &[5, 1, 60]]), ..Fake::default() };
-        let taken = Profile { trigger: Some(vec![0; 2]), ..input_profile() };
-        poll(&mut ok, &taken).unwrap();
-        ok.reads = frames(&[&[], &[5, 1, 60]]);
-        poll(&mut ok, &taken).unwrap();
-        assert_eq!(ok.writes.len(), 2);
-    }
-
-    #[test]
-    fn a_refused_trigger_is_tried_again_after_the_collection_failed() {
-        let refused = Mutex::new(HashSet::new());
-        let profile = Profile { trigger: Some(vec![0; 4]), ..input_profile() };
-        let mut fake = Fake { reads: frames(&[&[], &[5, 1, 70]]), write_error: true, ..Fake::default() };
-        read_with(&mut fake, &mouse(), Some(&profile), &refused).unwrap();
-        assert_eq!(lock(&refused).len(), 1);
-        // A timeout keeps the refusal: the device is there, it just said nothing.
+        assert_eq!(read(&mut fake, &mouse(), &profile).unwrap().capacity, 69);
+        // A timeout doesn't stop it either.
         fake.reads = VecDeque::new();
-        assert_eq!(read_with(&mut fake, &mouse(), Some(&profile), &refused), Err(TIMEOUT.into()));
-        assert_eq!((fake.writes.len(), lock(&refused).len()), (1, 1));
-        // Unplugged: the read fails, and the trigger goes out again on the next poll.
-        fake.reads = [Err(ERR_READ.to_string())].into();
-        assert_eq!(read_with(&mut fake, &mouse(), Some(&profile), &refused), Err(ERR_READ.into()));
-        assert!(lock(&refused).is_empty());
-        fake.reads = frames(&[&[], &[5, 1, 71]]);
+        assert_eq!(read(&mut fake, &mouse(), &profile), Err(TIMEOUT.into()));
         fake.write_error = false;
-        assert_eq!(read_with(&mut fake, &mouse(), Some(&profile), &refused).unwrap().capacity, 71);
-        assert_eq!(fake.writes.len(), 2);
+        fake.reads = frames(&[&[], &[5, 1, 68]]);
+        assert_eq!(read(&mut fake, &mouse(), &profile).unwrap().capacity, 68);
+        assert_eq!(fake.writes, vec![vec![0; 4]; 4], "once per poll");
+        assert_eq!(fake.drops, 0, "the driver never drops the handle over a trigger");
     }
 
     #[test]
@@ -565,7 +483,7 @@ mod tests {
     #[test]
     fn a_card_without_a_profile_fails_with_the_js_text() {
         let mut fake = Fake::default();
-        assert_eq!(read_with(&mut fake, &mouse(), None, &Mutex::new(HashSet::new())), Err(NO_PROFILE.into()));
+        assert_eq!(read_with(&mut fake, &mouse(), None), Err(NO_PROFILE.into()));
         assert!(fake.acquired.is_empty());
     }
 

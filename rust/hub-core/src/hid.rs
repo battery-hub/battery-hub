@@ -3,24 +3,41 @@
 //! can classify them the way the JS does (e.g. `/cannot write/i`, `/could not read/i`).
 //!
 //! Handles stay open across polls. A handle is closed only after a call on it fails (usually an
-//! unplugged device), and never while a timed-out read is still pending on it: hidapi leaves that
-//! overlapped read running, and freeing its buffer under the kernel corrupts the heap. Such a
-//! handle is parked until the process ends, as the JS worker does.
+//! unplugged device), and never while an I/O is still pending on it: hidapi leaves a timed-out
+//! overlapped read running (and a write that timed out, see [`Hid::write`]), and freeing its
+//! buffer under the kernel corrupts the heap. Such a handle is parked until the process ends, as
+//! the JS worker does. Dropping a `Hid` does the same: the handles with an I/O pending are parked
+//! (left open) and the others are closed.
+//!
+//! Each open gets a new generation number ([`Hid::generation`]), so a driver can tell a reopened
+//! handle from the one it read before (the JS compared the handle objects).
+//!
+//! The calls node-hid didn't have, HidD_GetInputReport and HidD_SetOutputReport, go through a
+//! handle of their own ([`OwnHandle`], win/report.rs), opened for the one exchange and closed after
+//! it with a time limit, as the Electron app's PowerShell helpers did. They never touch the
+//! long-lived handles.
 //!
 //! Everything here runs on the thread that owns the `Hid` (the poller thread).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
-use hidapi::{HidApi, HidDevice};
+use hidapi::{HidApi, HidDevice, HidError};
 
 use crate::device::{self, LogicalDevice, RawInfo};
 use crate::Res;
+
+pub use crate::win::report::{Failure as OwnFailure, OwnHandle};
 
 /// More than the OS input buffer holds (session.js MAX_QUEUED_FRAMES).
 const MAX_QUEUED_FRAMES: usize = 64;
 /// Bigger than any input report a supported device sends.
 const READ_BUFFER: usize = 4096;
+/// How long [`Hid::send_output_report`] may take: the Electron app killed output-report.ps1 after
+/// this long (compx.js SCRIPT_TIMEOUT_MS).
+pub const OUTPUT_REPORT_LIMIT: Duration = Duration::from_millis(6000);
 
 pub const ERR_READ: &str = "could not read data from device";
 pub const ERR_WRITE: &str = "Cannot write to hid device";
@@ -28,22 +45,20 @@ pub const ERR_GET_FEATURE: &str = "could not get feature report from device";
 pub const ERR_SEND_FEATURE: &str = "could not send feature report to device";
 /// HidD_SetOutputReport failed (the Electron app did this through PowerShell).
 pub const ERR_SEND_OUTPUT: &str = "could not send output report to device";
-/// HidD_GetInputReport failed (the Electron app did this through PowerShell).
-pub const ERR_GET_INPUT: &str = "could not get input report from device";
+
+/// Where generation numbers come from: one counter for the whole process, so a number is never
+/// given twice, not even by two `Hid`s (the poller's and the MCHOSE reader's).
+static GENERATIONS: AtomicU64 = AtomicU64::new(0);
 
 pub struct Hid {
     api: HidApi,
-    open: HashMap<CString, HidDevice>,
-    /// Paths whose last read timed out: hidapi left that read running.
-    pending: HashSet<CString>,
-    /// Handles that failed with a read pending; closed only when the process ends.
-    parked: Vec<HidDevice>,
+    sessions: Sessions<HidDevice>,
 }
 
 impl Hid {
     pub fn new() -> Res<Self> {
         let api = HidApi::new().map_err(|e| format!("HID unavailable: {e}"))?;
-        Ok(Hid { api, open: HashMap::new(), pending: HashSet::new(), parked: Vec::new() })
+        Ok(Hid { api, sessions: Sessions::default() })
     }
 
     /// Every HID device connected now, grouped into logical devices (catalog.js
@@ -70,49 +85,50 @@ impl Hid {
 
     /// Open the collection if it isn't open yet (session.js acquire).
     pub fn acquire(&mut self, path: &CStr) -> Res<()> {
-        if !self.open.contains_key(path) {
-            let dev = self
-                .api
-                .open_path(path)
-                .map_err(|_| format!("cannot open device with path {}", path.to_string_lossy()))?;
-            self.open.insert(path.to_owned(), dev);
+        if self.sessions.dev(path).is_none() {
+            let dev = self.api.open_path(path).map_err(|_| cannot_open(path))?;
+            self.sessions.open(path, dev);
         }
         Ok(())
     }
 
-    fn handle(&mut self, path: &CStr) -> Res<&HidDevice> {
-        self.acquire(path)?;
-        Ok(&self.open[path])
+    /// The generation of the handle open on `path` now, or `None` when none is. Every open gets a
+    /// number never given before in this process, so a different number means a different handle,
+    /// and the input reports that came in between the two were lost: Windows only keeps them for a
+    /// handle that is open. pulse3d.js compared the handle objects for this.
+    pub fn generation(&self, path: &CStr) -> Option<u64> {
+        self.sessions.generation(path)
     }
 
-    /// session.js drop(): forget the handle so the next call opens a fresh one; close it unless a
-    /// read is pending on it.
+    fn handle(&mut self, path: &CStr) -> Res<&HidDevice> {
+        self.acquire(path)?;
+        self.sessions.dev(path).ok_or_else(|| cannot_open(path))
+    }
+
+    /// session.js drop(): forget the handle so the next call opens a fresh one; close it unless an
+    /// I/O is pending on it, which parks it instead.
     pub fn drop_handle(&mut self, path: &CStr) {
-        if let Some(dev) = self.open.remove(path) {
-            if self.pending.contains(path) {
-                self.parked.push(dev);
-            }
-        }
+        self.sessions.drop_handle(path);
     }
 
     /// The next input report (report id first), or an empty vec if none came within `timeout_ms`
-    /// (session.js read). A failed read closes the handle (nothing is pending after a failure).
+    /// (session.js read). A failed read closes the handle: it leaves no read pending.
     pub fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>> {
         let mut buf = vec![0u8; READ_BUFFER];
         let result = self.handle(path)?.read_timeout(&mut buf, timeout_ms);
         match result {
             Ok(0) => {
-                self.pending.insert(path.to_owned());
+                self.sessions.read_left_running(path, true);
                 Ok(Vec::new())
             }
             Ok(n) => {
-                self.pending.remove(path);
+                self.sessions.read_left_running(path, false);
                 buf.truncate(n);
                 Ok(buf)
             }
             Err(_) => {
-                self.pending.remove(path);
-                self.open.remove(path);
+                self.sessions.read_left_running(path, false);
+                self.sessions.drop_handle(path);
                 Err(ERR_READ.to_string())
             }
         }
@@ -131,19 +147,51 @@ impl Hid {
         Ok(frames)
     }
 
-    /// Write an output report; `bytes[0]` is the report id (0 for unnumbered). hidapi pads a
-    /// short write to the collection's report length; a longer one is refused by Windows.
+    /// session.js write: an output report, `bytes[0]` the report id (0 for unnumbered); a failed
+    /// one drops the handle, since it usually means the device was unplugged. hidapi pads a short
+    /// write to the collection's report length; a longer one is refused by Windows.
+    ///
+    /// hidapi waits 1 s for the device to take the report and then gives up without cancelling
+    /// the write, which stays pending like a timed-out read: such a handle is never closed.
     pub fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
+        self.write_on(path, bytes, false)
+    }
+
+    /// node-hid's own `dev.write`, which drivers call on the handle without session.js: the same
+    /// write, but a refused one leaves the handle open, and the reports queued on it with it.
+    /// generic.js writes its trigger this way and inspector.js its pings, every time, refused or
+    /// not.
+    pub fn write_keeping_handle(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
+        self.write_on(path, bytes, true)
+    }
+
+    fn write_on(&mut self, path: &CStr, bytes: &[u8], keep: bool) -> Res<usize> {
         let result = self.handle(path)?.write(bytes);
-        result.map_err(|_| {
-            self.drop_handle(path);
+        result.map_err(|e| {
+            if write_left_running(&e) {
+                self.sessions.write_left_running(path);
+            }
+            if !keep {
+                self.sessions.drop_handle(path);
+            }
             ERR_WRITE.to_string()
         })
     }
 
-    /// Read feature report `report_id` into a `length`-byte buffer; returns what hidapi returned
-    /// (report id at [0]), like node-hid getFeatureReport.
+    /// session.js getFeatureReport: feature report `report_id` into a `length`-byte buffer; returns
+    /// what hidapi returned (report id at [0]), like node-hid. A failure drops the handle.
     pub fn get_feature_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>> {
+        self.get_feature_report_on(path, report_id, length, false)
+    }
+
+    /// node-hid's own `dev.getFeatureReport`: the same, but a refused report leaves the handle
+    /// open. inspector.js sweeps report ids and lengths this way, most of which a collection
+    /// refuses.
+    pub fn get_feature_report_keeping_handle(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>> {
+        self.get_feature_report_on(path, report_id, length, true)
+    }
+
+    fn get_feature_report_on(&mut self, path: &CStr, report_id: u8, length: usize, keep: bool) -> Res<Vec<u8>> {
         let mut buf = vec![0u8; length.max(1)];
         buf[0] = report_id;
         let result = self.handle(path)?.get_feature_report(&mut buf);
@@ -153,46 +201,344 @@ impl Hid {
                 Ok(buf)
             }
             Err(_) => {
-                self.drop_handle(path);
+                if !keep {
+                    self.sessions.drop_handle(path);
+                }
                 Err(ERR_GET_FEATURE.to_string())
             }
         }
     }
 
-    /// Send a feature report; `bytes[0]` is the report id.
+    /// Send a feature report; `bytes[0]` is the report id. A failure drops the handle.
     pub fn send_feature_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()> {
         let result = self.handle(path)?.send_feature_report(bytes);
         result.map_err(|_| {
-            self.drop_handle(path);
+            self.sessions.drop_handle(path);
             ERR_SEND_FEATURE.to_string()
         })
     }
 
-    /// HidD_SetOutputReport: an output report sent as a control transfer, which some receivers
-    /// need when they ignore a plain write. `bytes[0]` is the report id.
-    pub fn send_output_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()> {
-        let result = self.handle(path)?.send_output_report(bytes);
-        result.map_err(|_| {
-            self.drop_handle(path);
-            ERR_SEND_OUTPUT.to_string()
-        })
+    /// output-report.ps1 for one report: HidD_SetOutputReport, an output report sent as a control
+    /// transfer, which some receivers need when they ignore a plain write. `bytes[0]` is the
+    /// report id; the report goes as it is, unpadded, as the script sent it.
+    ///
+    /// Like the script, it opens a handle of its own for the report and closes it after, within
+    /// [`OUTPUT_REPORT_LIMIT`]. So whatever happens, the handle the caller reads on, and the
+    /// input reports queued on it, are left alone; the reply arrives as an input report there.
+    pub fn send_output_report(&self, path: &CStr, bytes: &[u8]) -> Res<()> {
+        OwnHandle::open(path, OUTPUT_REPORT_LIMIT)
+            .and_then(|mut own| own.send_output_report(bytes))
+            .map_err(|_| ERR_SEND_OUTPUT.to_string())
     }
 
-    /// HidD_GetInputReport: ask the device for input report `report_id` now, into a
-    /// `length`-byte buffer. Returns what came back (report id at [0]).
-    pub fn get_input_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>> {
-        let mut buf = vec![0u8; length.max(1)];
-        buf[0] = report_id;
-        let result = self.handle(path)?.get_input_report(&mut buf);
-        match result {
-            Ok(n) => {
-                buf.truncate(n);
-                Ok(buf)
-            }
-            Err(_) => {
-                self.drop_handle(path);
-                Err(ERR_GET_INPUT.to_string())
+    /// get-input-report.ps1: HidD_GetInputReport, asking the device for input report `report_id`
+    /// now, into a `length`-byte buffer. Like the script, it opens a handle of its own for the
+    /// question, and `limit` is the time the Electron app gave the script (a call still running
+    /// then is cancelled, see [`OwnHandle`]). Returns the whole buffer, report id at [0], as the
+    /// script printed it.
+    pub fn get_input_report(&self, path: &CStr, report_id: u8, length: usize, limit: Duration) -> Result<Vec<u8>, OwnFailure> {
+        OwnHandle::open(path, limit)?.get_input_report(report_id, length)
+    }
+}
+
+fn cannot_open(path: &CStr) -> String {
+    format!("cannot open device with path {}", path.to_string_lossy())
+}
+
+/// Whether a failed hidapi write left the write running: hid_write gives up when the device hasn't
+/// taken the report within its 1 s wait ("hid_write/WaitForSingleObject: ..."), without
+/// cancelling it. Any other failure is WriteFile refusing it outright.
+fn write_left_running(e: &HidError) -> bool {
+    matches!(e, HidError::HidApiError { message } if message.starts_with("hid_write/WaitForSingleObject"))
+}
+
+/// One open handle, and the I/O that may still be running on it.
+struct Session<D> {
+    dev: D,
+    /// The last read timed out: hidapi left that overlapped read running. Cleared when a read
+    /// comes back with data or fails.
+    read_running: bool,
+    /// A write timed out ([`write_left_running`]). Nothing tells when it ends, so it stays set.
+    write_running: bool,
+    generation: u64,
+}
+
+impl<D> Session<D> {
+    fn busy(&self) -> bool {
+        self.read_running || self.write_running
+    }
+}
+
+/// session.js's bookkeeping: the open handles by path, and the parked ones. Generic over the handle
+/// so the tests can count closes without devices.
+///
+/// What may still be running is kept with each handle, not by path: a handle that replaces a
+/// parked one starts with nothing pending. Dropping the `Sessions` closes the idle handles and
+/// leaves every busy or parked one open: the kernel may still write into their buffers.
+struct Sessions<D> {
+    open: HashMap<CString, Session<D>>,
+    /// Handles forgotten with an I/O pending; closed only when the process ends.
+    parked: Vec<D>,
+}
+
+impl<D> Default for Sessions<D> {
+    fn default() -> Self {
+        Sessions { open: HashMap::new(), parked: Vec::new() }
+    }
+}
+
+impl<D> Sessions<D> {
+    fn dev(&self, path: &CStr) -> Option<&D> {
+        self.open.get(path).map(|s| &s.dev)
+    }
+
+    fn generation(&self, path: &CStr) -> Option<u64> {
+        self.open.get(path).map(|s| s.generation)
+    }
+
+    /// A newly opened handle for `path`, with a new generation. One already open there is dropped
+    /// first (`Hid::acquire` only opens when none is).
+    fn open(&mut self, path: &CStr, dev: D) -> u64 {
+        self.drop_handle(path);
+        let generation = GENERATIONS.fetch_add(1, Ordering::Relaxed) + 1;
+        self.open.insert(path.to_owned(), Session { dev, read_running: false, write_running: false, generation });
+        generation
+    }
+
+    fn read_left_running(&mut self, path: &CStr, running: bool) {
+        if let Some(s) = self.open.get_mut(path) {
+            s.read_running = running;
+        }
+    }
+
+    fn write_left_running(&mut self, path: &CStr) {
+        if let Some(s) = self.open.get_mut(path) {
+            s.write_running = true;
+        }
+    }
+
+    /// Forget the handle: close it, or park it when an I/O is pending on it.
+    fn drop_handle(&mut self, path: &CStr) {
+        if let Some(s) = self.open.remove(path) {
+            if s.busy() {
+                self.parked.push(s.dev);
             }
         }
+    }
+}
+
+impl<D> Drop for Sessions<D> {
+    fn drop(&mut self) {
+        for (_, s) in self.open.drain() {
+            if s.busy() {
+                std::mem::forget(s.dev);
+            }
+        }
+        for dev in self.parked.drain(..) {
+            std::mem::forget(dev);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    type Log = Rc<RefCell<Vec<&'static str>>>;
+
+    /// A handle that notes when it is closed (dropped).
+    struct Probe {
+        name: &'static str,
+        log: Log,
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            self.log.borrow_mut().push(self.name);
+        }
+    }
+
+    fn probe(name: &'static str, log: &Log) -> Probe {
+        Probe { name, log: Rc::clone(log) }
+    }
+
+    fn closed(log: &Log) -> Vec<&'static str> {
+        log.borrow().clone()
+    }
+
+    #[test]
+    fn a_handle_that_replaces_a_parked_one_has_no_read_pending() {
+        let log = Log::default();
+        let mut s = Sessions::default();
+        s.open(c"p", probe("first", &log));
+        s.read_left_running(c"p", true); // a read timed out: hidapi left it running
+        s.drop_handle(c"p");
+        assert_eq!(closed(&log), Vec::<&str>::new(), "parked, not closed");
+        assert_eq!(s.parked.len(), 1);
+        s.open(c"p", probe("second", &log));
+        s.drop_handle(c"p");
+        assert_eq!(closed(&log), ["second"], "nothing was pending on the new handle, so it is closed at once");
+        assert_eq!(s.parked.len(), 1);
+    }
+
+    // test/hid-session.test.js: "session: a failed write closes the handle only when no read is
+    // pending on it".
+    #[test]
+    fn a_failed_write_closes_the_handle_only_when_no_read_is_pending_on_it() {
+        let log = Log::default();
+        let mut s = Sessions::default();
+        s.open(c"quiet", probe("quiet", &log));
+        s.read_left_running(c"quiet", true);
+        s.drop_handle(c"quiet");
+        assert!(closed(&log).is_empty(), "a read may still be pending");
+
+        s.open(c"idle", probe("idle", &log));
+        s.read_left_running(c"idle", true);
+        s.read_left_running(c"idle", false); // the last read came back with data: nothing pending
+        s.drop_handle(c"idle");
+        assert_eq!(closed(&log), ["idle"]);
+    }
+
+    #[test]
+    fn a_write_that_timed_out_keeps_its_handle_open() {
+        let log = Log::default();
+        let mut s = Sessions::default();
+        s.open(c"w", probe("w", &log));
+        s.write_left_running(c"w");
+        s.read_left_running(c"w", false); // a read coming back says nothing about the write
+        s.drop_handle(c"w");
+        assert!(closed(&log).is_empty());
+        assert_eq!(s.parked.len(), 1);
+        // Calls on paths that aren't open change nothing.
+        s.write_left_running(c"none");
+        s.read_left_running(c"none", true);
+        s.drop_handle(c"none");
+        assert!(s.open.is_empty());
+    }
+
+    #[test]
+    fn hidapi_write_failures_that_leave_the_write_running() {
+        let timed_out = HidError::HidApiError {
+            message: "hid_write/WaitForSingleObject: (0x000003E5) Overlapped I/O operation is in progress.".into(),
+        };
+        assert!(write_left_running(&timed_out));
+        let refused = HidError::HidApiError { message: "WriteFile: (0x00000057) The parameter is incorrect.".into() };
+        assert!(!write_left_running(&refused));
+        assert!(!write_left_running(&HidError::HidApiErrorEmpty));
+    }
+
+    #[test]
+    fn dropping_parks_the_busy_handles_and_closes_the_rest() {
+        let log = Log::default();
+        let mut s = Sessions::default();
+        s.open(c"reading", probe("reading", &log));
+        s.read_left_running(c"reading", true);
+        s.open(c"writing", probe("writing", &log));
+        s.write_left_running(c"writing");
+        s.open(c"idle", probe("idle", &log));
+        s.open(c"parked", probe("parked", &log));
+        s.read_left_running(c"parked", true);
+        s.drop_handle(c"parked");
+        drop(s);
+        assert_eq!(closed(&log), ["idle"], "only the handle with nothing pending is closed");
+    }
+
+    #[test]
+    fn every_open_gets_a_new_generation() {
+        let log = Log::default();
+        let mut s = Sessions::default();
+        assert_eq!(s.generation(c"a"), None);
+        let a1 = s.open(c"a", probe("a1", &log));
+        assert_eq!(s.generation(c"a"), Some(a1));
+        let b = s.open(c"b", probe("b", &log));
+        assert_ne!(a1, b);
+        assert_eq!(s.generation(c"a"), Some(a1), "unchanged while the handle stays open");
+        s.drop_handle(c"a");
+        assert_eq!(s.generation(c"a"), None);
+        let a2 = s.open(c"a", probe("a2", &log));
+        assert!(a2 > a1);
+        // Opening over an open handle replaces it (closing the idle one) with a new number.
+        let a3 = s.open(c"a", probe("a3", &log));
+        assert!(a3 > a2);
+        assert_eq!(closed(&log), ["a1", "a2"]);
+        // Never given twice in the process, not even by another `Sessions`.
+        let mut other = Sessions::default();
+        let elsewhere = other.open(c"a", probe("elsewhere", &log));
+        assert!(![a1, a2, a3, b].contains(&elsewhere));
+    }
+
+    /// On this PC's DualSense (054c:0ce6), the first question of the inspector's sweep: feature
+    /// report 1 in an 8-byte buffer, which its gamepad collection refuses. The keeping variant
+    /// leaves the handle open; session.js's drops it.
+    #[test]
+    #[ignore = "needs the DualSense connected"]
+    fn a_refused_feature_report_keeps_or_drops_the_handle() {
+        let mut hid = Hid::new().unwrap();
+        let Some(path) = hid
+            .list()
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.vendor_id == 0x054c && d.product_id == 0x0ce6)
+            .flat_map(|d| d.channels)
+            .find(|c| c.usage_page == 0x01 && c.usage == 0x05)
+            .map(|c| c.path)
+        else {
+            eprintln!("no DualSense connected");
+            return;
+        };
+        hid.acquire(&path).unwrap();
+        let generation = hid.generation(&path);
+        let refused = hid.get_feature_report_keeping_handle(&path, 1, 8);
+        println!("feature report 1, 8 bytes: {refused:?}");
+        if refused.is_err() {
+            assert_eq!(hid.generation(&path), generation, "kept");
+            assert!(hid.get_feature_report(&path, 1, 8).is_err());
+            assert_eq!(hid.generation(&path), None, "dropped");
+        }
+    }
+
+    /// The new handle API on this PC's hardware, sending only what the MCHOSE reader itself sends:
+    /// M HUB's battery request (55 65 01, padded to 64 bytes) on the V9 Turbo+ dongle's 0xFF90
+    /// collection, written on a handle of its own while the long-lived handle listens. Run with
+    /// `cargo test -p hub-core -- --ignored own_handle`.
+    #[test]
+    #[ignore = "needs the MCHOSE V9 Turbo+ dongle (3837:600a)"]
+    fn own_handle_write_on_the_mchose_dongle() {
+        let mut hid = Hid::new().unwrap();
+        let Some(path) = hid
+            .list()
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.vendor_id == 0x3837 && d.product_id == 0x600a)
+            .flat_map(|d| d.channels)
+            .find(|c| c.usage_page == 0xff90)
+            .map(|c| c.path)
+        else {
+            eprintln!("no MCHOSE dongle connected");
+            return;
+        };
+        hid.acquire(&path).unwrap();
+        let generation = hid.generation(&path).unwrap();
+        hid.read_queued(&path).unwrap();
+        let mut request = vec![0u8; 64];
+        request[..3].copy_from_slice(&[0x55, 0x65, 0x01]);
+        let started = std::time::Instant::now();
+        let mut own = OwnHandle::open(&path, Duration::from_secs(6)).unwrap();
+        let written = own.write(&request);
+        drop(own);
+        println!("write on its own handle: {written:?} in {:?}", started.elapsed());
+        let mut frames = Vec::new();
+        for _ in 0..20 {
+            let frame = hid.read(&path, 100).unwrap();
+            if !frame.is_empty() {
+                frames.push(frame);
+            }
+        }
+        println!("{} frames on the long-lived handle: {:02x?}", frames.len(), frames.iter().map(|f| &f[..4.min(f.len())]).collect::<Vec<_>>());
+        assert_eq!(hid.generation(&path), Some(generation), "the long-lived handle was left alone");
+        assert!(started.elapsed() < Duration::from_secs(6));
     }
 }

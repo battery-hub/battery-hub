@@ -9,8 +9,11 @@
 //!
 //! The mouse never sends that report by itself, so a calibration scan sees nothing; it answers
 //! HidD_GetInputReport. The Electron app asked through get-input-report.ps1 (node-hid doesn't
-//! expose that call); here it is `Hid::get_input_report` with the same report id and length.
+//! expose that call) and gave the script 6 s; here it is `Hid::get_input_report`, which makes the
+//! same call on a handle of its own like the script, with the same report id, length and time.
 //! Checked on real hardware against the level shown by a direct read.
+
+use std::time::Duration;
 
 use super::Driver;
 use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
@@ -23,6 +26,8 @@ const REPORT_SIZE: usize = 8;
 const BATTERY_USAGE_PAGE: u16 = 0x0c;
 const BATTERY_USAGE: u16 = 0x01;
 const NOT_ANSWERING: &str = "mouse is not answering";
+/// The Electron app stopped get-input-report.ps1 after this long (SCRIPT_TIMEOUT_MS).
+const SCRIPT_TIMEOUT: Duration = Duration::from_millis(6000);
 
 pub struct Elecom;
 
@@ -48,12 +53,13 @@ impl Driver for Elecom {
         d.vendor_id == VENDOR && PRODUCTS.contains(&d.product_id) && battery_channel(d).is_some()
     }
 
-    /// Any failure of the request (the collection won't open, HidD_GetInputReport fails) is "mouse
-    /// is not answering", as every failure of the PowerShell script was in the JS.
+    /// Any failure of the request (the collection won't open, HidD_GetInputReport fails or runs
+    /// past the 6 s) is "mouse is not answering", as every failure of the PowerShell script was in
+    /// the JS.
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
         let ch = battery_channel(d).ok_or_else(|| "battery collection not present on this device".to_string())?;
         let report = hid
-            .get_input_report(ch.path.as_c_str(), REPORT_ID, REPORT_SIZE)
+            .get_input_report(ch.path.as_c_str(), REPORT_ID, REPORT_SIZE, SCRIPT_TIMEOUT)
             .map_err(|_| NOT_ANSWERING.to_string())?;
         parse_report(&report).ok_or_else(|| NOT_ANSWERING.to_string())
     }

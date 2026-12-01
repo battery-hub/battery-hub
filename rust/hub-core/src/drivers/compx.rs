@@ -21,7 +21,10 @@
 //!
 //! The AULA project found a plain write got no answer on battery power, and sends with
 //! HidD_SetOutputReport instead, so that is tried when a plain write gets nothing. The Electron app
-//! ran output-report.ps1 for it; here it is a direct HidD_SetOutputReport with the script's pacing.
+//! ran output-report.ps1 for it, which opened a handle of its own for the control transfers while
+//! the driver kept reading on the session handle; here `Hid::send_output_report` does the same
+//! (a refused report leaves the reading handle, and the replies queued on it, alone), with the
+//! script's pacing and time limit.
 //!
 //! 3554:fa09 also carries mice (issues #244, #190, #82, #116), which speak the VXE mouse frame
 //! instead (kysona.rs).
@@ -146,7 +149,9 @@ pub fn parse_frame(f: &[u8]) -> Option<Parsed> {
 
 /// output-report.ps1: every request with HidD_SetOutputReport, with the script's 60 ms after each.
 /// The script failed when the device couldn't be opened or no report went out, and the Electron app
-/// stopped it after 6 s; any of those was "could not send to device".
+/// stopped it after 6 s; any of those was "could not send to device". Each report goes on a handle
+/// of its own that gives up after those 6 s too (hid.rs OUTPUT_REPORT_LIMIT), so a stuck one ends
+/// the sending about when the script would have been stopped.
 fn send_control(io: &mut impl HidIo, path: &CStr) -> Res<()> {
     let give_up_at = Instant::now() + Duration::from_millis(SCRIPT_TIMEOUT_MS);
     let mut sent = 0;
@@ -159,7 +164,8 @@ fn send_control(io: &mut impl HidIo, path: &CStr) -> Res<()> {
         }
         sleep_ms(REPORT_GAP_MS);
     }
-    if sent == 0 {
+    // Still sending at 6 s, the script was stopped: a failure whatever had gone out.
+    if sent == 0 || Instant::now() >= give_up_at {
         return Err(SEND_FAILED.into());
     }
     Ok(())
