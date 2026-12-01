@@ -45,7 +45,7 @@ pub struct Shared {
     pub windows: Arc<dyn WindowsSource>,
     pub notifier: Mutex<Notifier>,
     pub tray: Mutex<tray::Tray>,
-    pub flyout: Mutex<flyout::Flyout>,
+    pub flyout: flyout::Flyout,
     pub capture_cancelled: Arc<AtomicBool>,
     pub quitting: AtomicBool,
     /// When the hidden main window is freed.
@@ -120,7 +120,7 @@ fn broadcast(app: &AppHandle, card: &Card) {
                 tray.update_device(&h, info);
                 tray.list()
             };
-            s.flyout.lock().unwrap().update(&h, list);
+            s.flyout.update(&h, list);
         });
     }
 }
@@ -138,7 +138,7 @@ fn cards_changed(app: &AppHandle, dropped: Option<&str>) {
                 tray.remove_device(&h, &id);
                 tray.list()
             };
-            s.flyout.lock().unwrap().update(&h, list);
+            s.flyout.update(&h, list);
         });
     }
     let _ = app.emit_to(MAIN, "devices-changed", ());
@@ -240,22 +240,33 @@ fn create_main_window(app: &AppHandle, show: bool) {
     }
 }
 
+/// Opens the main window (tray menu, flyout, a second launch). It may have to build the window,
+/// which must not happen on the main thread (Tauri: building a window in an event handler or a
+/// sync command deadlocks on Windows), so the work runs on a thread of its own.
 fn show_window(app: &AppHandle) {
     *app.state::<Shared>().free_window_at.lock().unwrap() = None;
-    match app.get_webview_window(MAIN) {
-        Some(w) => {
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
+    let app = app.clone();
+    let spawned = std::thread::Builder::new().name("show-window".into()).spawn(move || {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        match app.get_webview_window(MAIN) {
+            Some(w) => {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+            None => create_main_window(&app, true),
         }
-        None => create_main_window(app, true),
+    });
+    if let Err(e) = spawned {
+        applog::error(&format!("open window failed: {e}"));
     }
 }
 
 fn quit_app(app: &AppHandle) {
     let shared = app.state::<Shared>();
     shared.quitting.store(true, Ordering::SeqCst);
-    shared.flyout.lock().unwrap().destroy(app);
+    shared.flyout.destroy(app);
     shared.windows.stop_watching();
     if let Some(watch) = shared.usb_watch.lock().unwrap().take() {
         watch.stop();
@@ -359,7 +370,7 @@ fn devices_remove(app: AppHandle, id: String) -> bool {
         tray.remove_device(&app, &id);
         tray.list()
     };
-    shared.flyout.lock().unwrap().update(&app, list);
+    shared.flyout.update(&app, list);
     restart_poller(&app);
     true
 }
@@ -374,7 +385,7 @@ fn devices_reorder(app: AppHandle, ids: Vec<String>) -> Value {
         tray.set_orders(&app, &saved);
         tray.list()
     };
-    shared.flyout.lock().unwrap().update(&app, list);
+    shared.flyout.update(&app, list);
     devices_object(&saved)
 }
 
@@ -397,7 +408,7 @@ fn devices_set_icon(app: AppHandle, id: String, icon: Option<String>) -> Value {
         tray.set_device_icon(&app, &id, icon);
         tray.list()
     };
-    shared.flyout.lock().unwrap().update(&app, list);
+    shared.flyout.update(&app, list);
     saved.to_value()
 }
 
@@ -530,7 +541,7 @@ fn settings_set(app: AppHandle, patch: Map<String, Value>) -> Value {
             tray.set_sort_mode(&app, &mode);
             tray.list()
         };
-        shared.flyout.lock().unwrap().update(&app, list);
+        shared.flyout.update(&app, list);
     }
     if has("trayMode") {
         let mode = after.get("trayMode").and_then(Value::as_str).unwrap_or("list").to_string();
@@ -633,14 +644,14 @@ async fn support_reply(app: AppHandle, number: Value, text: Value) -> Result<Val
 
 #[tauri::command]
 fn flyout_data(state: State<Shared>) -> Vec<tray::Info> {
-    state.flyout.lock().unwrap().current()
+    state.flyout.current()
 }
 
 #[tauri::command]
 fn flyout_hide(app: AppHandle) {
     let shared = app.state::<Shared>();
     let reduce = shared.setting_bool("reduceMotion");
-    shared.flyout.lock().unwrap().hide(&app, reduce);
+    shared.flyout.hide(&app, reduce);
 }
 
 #[tauri::command]
@@ -725,7 +736,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         windows: windows.clone(),
         notifier: Mutex::new(Notifier::new()),
         tray: Mutex::new(tray::Tray::new("perDevice", show_type, &sort_mode, lang)),
-        flyout: Mutex::new(flyout::Flyout::default()),
+        flyout: flyout::Flyout::default(),
         capture_cancelled: Arc::new(AtomicBool::new(false)),
         quitting: AtomicBool::new(false),
         free_window_at: Mutex::new(None),
@@ -794,7 +805,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 }
-                s.flyout.lock().unwrap().free_if_idle(&h2);
+                s.flyout.free_if_idle(&h2);
             });
         }
     })?;
@@ -854,10 +865,17 @@ fn main() {
         })
         .on_tray_icon_event(|app, event| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = event {
-                let shared = app.state::<Shared>();
-                let reduce = shared.setting_bool("reduceMotion");
-                let list = shared.tray.lock().unwrap().list();
-                shared.flyout.lock().unwrap().toggle(app, rect, list, reduce);
+                // The flyout may have to be built: not on the main thread (see flyout.rs).
+                let app = app.clone();
+                let spawned = std::thread::Builder::new().name("flyout".into()).spawn(move || {
+                    let shared = app.state::<Shared>();
+                    let reduce = shared.setting_bool("reduceMotion");
+                    let list = shared.tray.lock().unwrap().list();
+                    shared.flyout.toggle(&app, rect, list, reduce);
+                });
+                if let Err(e) = spawned {
+                    applog::error(&format!("flyout failed: {e}"));
+                }
             }
         })
         .setup(setup)

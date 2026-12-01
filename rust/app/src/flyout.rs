@@ -1,7 +1,18 @@
 //! The small glass panel above the tray (port of src/main/flyout.js). Built on the first click and
 //! hidden rather than closed, so the next clicks open it at once; a minute after it was last open
 //! it is freed, and the click after that builds it again.
+//!
+//! Two rules keep the app from freezing (a WebView2 window is built by pumping the main thread):
+//! - `toggle` builds the window, so it must not run on the main thread: the tray click hands it
+//!   to a thread of its own (Tauri: building a window in an event handler or a sync command
+//!   deadlocks on Windows).
+//! - The panel's own state sits behind a short lock that is never held during a window call, so
+//!   the main thread (its blur handler, a device update) never waits on a thread that is waiting
+//!   for the main thread.
+//! - A new panel is shown once its page has loaded (Electron's ready-to-show): shown earlier, the
+//!   page misses the open event and Windows may hide the half-built window again.
 
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use tauri::window::{Effect, EffectsBuilder};
@@ -18,31 +29,59 @@ const EDGE: f64 = 12.0;
 pub const FREE_AFTER: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
-pub struct Flyout {
+struct State {
     items: Vec<Info>,
     hidden_at: Option<Instant>,
     /// When it was hidden last, for freeing it a minute later.
     free_at: Option<Instant>,
+    /// The page has loaded (it listens for the open event).
+    ready: bool,
+    /// An open waiting for the page to load (with motion or not).
+    pending: Option<bool>,
+}
+
+#[derive(Default)]
+pub struct Flyout {
+    state: Mutex<State>,
+    /// One build or show at a time (two quick clicks).
+    opening: Mutex<()>,
 }
 
 impl Flyout {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn current(&self) -> Vec<Info> {
-        self.items.clone()
+        self.state().items.clone()
     }
 
     /// Devices come in the cards' order (tray.list()).
-    pub fn update(&mut self, app: &AppHandle, devices: Vec<Info>) {
-        self.items = devices;
+    pub fn update(&self, app: &AppHandle, devices: Vec<Info>) {
+        let items = {
+            let mut s = self.state();
+            s.items = devices;
+            s.items.clone()
+        };
         if app.get_webview_window(LABEL).is_some() {
-            let _ = app.emit_to(LABEL, "flyout-data", &self.items);
+            let _ = app.emit_to(LABEL, "flyout-data", &items);
         }
     }
 
-    pub fn toggle(&mut self, app: &AppHandle, tray_rect: Rect, devices: Vec<Info>, reduce_motion: bool) {
-        // Clicking the tray icon while open blurs the panel first; don't reopen on that same click.
-        if self.hidden_at.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
-            return;
-        }
+    /// Show the panel above the tray icon (or leave it, right after a blur). Builds the window
+    /// when needed, so never call this on the main thread.
+    pub fn toggle(&self, app: &AppHandle, tray_rect: Rect, devices: Vec<Info>, reduce_motion: bool) {
+        let _one = self.opening.lock().unwrap_or_else(|e| e.into_inner());
+        let items = {
+            let mut s = self.state();
+            // Clicking the tray icon while open blurs the panel first; don't reopen on that click.
+            if s.hidden_at.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
+                return;
+            }
+            s.items = devices;
+            s.free_at = None;
+            s.items.clone()
+        };
         let win = match app.get_webview_window(LABEL) {
             Some(w) => w,
             None => match create(app) {
@@ -53,51 +92,86 @@ impl Flyout {
                 }
             },
         };
-        self.update(app, devices);
-        place(app, &win, tray_rect, self.items.len());
-        self.free_at = None;
-        let _ = app.emit_to(LABEL, "flyout-open", !reduce_motion);
-        let _ = win.show();
-        let _ = win.set_focus();
+        place(app, &win, tray_rect, items.len());
+        let now = {
+            let mut s = self.state();
+            if !s.ready {
+                s.pending = Some(reduce_motion);
+            }
+            s.ready
+        };
+        if now {
+            open(app, &win, &items, reduce_motion);
+        }
+    }
+
+    /// The page has loaded: an open that waited for it happens now.
+    fn page_ready(&self, app: &AppHandle, win: &WebviewWindow) {
+        let (pending, items) = {
+            let mut s = self.state();
+            s.ready = true;
+            (s.pending.take(), s.items.clone())
+        };
+        if let Some(reduce_motion) = pending {
+            open(app, win, &items, reduce_motion);
+        }
     }
 
     /// Hide it (on blur, Escape or a click on a row). With motion on, the page plays its exit first.
-    pub fn hide(&mut self, app: &AppHandle, reduce_motion: bool) {
+    pub fn hide(&self, app: &AppHandle, reduce_motion: bool) {
         let Some(win) = app.get_webview_window(LABEL) else { return };
         if !win.is_visible().unwrap_or(false) {
             return;
         }
-        self.hidden_at = Some(Instant::now());
-        self.free_at = Some(Instant::now() + FREE_AFTER);
+        {
+            let mut s = self.state();
+            s.hidden_at = Some(Instant::now());
+            s.free_at = Some(Instant::now() + FREE_AFTER);
+        }
         if reduce_motion {
             let _ = win.hide();
             return;
         }
         let _ = app.emit_to(LABEL, "flyout-close", ());
-        let w = win.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(EXIT_MS));
-            let _ = w.hide();
+            let _ = win.hide();
         });
     }
 
     /// Free a flyout hidden for a minute (its page holds memory). Called from a timer.
-    pub fn free_if_idle(&mut self, app: &AppHandle) {
-        if self.free_at.is_some_and(|t| Instant::now() >= t) {
-            self.free_at = None;
+    pub fn free_if_idle(&self, app: &AppHandle) {
+        let due = {
+            let mut s = self.state();
+            let due = s.free_at.is_some_and(|t| Instant::now() >= t);
+            if due {
+                s.free_at = None;
+            }
+            due
+        };
+        if due {
             if let Some(win) = app.get_webview_window(LABEL) {
                 if !win.is_visible().unwrap_or(false) {
+                    self.state().ready = false;
                     let _ = win.destroy();
                 }
             }
         }
     }
 
-    pub fn destroy(&mut self, app: &AppHandle) {
+    pub fn destroy(&self, app: &AppHandle) {
+        self.state().ready = false;
         if let Some(win) = app.get_webview_window(LABEL) {
             let _ = win.destroy();
         }
     }
+}
+
+fn open(app: &AppHandle, win: &WebviewWindow, items: &[Info], reduce_motion: bool) {
+    let _ = app.emit_to(LABEL, "flyout-data", items);
+    let _ = app.emit_to(LABEL, "flyout-open", !reduce_motion);
+    let _ = win.show();
+    let _ = win.set_focus();
 }
 
 fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
@@ -116,13 +190,19 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .effects(EffectsBuilder::new().effect(Effect::Acrylic).build())
         .initialization_script(crate::BRIDGE)
         .initialization_script(crate::THEME)
+        .on_page_load(|win, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                let app = win.app_handle().clone();
+                app.state::<crate::Shared>().flyout.page_ready(&app, &win);
+            }
+        })
         .build()?;
     let handle = app.clone();
     win.on_window_event(move |event| {
         if let tauri::WindowEvent::Focused(false) = event {
             let state = handle.state::<crate::Shared>();
-            let reduce = state.store.lock().unwrap().setting_bool("reduceMotion");
-            state.flyout.lock().unwrap().hide(&handle, reduce);
+            let reduce = state.setting_bool("reduceMotion");
+            state.flyout.hide(&handle, reduce);
         }
     });
     Ok(win)
