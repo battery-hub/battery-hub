@@ -739,6 +739,26 @@ mod tests {
         assert_eq!(parse(g733, &pad(&[0x11, 0xff, 0x08, 0x0a, 0x0f, 0xa0, 0x03], 20)), fields(87, true, 4000));
     }
 
+    // test/protocols.test.js 'Logitech headsets convert voltage through the model curve'
+    #[test]
+    fn logitech_headsets_convert_voltage_through_the_model_curve() {
+        let g733 = &entry(0x046d, 0x0ab5).steps[0];
+        let at = |mv: u32, state: u8| parse(g733, &pad(&[0x11, 0xff, 8, 0x0a, (mv >> 8) as u8, (mv & 0xff) as u8, state], 20));
+        assert_eq!(at(4100, 1), fields(100, false, 4100));
+        assert_eq!(at(3750, 1), fields(40, false, 3750));
+        assert_eq!(at(3750, 3).unwrap().fields().unwrap().charging, Some(true));
+        assert_eq!(at(3000, 1), Some(OFFLINE));
+        assert_eq!(parse(g733, &[0x11, 0xff, 8, 0x0a, 0x0f, 0xa0]), None, "a short frame");
+    }
+
+    // test/protocols.test.js 'mice on the Compx receiver chip use the VXE protocol, other chips with
+    // the same name do not': the NearLink layout of 373b:108b is not kysona's
+    #[test]
+    fn atk_nearlink_layout_is_not_routed_to_kysona() {
+        let d = test_device(0x373b, 0x108b, "", &[(1, 2), (1, 6), (0xffb1, 1), (0xffb2, 1)]);
+        assert_ne!(crate::drivers::detect(&d).map(|drv| drv.id()), Some("kysona"));
+    }
+
     // test/protocols.test.js 'Logitech G535 tries the HID++ collection first, then the media-key one'
     #[test]
     fn g535_tries_hidpp_first_then_media_keys() {
