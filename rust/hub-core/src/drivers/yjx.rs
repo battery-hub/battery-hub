@@ -1,20 +1,521 @@
-//! STUB: port of src/main/hid/drivers/yjx.js (upgrade-electron branch). Replace this file.
+//! Mice on YJX-chip receivers (issues #85, #112, #157), ported from src/main/hid/drivers/yjx.js.
+//! Read the way MCHOSE's "gmouse" web driver (mchose.com.cn/gmouse, getBatteryInfo) reads its
+//! G-series mice on the same platform. MCHOSE's M HUB lists one of these receivers, a8a5:2255, by
+//! name. The driver opens the collection 0xFF01/0x0010 and writes an unnumbered 64-byte report:
+//!
+//! ```text
+//! 55 30 a5 0b 2e 01 01 01 00 ...      read battery
+//! reply aa 30 .. .. .. .. .. .. <level> <charging>
+//! ```
+//!
+//! VGN's YJX mice and receivers (its web driver lists them on 0xFF01/0x0010, type "yongjiaxin"):
+//! the Dragonfly Y2 and F1 V2 families, cable and receiver, and the Dragonfly3 SE under MCHOSE's
+//! 3837:4042. VGN's own driver asks `55 30 00 ...`, tried when the MCHOSE form gets no answer.
+//!
+//! The receiver keeps returning its last battery reading after the mouse switches off, so a G3 A
+//! is first asked whether its mouse is online (`55 ed`).
 
-use crate::drivers::Driver;
-use crate::{Hid, LogicalDevice, Profile, Reading, Res};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use super::exchange::exchange;
+use super::Driver;
+use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
 pub struct Yjx;
+
+/// The YJX receivers' own vendor ids.
+const VENDORS: [u16; 4] = [0xa8a4, 0xa8a5, 0xa8a6, 0x249a];
+/// Vendor ids that make a "G3 A" product an MCHOSE one without the name saying so.
+const MCHOSE_VENDORS: [u16; 3] = [0x3837, 0xa8a4, 0xa8a5];
+const VGN: u16 = 0x391d;
+/// VGN's YJX ids: the Dragonfly Y2 and F1 V2 families, cable and receiver.
+const VGN_YJX: [u16; 12] = [0x1001, 0x1a01, 0x1003, 0x1a03, 0x100a, 0x1a09, 0x100b, 0x1a0a, 0x1017, 0x1a14, 0x1019, 0x1a16];
+/// VGN's Dragonfly3 SE, under MCHOSE's vendor id.
+const VGN_ON_MCHOSE: (u16, u16) = (0x3837, 0x4042);
+const PAGE: u16 = 0xff01;
+const USAGE: u16 = 0x10;
+/// Report id 0 and the 64-byte report.
+const FRAME: usize = 65;
+/// exchange.js's default timeout.
+const EXCHANGE_TIMEOUT_MS: u64 = 1500;
+const OFF: &str = "mouse is off";
+
+const fn padded(head: &[u8]) -> [u8; FRAME] {
+    let mut out = [0u8; FRAME];
+    let mut i = 0;
+    while i < head.len() {
+        out[i] = head[i];
+        i += 1;
+    }
+    out
+}
+
+/// gmouse's battery request, after report id 0.
+pub const REQUEST: [u8; FRAME] = padded(&[0x00, 0x55, 0x30, 0xa5, 0x0b, 0x2e, 0x01, 0x01, 0x01]);
+/// VGN's form of it.
+pub const VGN_REQUEST: [u8; FRAME] = padded(&[0x00, 0x55, 0x30]);
+/// "Is the mouse online?", asked of a G3 A first.
+pub const STATUS_REQUEST: [u8; FRAME] = padded(&[0x00, 0x55, 0xed]);
+
+/// JS `\s`, which differs from the regex crate's Unicode `\s` in U+FEFF (JS only) and U+0085 (Rust
+/// only).
+const JS_SPACE: &str = r"[\t\n\x0B\x0C\r \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}]";
+/// JS `/mchose|迈从/i`. Without the u flag JS folds case on ASCII only.
+static MCHOSE_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u:mchose)|迈从").unwrap());
+/// JS `/\bg3\s*a\b/i`, whose `\b` sees ASCII word characters only.
+static G3A_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?i-u:\bg3){JS_SPACE}*(?i-u:a\b)")).unwrap());
+
+fn channel_of(d: &LogicalDevice) -> Option<&Channel> {
+    d.channels.iter().find(|c| c.usage_page == PAGE && c.usage == USAGE)
+}
+
+/// G3 A revisions share Gmouse, but can have different receiver product ids, so they are known by
+/// the model in the name, on an MCHOSE vendor id or with MCHOSE (迈从) in the names.
+fn is_g3a(d: &LogicalDevice) -> bool {
+    let mchose = MCHOSE_VENDORS.contains(&d.vendor_id) || MCHOSE_NAME.is_match(&format!("{} {}", d.manufacturer, d.product));
+    mchose && G3A_NAME.is_match(&d.product)
+}
+
+fn is_vgn_yjx(d: &LogicalDevice) -> bool {
+    (d.vendor_id == VGN && VGN_YJX.contains(&d.product_id)) || (d.vendor_id, d.product_id) == VGN_ON_MCHOSE
+}
+
+/// The answer to the online question: `Some(true)` online, `Some(false)` off, `None` for any other
+/// frame.
+pub fn parse_status(f: &[u8]) -> Option<bool> {
+    if f.len() < 9 || f[0] != 0xaa || f[1] != 0xed || (f[8] != 1 && f[8] != 2) {
+        return None;
+    }
+    Some(f[8] == 2)
+}
+
+/// What a battery answer says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply {
+    Level(Reading),
+    /// Level 0 or above 100 (JS `{ offline: true }`).
+    Offline,
+}
+
+/// `aa 30 .. <level> <charging>`: a reading, `Offline` for a level of 0 or above 100, or `None` for
+/// any other frame. Only a charging byte of 1 means charging.
+pub fn parse_reply(f: &[u8]) -> Option<Reply> {
+    if f.len() < 10 || f[0] != 0xaa || f[1] != 0x30 {
+        return None;
+    }
+    if f[8] == 0 || f[8] > 100 {
+        return Some(Reply::Offline);
+    }
+    Some(Reply::Level(Reading::new(f[8], f[9] == 1)))
+}
+
+/// The request without its trailing zeros. Some receivers take a shorter output report on this
+/// collection (NACODEX a8a4/a8a5:2167, issues #296, #298, #299), and Windows refuses a longer one
+/// with "Cannot write". A shorter one is padded to the collection's own length by hidapi.
+pub fn trimmed(request: &[u8]) -> Vec<u8> {
+    let end = request.iter().rposition(|b| *b != 0).map_or(request.len(), |i| i + 1);
+    request[..end].to_vec()
+}
+
+/// exchange.js `exchange(channel, request, accept)` with its default timeout, behind a trait so
+/// the tests can play the receiver, as the JS test stubs `exchange.exchange`.
+trait Link {
+    fn exchange<T>(&mut self, request: &[u8], accept: fn(&[u8]) -> Option<T>) -> Res<T>;
+}
+
+struct HidLink<'a> {
+    hid: &'a mut Hid,
+    channel: &'a Channel,
+}
+
+impl Link for HidLink<'_> {
+    fn exchange<T>(&mut self, request: &[u8], accept: fn(&[u8]) -> Option<T>) -> Res<T> {
+        exchange(self.hid, self.channel, request, accept, EXCHANGE_TIMEOUT_MS)
+    }
+}
+
+/// Ask for the battery; a refused write is sent again in its short form.
+fn ask(link: &mut impl Link, request: &[u8]) -> Res<Reply> {
+    match link.exchange(request, parse_reply) {
+        Err(e) if e.to_ascii_lowercase().contains("cannot write") => link.exchange(&trimmed(request), parse_reply),
+        other => other,
+    }
+}
+
+/// readBattery after the channel check: silence becomes "mouse is not answering", an offline answer
+/// "mouse is off".
+fn read(link: &mut impl Link, d: &LogicalDevice) -> Res<Reading> {
+    let reply = ask_battery(link, d).map_err(|e| if e.starts_with("timeout") { "mouse is not answering".to_string() } else { e })?;
+    match reply {
+        Reply::Offline => Err(OFF.into()),
+        Reply::Level(reading) => Ok(reading),
+    }
+}
+
+/// The JS `try` block of readBattery: the G3 A's online question, then the battery request (VGN's
+/// form too for VGN's mice when the first gets no answer).
+fn ask_battery(link: &mut impl Link, d: &LogicalDevice) -> Res<Reply> {
+    if is_g3a(d) {
+        // Receivers that only answer the battery command can still provide a reading.
+        let online = match link.exchange(&STATUS_REQUEST, parse_status) {
+            Ok(online) => Some(online),
+            Err(e) if e.starts_with("timeout") => None,
+            Err(e) => return Err(e),
+        };
+        if online == Some(false) {
+            return Err(OFF.into());
+        }
+    }
+    match ask(link, &REQUEST) {
+        Err(e) if e.starts_with("timeout") && is_vgn_yjx(d) => ask(link, &VGN_REQUEST),
+        other => other,
+    }
+}
 
 impl Driver for Yjx {
     fn id(&self) -> &'static str {
         "yjx"
     }
 
-    fn matches(&self, _device: &LogicalDevice) -> bool {
-        false
+    fn matches(&self, d: &LogicalDevice) -> bool {
+        (VENDORS.contains(&d.vendor_id) || is_g3a(d) || is_vgn_yjx(d)) && channel_of(d).is_some()
     }
 
-    fn read_battery(&self, _hid: &mut Hid, _device: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
-        Err("not ported yet".into())
+    fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
+        let channel = channel_of(d).ok_or_else(|| "no command channel".to_string())?;
+        read(&mut HidLink { hid, channel }, d)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::test_device;
+    use crate::drivers::detect;
+    use crate::drivers::exchange::TIMEOUT;
+    use crate::hid::ERR_WRITE;
+
+    fn level(capacity: u8, charging: bool) -> Option<Reply> {
+        Some(Reply::Level(Reading::new(capacity, charging)))
+    }
+
+    #[test]
+    fn yjx_receivers_answer_the_gmouse_battery_request_on_0xff01_0x0010() {
+        assert_eq!(REQUEST[..9], [0x00, 0x55, 0x30, 0xa5, 0x0b, 0x2e, 0x01, 0x01, 0x01]);
+        assert_eq!(REQUEST.len(), 65);
+        assert!(REQUEST[9..].iter().all(|b| *b == 0));
+        assert_eq!(parse_reply(&[0xaa, 0x30, 0, 0, 0, 0, 0, 0, 70, 1]), level(70, true));
+        assert_eq!(parse_reply(&[0xaa, 0xfa, 0, 0, 0, 0, 0, 0, 70, 1]), None);
+        let a8a5 = test_device(0xa8a5, 0x2255, "", &[(1, 2), (0xffa5, 0x88), (0xff01, 0x10)]);
+        assert_eq!(detect(&a8a5).map(|d| d.id()), Some("yjx"));
+        let a249a = test_device(0x249a, 0x5c2f, "", &[(1, 2), (0xff01, 0x10)]);
+        assert_eq!(detect(&a249a).map(|d| d.id()), Some("yjx"));
+    }
+
+    #[test]
+    fn battery_answers() {
+        assert_eq!(parse_reply(&[0xaa, 0x30, 0, 0, 0, 0, 0, 0, 100, 0]), level(100, false));
+        assert_eq!(parse_reply(&[0xaa, 0x30, 0, 0, 0, 0, 0, 0, 50, 2]), level(50, false)); // only 1 is charging
+        assert_eq!(parse_reply(&[0xaa, 0x30, 0, 0, 0, 0, 0, 0, 0, 0]), Some(Reply::Offline));
+        assert_eq!(parse_reply(&[0xaa, 0x30, 0, 0, 0, 0, 0, 0, 101, 0]), Some(Reply::Offline));
+        assert_eq!(parse_reply(&[0xaa, 0x30, 0, 0, 0, 0, 0, 0, 70]), None); // too short
+        assert_eq!(parse_reply(&[0x55, 0x30, 0, 0, 0, 0, 0, 0, 70, 1]), None);
+        assert_eq!(parse_reply(&[]), None);
+    }
+
+    fn g3a(fields: impl FnOnce(&mut LogicalDevice)) -> LogicalDevice {
+        let mut d = test_device(0x3837, 0x9999, "MCHOSE G3 A", &[(1, 2), (0xff01, 0x10)]);
+        fields(&mut d);
+        d
+    }
+
+    #[test]
+    fn g3_a_revisions_use_gmouse_by_branded_model_name_on_the_vendor_channel() {
+        let yes: [(&str, fn(&mut LogicalDevice)); 5] = [
+            ("G3A", |d| d.product = "G3A".into()),
+            ("g3 a Mouse", |d| d.product = "g3 a Mouse".into()),
+            ("MCHOSE / G3A Mouse", |d| {
+                d.vendor_id = 0x9999;
+                d.manufacturer = "MCHOSE".into();
+                d.product = "G3A Mouse".into();
+            }),
+            ("mchose g3a", |d| {
+                d.vendor_id = 0x9999;
+                d.product = "mchose g3a".into();
+            }),
+            ("迈从 / G3 A", |d| {
+                d.vendor_id = 0x9999;
+                d.manufacturer = "迈从".into();
+                d.product = "G3 A".into();
+            }),
+        ];
+        for (name, fields) in yes {
+            assert_eq!(detect(&g3a(fields)).map(|d| d.id()), Some("yjx"), "{name}");
+        }
+        let no: [(&str, fn(&mut LogicalDevice)); 6] = [
+            ("OtherBrand", |d| {
+                d.vendor_id = 0x9999;
+                d.product = "OtherBrand G3A".into();
+                d.manufacturer = "OtherBrand".into();
+            }),
+            ("G3 Ultra", |d| d.product = "MCHOSE G3 Ultra".into()),
+            ("G3AB", |d| d.product = "MCHOSE G3AB".into()),
+            ("no name", |d| d.product = String::new()),
+            ("no vendor channel", |d| d.channels.truncate(1)),
+            ("usage 1", |d| {
+                d.channels.truncate(1);
+                d.channels[0].usage_page = 0xff01;
+                d.channels[0].usage = 1;
+            }),
+        ];
+        for (name, fields) in no {
+            assert!(!Yjx.matches(&g3a(fields)), "{name}");
+        }
+        // MCHOSE's Realtek mice are mchose-mouse's (protocols.test.js), never this driver's.
+        let realtek = g3a(|d| {
+            d.product_id = 0x4150;
+            d.product = "MCHOSE A5 Ultra".into();
+        });
+        assert!(!Yjx.matches(&realtek));
+    }
+
+    #[test]
+    fn the_g3_a_name_follows_js_regex_rules() {
+        assert!(G3A_NAME.is_match("G3\u{feff}A")); // JS \s has U+FEFF
+        assert!(!G3A_NAME.is_match("G3\u{85}A")); // and not U+0085
+        assert!(G3A_NAME.is_match("迈从G3A")); // \b is ASCII-only: 从 is no word character
+        assert!(!G3A_NAME.is_match("G3A_2"));
+        assert!(G3A_NAME.is_match("G3  a-2"));
+        assert!(!MCHOSE_NAME.is_match("MCHOſE")); // no Unicode case folding (ſ is s in Unicode)
+        assert!(MCHOSE_NAME.is_match("by McHose"));
+    }
+
+    #[test]
+    fn vgn_yjx_mice_and_web_driver_ids() {
+        // protocols.test.js
+        assert_eq!(detect(&test_device(0x391d, 0x1a01, "", &[(0xff01, 0x10)])).map(|d| d.id()), Some("yjx"));
+        // webdrivers-2026-11-27.test.js
+        let ff01 = |vendor, product, usage| {
+            let mut d = test_device(vendor, product, "", &[(0xff01, usage)]);
+            d.channels[0].interface = 1;
+            d
+        };
+        assert!(Yjx.matches(&ff01(0x391d, 0x1a09, 0x10)));
+        assert!(Yjx.matches(&ff01(0x3837, 0x4042, 0x10)));
+        assert!(!Yjx.matches(&ff01(0x3837, 0x4042, 0x01)));
+        assert!(!Yjx.matches(&ff01(0x391d, 0x9999, 0x10)));
+        assert!(!Yjx.matches(&ff01(0x3837, 0x4043, 0x10)));
+        // VGN's Dragonfly 3 on the Compx layout is kysona's, never this driver's.
+        assert!(!Yjx.matches(&test_device(0x391d, 0x101d, "", &[(1, 2), (0xff02, 2), (0xff04, 2)])));
+    }
+
+    #[test]
+    fn a_refused_request_is_sent_again_in_its_short_form() {
+        // scan-1129.test.js (NACODEX, issues #296 #298 #299)
+        assert_eq!(trimmed(&REQUEST), [0x00, 0x55, 0x30, 0xa5, 0x0b, 0x2e, 0x01, 0x01, 0x01]);
+        assert!(Yjx.matches(&test_device(0xa8a5, 0x2167, "", &[(0xff01, 0x10)])));
+        assert_eq!(trimmed(&VGN_REQUEST), [0x00, 0x55, 0x30]);
+        assert_eq!(trimmed(&[0, 0, 0]), [0, 0, 0]); // JS: nothing non-zero keeps it whole
+        assert_eq!(trimmed(&[]), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn status_answers() {
+        assert_eq!(parse_status(&[0xaa, 0xed, 0, 0, 0, 0, 0, 0, 2]), Some(true));
+        assert_eq!(parse_status(&[0xaa, 0xed, 0, 0, 0, 0, 0, 0, 1]), Some(false));
+        assert_eq!(parse_status(&[0xaa, 0xed]), None);
+        assert_eq!(parse_status(&[0xaa, 0x30, 0, 0, 0, 0, 0, 0, 2]), None);
+        assert_eq!(parse_status(&[0xaa, 0xed, 0, 0, 0, 0, 0, 0, 255]), None);
+    }
+
+    /// Plays the receiver at the exchange level, like the JS test's stub of `exchange.exchange`:
+    /// records the command byte (`request[2]`), answers the status question per `online`
+    /// (`None` = it times out), and the battery request per `battery`.
+    struct Fake {
+        online: Option<bool>,
+        battery: fn(&[u8]) -> Res<Vec<u8>>,
+        commands: Vec<u8>,
+        requests: Vec<Vec<u8>>,
+    }
+
+    impl Fake {
+        fn new(online: Option<bool>) -> Self {
+            Fake { online, battery: |_| Ok(vec![0xaa, 0x30, 0, 0, 0, 0, 0, 0, 68, 0]), commands: Vec::new(), requests: Vec::new() }
+        }
+    }
+
+    impl Link for Fake {
+        fn exchange<T>(&mut self, request: &[u8], accept: fn(&[u8]) -> Option<T>) -> Res<T> {
+            self.commands.push(request[2]);
+            self.requests.push(request.to_vec());
+            let frame = if request[2] == 0xed {
+                match self.online {
+                    None => return Err(TIMEOUT.into()),
+                    Some(online) => vec![0xaa, 0xed, 0, 0, 0, 0, 0, 0, if online { 2 } else { 1 }],
+                }
+            } else {
+                (self.battery)(request)?
+            };
+            accept(&frame).ok_or_else(|| TIMEOUT.to_string())
+        }
+    }
+
+    #[test]
+    fn g3_a_checks_online_status_before_accepting_a_receiver_battery_cached_while_off() {
+        let device = {
+            let mut d = test_device(0x3837, 0x9999, "G3 A", &[(0xff01, 0x10)]);
+            d.channels[0].path = c"g3a".into();
+            d
+        };
+        let mut fake = Fake::new(Some(false));
+        assert_eq!(read(&mut fake, &device), Err("mouse is off".to_string()));
+        assert_eq!(fake.commands, [0xed]);
+        assert_eq!(fake.requests[0], STATUS_REQUEST);
+
+        let mut fake = Fake::new(Some(true));
+        assert_eq!(read(&mut fake, &device), Ok(Reading::new(68, false)));
+        assert_eq!(fake.commands, [0xed, 0x30]);
+        assert_eq!(fake.requests[1], REQUEST);
+
+        let legacy = {
+            let mut d = device.clone();
+            d.vendor_id = 0xa8a5;
+            d.product_id = 0x2255;
+            d
+        };
+        let mut fake = Fake::new(None);
+        assert_eq!(read(&mut fake, &legacy), Ok(Reading::new(68, false)));
+        assert_eq!(fake.commands, [0xed, 0x30]);
+
+        let receiver = {
+            let mut d = legacy.clone();
+            d.product = "Wireless Receiver".into();
+            d
+        };
+        let mut fake = Fake::new(None);
+        assert_eq!(read(&mut fake, &receiver), Ok(Reading::new(68, false)));
+        assert_eq!(fake.commands, [0x30]);
+    }
+
+    fn receiver(vendor_id: u16, product_id: u16) -> LogicalDevice {
+        test_device(vendor_id, product_id, "Wireless Receiver", &[(0xff01, 0x10)])
+    }
+
+    #[test]
+    fn a_write_windows_refuses_is_retried_short() {
+        let mut fake = Fake::new(None);
+        fake.battery = |req| if req.len() > 9 { Err(ERR_WRITE.into()) } else { Ok(vec![0xaa, 0x30, 0, 0, 0, 0, 0, 0, 55, 1]) };
+        assert_eq!(read(&mut fake, &receiver(0xa8a5, 0x2167)), Ok(Reading::new(55, true)));
+        assert_eq!(fake.requests, [REQUEST.to_vec(), trimmed(&REQUEST)]);
+
+        // Refused both ways: the write error is what's reported.
+        let mut fake = Fake::new(None);
+        fake.battery = |_| Err(ERR_WRITE.into());
+        assert_eq!(read(&mut fake, &receiver(0xa8a5, 0x2167)), Err(ERR_WRITE.to_string()));
+        assert_eq!(fake.requests.len(), 2);
+    }
+
+    #[test]
+    fn vgn_mice_get_vgn_s_request_when_gmouse_s_gets_no_answer() {
+        let mut fake = Fake::new(None);
+        fake.battery = |req| if req[3] == 0xa5 { Err(TIMEOUT.into()) } else { Ok(vec![0xaa, 0x30, 0, 0, 0, 0, 0, 0, 81, 0]) };
+        assert_eq!(read(&mut fake, &receiver(0x391d, 0x1a01)), Ok(Reading::new(81, false)));
+        assert_eq!(fake.requests, [REQUEST.to_vec(), VGN_REQUEST.to_vec()]);
+
+        // Others don't, and silence means the mouse is not answering.
+        let mut fake = Fake::new(None);
+        fake.battery = |req| if req[3] == 0xa5 { Err(TIMEOUT.into()) } else { Ok(vec![0xaa, 0x30, 0, 0, 0, 0, 0, 0, 81, 0]) };
+        assert_eq!(read(&mut fake, &receiver(0xa8a5, 0x2255)), Err("mouse is not answering".to_string()));
+        assert_eq!(fake.requests.len(), 1);
+
+        // A VGN mouse that answers neither form.
+        let mut fake = Fake::new(None);
+        fake.battery = |_| Err(TIMEOUT.into());
+        assert_eq!(read(&mut fake, &receiver(0x391d, 0x1a01)), Err("mouse is not answering".to_string()));
+        assert_eq!(fake.requests.len(), 2);
+    }
+
+    #[test]
+    fn an_offline_answer_or_a_failed_status_question() {
+        let mut fake = Fake::new(None);
+        fake.battery = |_| Ok(vec![0xaa, 0x30, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(read(&mut fake, &receiver(0xa8a5, 0x2255)), Err("mouse is off".to_string()));
+
+        // The status question has no short-form retry: its refusal is the error.
+        struct Refusing;
+        impl Link for Refusing {
+            fn exchange<T>(&mut self, _request: &[u8], _accept: fn(&[u8]) -> Option<T>) -> Res<T> {
+                Err(ERR_WRITE.into())
+            }
+        }
+        let g3a = test_device(0x3837, 0x9999, "G3 A", &[(0xff01, 0x10)]);
+        assert_eq!(read(&mut Refusing, &g3a), Err(ERR_WRITE.to_string()));
+    }
+
+    // TEMPORARY differential check of the read flow against the JS (removed before commit).
+    #[test]
+    #[ignore]
+    fn tmp_js_flow_differential() {
+        use serde_json::Value;
+
+        struct Scripted<'a> {
+            script: &'a Value,
+            sent: Vec<Vec<u8>>,
+        }
+        fn kind(r: &[u8]) -> &'static str {
+            if r[2] == 0xed {
+                "status"
+            } else if r.get(3) == Some(&0xa5) {
+                if r.len() == 65 { "full" } else { "fullShort" }
+            } else if r.len() == 65 {
+                "vgn"
+            } else {
+                "vgnShort"
+            }
+        }
+        impl Link for Scripted<'_> {
+            fn exchange<T>(&mut self, request: &[u8], accept: fn(&[u8]) -> Option<T>) -> Res<T> {
+                self.sent.push(request.to_vec());
+                let step = &self.script[kind(request)];
+                if let Some(e) = step.get("error") {
+                    return Err(e.as_str().unwrap().to_string());
+                }
+                let frame: Vec<u8> = step["frame"].as_array().unwrap().iter().map(|b| b.as_u64().unwrap() as u8).collect();
+                accept(&frame).ok_or_else(|| TIMEOUT.to_string())
+            }
+        }
+
+        let path = std::env::var("SINO_YJX_FLOW").unwrap();
+        let cases: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut n = 0;
+        for c in cases.as_array().unwrap() {
+            let dv = &c["device"];
+            let mut d = test_device(
+                dv["vendorId"].as_u64().unwrap() as u16,
+                dv["productId"].as_u64().unwrap() as u16,
+                dv["product"].as_str().unwrap(),
+                &[(0xff01, 0x10)],
+            );
+            d.manufacturer = dv["manufacturer"].as_str().unwrap().to_string();
+            let mut link = Scripted { script: &c["script"], sent: Vec::new() };
+            let got = read(&mut link, &d);
+            let want = if c["error"].is_null() {
+                Ok(Reading::new(c["result"]["capacity"].as_u64().unwrap() as u8, c["result"]["charging"].as_bool().unwrap()))
+            } else {
+                Err(c["error"].as_str().unwrap().to_string())
+            };
+            assert_eq!(got, want, "case {c}");
+            let want_sent: Vec<Vec<u8>> = c["sent"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r.as_array().unwrap().iter().map(|b| b.as_u64().unwrap() as u8).collect())
+                .collect();
+            assert_eq!(link.sent, want_sent, "case {c}");
+            n += 1;
+        }
+        println!("TMPFLOW {n} yjx read flows match");
     }
 }
