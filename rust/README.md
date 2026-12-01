@@ -25,39 +25,41 @@ installed, about 425 MB of memory across 5 processes)
 
 **Order of work**
 
-1. ✅ Device core + tray (this first slice): find devices, read two drivers, one tray icon per device.
-2. Port the rest of the drivers, simplest first. Each driver's parse code gets the same test
-   vectors as the JS tests in `test/`. The big data table (`table.js`) becomes a data file.
-3. Replace the PowerShell / Python / C# helpers with direct Windows calls (input/output reports,
-   serial ports, Bluetooth LE battery, Windows battery API).
-4. Settings file, low-battery alerts, history, start with Windows.
-5. Dashboard and flyout windows in Tauri, reusing `src/renderer`.
-6. Languages, diagnostics report, updater, installer. Then a side-by-side beta with the Electron app.
+1. ✅ Device core + tray.
+2. ✅ Every driver ported from `upgrade-electron` (8edc981), each checked line by line by a
+   second agent, with the JS tests carried over (590 tests). The big table (`table.js`) is in
+   `drivers/table/`.
+3. ✅ PowerShell / Python / C# helpers replaced by direct Windows calls (input/output reports,
+   serial ports, read-only listening, Bluetooth and XInput batteries, Bluetooth LE battery,
+   USB plug-in notifications, the MCHOSE headset listener).
+4. ✅ Settings file, alerts, history, start with Windows.
+5. ✅ Dashboard and flyout windows in Tauri, reusing `src/renderer`; both tray modes.
+6. Languages ✅. Still to do: the diagnostics report ("Check for problems"), updater, installer.
+   Then a side-by-side beta with the Electron app.
 
 ## What works now
 
-- `hub-core`: finds HID devices, groups their collections the same way as `catalog.js`,
-  keeps handles open on one thread (the safe way, see `session.js`).
-- Drivers: **PlayStation** (DualSense, DualSense Edge, DualShock 4 and its adapter, USB and
-  Bluetooth) and **Kysona / VXE** (VXE mice on VXE's own receivers, input-report way).
-- Tray: one icon per device with the same pictures as the Electron app, tooltip with the level,
-  menu with the status, "Refresh now" and "Quit". Polls every 60 seconds.
+Checked on 2026-12-01 on real hardware:
 
-Checked on 2026-12-01 on real hardware, side by side with Electron 2.0.10:
-
-| | Rust preview | Electron app |
+| Device | Rust | How |
 |---|---|---|
-| DualSense (charging) | 65%, charging | 65%, charging |
-| VXE NordicMouse 1K Dongle | 50%, 3892 mV (asleep: "mouse is off") | 50%, 3892 mV (asleep: "mouse is asleep") |
-| Program size | 3.5 MB single .exe | about 370 MB installed |
-| Memory | about 16 MB, 1 process | about 425 MB, 5 processes |
-| One full poll | about 330 ms | |
+| VXE NordicMouse 1K Dongle | 50%, 3854 mV | kysona driver |
+| DualSense | 85%, charging | playstation driver |
+| MCHOSE V9 Turbo+ headset | 20% | built-in listener (no Python) |
+| MX Master 4 (Bluetooth LE) | 95% | Windows battery scan |
 
-Memory will grow when the dashboard window arrives (WebView2), but only while it is open.
+| | Rust | Electron app |
+|---|---|---|
+| Program | 6.1 MB single .exe | about 370 MB installed |
+| Memory | about 38 MB with the window open (plus WebView2) | about 425 MB, 5 processes |
 
-Not yet: every other driver, settings, alerts, history, windows, languages, start with Windows,
-single-instance guard, installer, updater. Windows 11 puts new tray icons in the hidden "^" area
-until you drag them out.
+Drivers without hardware here (Razer, Logitech receivers, Nintendo, the table devices, ...) are
+checked only against the JS tests and the JS code, not on a device. Known, deliberate differences
+from the JS are written in each driver file. One finding for the Electron app: its NVIDIA SHIELD
+request is written byte by byte, which node-hid refuses, so it has never read a SHIELD; the Rust
+port sends it as one report.
+
+Windows 11 puts new tray icons in the hidden "^" area until you drag them out.
 
 ## Build and run
 
