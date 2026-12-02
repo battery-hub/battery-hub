@@ -19,6 +19,15 @@ use crate::{Channel, Hid, LogicalDevice, Receiver, Res};
 const LOGITECH: u16 = 0x046d;
 /// Lightspeed receivers this is known to work on (the G913 TKL / G502 X receiver, #210).
 pub const RECEIVER_PIDS: [u16; 1] = [0xc547];
+/// Lightspeed receivers that hold one device (Linux's hid-logitech-dj lists c539 and c53f as its
+/// gaming receivers). They aren't split: the receiver's card is that one device, so it can ask the
+/// device which unit it is (see hidpp identify), and its cable card joins it (issue #243, G903).
+pub const SINGLE_RECEIVER_PIDS: [u16; 2] = [0xc539, 0xc53f];
+
+/// lightspeed.js `isSingleReceiver`.
+pub fn is_single_receiver(device: &LogicalDevice) -> bool {
+    device.vendor_id == LOGITECH && SINGLE_RECEIVER_PIDS.contains(&device.product_id)
+}
 
 /// The name for a device whose receiver gave none, by its pairing kind.
 fn kind_name(kind: u8) -> Option<&'static str> {

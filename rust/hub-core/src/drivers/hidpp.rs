@@ -324,18 +324,51 @@ pub fn identity_from_info(p: &[u8]) -> Option<String> {
     Some(format!("logi:{}:{}", hex(&p[7..13]), hex(unit)))
 }
 
-/// JS `identify` after the channel lookup. A receiver that isn't split per device (see
-/// lightspeed.rs) says nothing about which of its devices it means.
+/// JS `identifySlots`: where to ask which unit this is. A device split off its receiver lives in
+/// its slot; a receiver that holds one device (c539, c53f) asks its slots like a battery read does,
+/// so the identity is the one of the device whose battery the card shows. Any other receiver card
+/// isn't split per device (see lightspeed.rs) and says nothing about which of its devices it means.
+fn identify_slots(d: &LogicalDevice) -> Vec<u8> {
+    if let Some(r) = d.receiver {
+        return vec![r.slot];
+    }
+    if !is_receiver(d) {
+        return vec![DIRECT];
+    }
+    if crate::drivers::lightspeed::is_single_receiver(d) {
+        RECEIVER_SLOTS.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+/// JS `identify` after the channel lookup: which physical unit this is, so its cable and its
+/// receiver (or receiver slot) share one card. The first slot that answers is the device; a slot
+/// that is silent, off or refuses is skipped, remembering the strongest of those (as findRoute
+/// weighs them), and when none answers that failure is the error, so the poller asks again later.
 fn identify_via(link: &mut dyn Link, d: &LogicalDevice) -> Res<Option<String>> {
-    if d.receiver.is_none() && is_receiver(d) {
+    let slots = identify_slots(d);
+    if slots.is_empty() {
         return Ok(None);
     }
-    let device = d.receiver.map_or(DIRECT, |r| r.slot);
-    let index = feature_index(link, device, DEVICE_INFO, IDENTIFY_ID)?;
-    if index == 0 {
-        return Ok(None);
+    let mut failure: Option<String> = None;
+    for device in slots {
+        let index = match feature_index(link, device, DEVICE_INFO, IDENTIFY_ID) {
+            Ok(index) => index,
+            Err(e) if is_outcome(&e) => {
+                if failure.as_ref().is_none_or(|f| weight(&e) > weight(f)) {
+                    failure = Some(e);
+                }
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if index == 0 {
+            return Ok(None);
+        }
+        return Ok(identity_from_info(&call(link, device, index, 0, &[], IDENTIFY_ID)?));
     }
-    Ok(identity_from_info(&call(link, device, index, 0, &[], IDENTIFY_ID)?))
+    Err(failure.unwrap_or_else(|| "timeout waiting for battery response".into()))
 }
 
 impl Driver for Hidpp {
@@ -828,12 +861,93 @@ mod tests {
         assert!(result.unwrap_err().starts_with("timeout waiting"));
     }
 
+    // test/hidpp-identify 'identify: a receiver card is never asked': a Unifying receiver holds
+    // several devices and isn't split per device.
     #[test]
     fn identify_never_asks_a_receiver_card() {
         let calls = RefCell::new(Vec::new());
-        let receiver_card = logitech("USB Receiver", 0xc539, None);
+        let receiver_card = logitech("USB Receiver", 0xc52b, None);
         assert_eq!(identify_via(&mut keyboard(&calls, &G913_INFO, 0x02, false), &receiver_card), Ok(None));
         assert!(calls.borrow().is_empty());
+    }
+
+    // test/hidpp-identify 'the c547 receiver itself is never asked (its devices are split into
+    // their own cards)'
+    #[test]
+    fn identify_never_asks_the_c547_receiver_itself() {
+        let calls = RefCell::new(Vec::new());
+        let receiver = logitech("USB Receiver", 0xc547, None);
+        assert_eq!(identify_via(&mut keyboard(&calls, &G913_INFO, 0x02, false), &receiver), Ok(None));
+        assert!(calls.borrow().is_empty());
+    }
+
+    /// The single-device Lightspeed receiver of issue #243 (G903): its card is the one mouse on it.
+    fn single_receiver(product_id: u16) -> LogicalDevice {
+        logitech("USB Receiver", product_id, None)
+    }
+
+    // test/hidpp-identify 'a single-device Lightspeed receiver (c539) gives the same identity as
+    // the cable'
+    #[test]
+    fn identify_single_receiver_gives_the_cables_identity() {
+        let calls = RefCell::new(Vec::new());
+        let mut link = keyboard(&calls, &G913_INFO, 0x02, false);
+        assert_eq!(identify_via(&mut link, &cable()), Ok(Some(G913.into())));
+        assert_eq!(identify_via(&mut link, &single_receiver(0xc539)), Ok(Some(G913.into())));
+        let devices: Vec<u8> = calls.borrow().iter().map(|c| c.0).collect();
+        assert_eq!(devices, [0xff, 0xff, 1, 1], "the receiver asks slot 1");
+    }
+
+    // test/hidpp-identify 'a single-device receiver takes the first slot that answers'
+    #[test]
+    fn identify_single_receiver_takes_the_first_slot_that_answers() {
+        let calls = RefCell::new(Vec::new());
+        let inner_calls = RefCell::new(Vec::new());
+        let mut inner = keyboard(&inner_calls, &G913_INFO, 0x02, false);
+        let mut link = fake(|request, accept| {
+            let (device, index, fn_sw) = (request[1], request[2], request[3]);
+            calls.borrow_mut().push(device);
+            if device == 1 {
+                // receiver: unknown device
+                return deliver(accept, &[0x10, device, 0x8f, index, fn_sw, 0x08, 0x00]);
+            }
+            inner.exchange(request, accept)
+        });
+        assert_eq!(identify_via(&mut link, &single_receiver(0xc53f)), Ok(Some(G913.into())));
+        assert_eq!(*calls.borrow(), [1, 2, 2]);
+    }
+
+    // test/hidpp-identify 'a single-device receiver with its device off throws, so it is asked again
+    // later'
+    #[test]
+    fn identify_single_receiver_with_its_device_off_fails() {
+        let mut link = fake(|request, accept| {
+            let (device, index, fn_sw) = (request[1], request[2], request[3]);
+            deliver(accept, &[0x10, device, 0x8f, index, fn_sw, 0x09, 0x00])
+        });
+        let e = identify_via(&mut link, &single_receiver(0xc539)).unwrap_err();
+        assert!(e.starts_with("device is off"), "{e}");
+    }
+
+    // test/hidpp-identify 'a single-device receiver whose device is silent throws'
+    #[test]
+    fn identify_single_receiver_whose_device_is_silent_fails() {
+        let calls = RefCell::new(Vec::new());
+        let e = identify_via(&mut keyboard(&calls, &G913_INFO, 0x02, true), &single_receiver(0xc539)).unwrap_err();
+        assert!(e.starts_with("timeout waiting"), "{e}");
+        assert_eq!(calls.borrow().iter().map(|c| c.0).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6], "every slot is asked");
+    }
+
+    // A failure that isn't how a call ended (the receiver unplugged) stops at once.
+    #[test]
+    fn identify_single_receiver_stops_on_a_channel_failure() {
+        let calls = RefCell::new(0);
+        let mut link = fake(|_, _| {
+            *calls.borrow_mut() += 1;
+            Err("could not read data from device".to_string())
+        });
+        assert_eq!(identify_via(&mut link, &single_receiver(0xc539)), Err("could not read data from device".into()));
+        assert_eq!(*calls.borrow(), 1);
     }
 
     #[test]
