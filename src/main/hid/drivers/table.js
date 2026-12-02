@@ -1080,6 +1080,26 @@ const DEVICES = [
     }],
   },
   {
+    // AJAZZ AJ179 V2 on its 2.4G receiver 249A:5C2F (XCTECH "Wireless-Receiver", issue #112).
+    // The receiver exposes three collections and only MI_02 takes the 32-byte output report; the
+    // other two refuse the write, so the entry names the interface instead of the usage. Report
+    // 0x10 asks for the battery and the receiver echoes it as the report id:
+    //   10 00 01 0B 4E 36 32 34 84 01 11 01 00 5F 01 00 .. 00 E1
+    // byte 13 = percent (seen 13, 48, 56, 81, 91, 93, 95, 97, 100: a real 0-100, not 25s) and
+    // byte 12 bit 0 = charging (0 on battery, 1 on the cable; A/B checked twice on hardware).
+    // Byte 31 is a checksum, and byte 14 is not a charging flag whatever other notes say.
+    // Caveat: with the mouse off or asleep the receiver can still answer 0x10 from the frame it
+    // cached, so a stale level is possible. AJAZZ's own driver only writes settings and never reads
+    // the battery, so there is no other source. Its cable ids are 248A:5C2E / 5D2E / 5E2E.
+    name: 'AJAZZ AJ179 V2', kind: 'mouse', vendorId: 0x249a, productIds: [0x5c2f],
+    channel: { interface: 2 },
+    steps: [{
+      request: pad([0x10], 32),
+      parse: (f) => (f.length < 15 || f[0] !== 0x10 || f[13] < 1 || f[13] > 100 ? null
+        : { capacity: f[13], charging: (f[12] & 1) === 1 }),
+    }],
+  },
+  {
     // Keychron Nape Pro trackball (ZMK) on the Link-KM receiver 3434:d026 or its own cable 0440, from
     // nvalis/nape_pro (docs/protocol-reference.md, checked on a real d026), KeychronNapeBatteryWidget and
     // NapeBar: on the raw HID collection 0xFF60/0x61 (32-byte reports), B2 asks the receiver for its three

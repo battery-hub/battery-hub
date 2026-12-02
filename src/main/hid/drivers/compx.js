@@ -43,6 +43,33 @@ const REQUESTS = [SESSION, ...QUERIES];
 
 const channelOf = (logicalDevice) => logicalDevice.channels.find((c) => c.usagePage === USAGE_PAGE && (c.usage === undefined || c.usage === 2));
 
+// The same 3554:fa09 receiver also carries the Weikav K75, and that keyboard answers a plain
+// GET_FEATURE on its 0xFF04/0x0002 collection: no write, no session, no checksum. Feature report 6,
+// 9 bytes (verified on hardware, 5 of 5 reads identical):
+//   06 00 02 64 64 64 D5 86 27   -> byte 3 = percent (0x64 = 100)
+// It has to be tried before the 0xFF02 session: a K75 exposes 0xFF02 too, but every write there is
+// refused ("Cannot write to hid device", issue #6), so the session path can never work on it.
+// Not known yet: what bytes 4 and 5 hold (they read 100 at full charge) and whether the keyboard
+// reports charging at all, so no charging flag is given.
+const FEATURE_USAGE_PAGE = 0xff04;
+const FEATURE_REPORT_ID = 0x06;
+const FEATURE_LENGTH = 9;
+
+const featureChannelOf = (logicalDevice) => logicalDevice.channels.find((c) => c.usagePage === FEATURE_USAGE_PAGE && (c.usage === undefined || c.usage === 2));
+
+async function readFeature(logicalDevice) {
+  const channel = featureChannelOf(logicalDevice);
+  if (!channel) return null;
+  try {
+    const dev = await session.acquire(channel.path);
+    const f = await session.getFeatureReport(channel.path, dev, FEATURE_REPORT_ID, FEATURE_LENGTH);
+    if (f.length >= 4 && f[0] === FEATURE_REPORT_ID && f[3] >= 1 && f[3] <= 100) return { capacity: f[3] };
+  } catch (_) {
+    // no such feature report here: another keyboard on this receiver, or the collection is gone
+  }
+  return null;
+}
+
 // MCHOSE's K87 (41e4:2001) and G98 Pro (41e4:2004) receivers send the same 13 4A frames (HaloBattery
 // mchose_kb.py from MCHOSE's M HUB, #378 on hardware: 94 % on battery, 50 % charging on the cable).
 const MCHOSE_KB = 0x41e4;
@@ -95,6 +122,8 @@ const mouseReceivers = new Set();
 async function readBattery(logicalDevice) {
   const channel = channelOf(logicalDevice);
   if (!channel) throw new Error('no command channel');
+  const featured = await readFeature(logicalDevice);
+  if (featured) return featured;
   if (mouseReceivers.has(channel.path)) {
     try {
       return await require('./kysona').readMouse(logicalDevice);
@@ -152,4 +181,4 @@ async function readBattery(logicalDevice) {
   throw writeError || controlError || new Error('timeout waiting for battery response');
 }
 
-module.exports = { id: 'compx', matches, readBattery, parseFrame, frame };
+module.exports = { id: 'compx', matches, readBattery, parseFrame, frame, readFeature };
