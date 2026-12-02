@@ -287,8 +287,16 @@ function buildDeviceCard(dev) {
   // A hand-calibrated (generic) device is recalibrated. A supported one can be set up with a scan
   // too: its Add device row only offers Add, and when its built-in reading fails, the scan is how its
   // owner sends the bytes that fix it (issue #92). Windows-read devices have nothing to scan.
-  if (dev.driverId === 'system') recalBtn.remove();
-  else if (dev.driverId !== 'generic') recalBtn.textContent = 'Set up';
+  if (dev.driverId === 'system') {
+    recalBtn.remove();
+  } else {
+    if (dev.driverId !== 'generic') recalBtn.textContent = 'Set up';
+    recalBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      dropdown.hidden = true;
+      await startCalibration(dev.id, dev.product, dev.manufacturer);
+    });
+  }
 
   menuBtn.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -328,14 +336,6 @@ function buildDeviceCard(dev) {
     await window.batteryHub.removeDevice(dev.id);
     refreshDashboard();
   });
-  if (recalBtn.isConnected) {
-    recalBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      dropdown.hidden = true;
-      await startCalibration(dev.id, dev.product, dev.manufacturer);
-    });
-  }
-
   const gaugeFill = el.querySelector('.gauge-fill');
   gaugeFill.style.strokeDasharray = `${GAUGE_CIRCUMFERENCE}`;
 
