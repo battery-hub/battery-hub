@@ -337,11 +337,16 @@ async fn devices_list_live(app: AppHandle) -> Result<Vec<Value>, String> {
                 live.iter()
                     .filter(|d| !d.expanded)
                     .map(|d| {
-                        json!({
+                        let mut v = json!({
                             "id": d.id, "serialNumber": d.serial, "vendorId": d.vendor_id, "productId": d.product_id,
                             "product": d.product, "manufacturer": d.manufacturer, "channelCount": d.channels.len(),
                             "suggestedDriver": drivers::detect(d).map(|x| x.id()),
-                        })
+                        });
+                        // a receiver's device: keyboard or mouse
+                        if let Some(t) = d.device_type {
+                            v["deviceType"] = json!(t);
+                        }
+                        v
                     })
                     .collect()
             })
@@ -399,6 +404,9 @@ fn devices_add(app: AppHandle, payload: Value) -> Value {
         c.product = payload["product"].as_str().map(str::to_string);
         c.manufacturer = payload["manufacturer"].as_str().map(str::to_string);
         c.hidden = false;
+        if let Some(t) = payload["deviceType"].as_str().filter(|t| !t.is_empty()) {
+            c.device_type = Some(t.to_string());
+        }
     });
     restart_poller(&app);
     saved.to_value()

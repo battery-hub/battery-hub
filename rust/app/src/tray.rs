@@ -41,6 +41,7 @@ pub struct Info {
     pub product: Option<String>,
     pub driver_id: Option<String>,
     pub custom_icon: Option<String>,
+    pub device_type: Option<String>,
     pub order: Option<f64>,
 }
 
@@ -59,6 +60,7 @@ impl Info {
             product: card.product.clone(),
             driver_id: card.driver_id.clone(),
             custom_icon: card.custom_icon.clone(),
+            device_type: card.device_type.clone(),
             order: card.order,
         }
     }
@@ -153,7 +155,12 @@ impl Tray {
         if !self.show_type {
             return None;
         }
-        let kind = device_icon_name(info.product.as_deref().unwrap_or(""), info.driver_id.as_deref().unwrap_or(""), info.custom_icon.as_deref());
+        let kind = device_icon_name(
+            info.product.as_deref().unwrap_or(""),
+            info.driver_id.as_deref().unwrap_or(""),
+            info.custom_icon.as_deref(),
+            info.device_type.as_deref(),
+        );
         TRAY_KINDS.contains(&kind.as_str()).then_some(kind)
     }
 
@@ -400,5 +407,28 @@ mod tests {
         assert_eq!(image_file(None, false, false, Some("pen")), "tray-pen-offline.png");
         assert!(images::tray_png("tray-plug-100.png").is_some());
         assert!(images::tray_png("mood-sleep@2x.png").is_some());
+    }
+
+    // test/tray 'the tray picture follows the device type from the receiver'
+    #[test]
+    fn the_tray_picture_follows_the_device_type_from_the_receiver() {
+        let tray = Tray::new("perDevice", true, "urgent", "en");
+        let info = Info {
+            id: "kb".into(),
+            name: "G913 TKL".into(),
+            capacity: Some(80),
+            charging: false,
+            offline: false,
+            off_label: None,
+            read_at: None,
+            product: Some("G913 TKL".into()),
+            driver_id: Some("hidpp".into()),
+            custom_icon: None,
+            device_type: Some("keyboard".into()),
+            order: None,
+        };
+        let kind = tray.kind_of(&info);
+        assert_eq!(image_file(info.capacity, false, false, kind.as_deref()), "tray-keyboard-80.png");
+        assert_eq!(tray.kind_of(&Info { device_type: None, ..info }).as_deref(), Some("mouse"), "the name alone can't tell");
     }
 }

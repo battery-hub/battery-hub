@@ -56,6 +56,9 @@ pub struct LogicalDevice {
     /// The card id this device is read for, when it is another card's device on its cable
     /// (JS `device.savedAs`, see poller.js attemptRead).
     pub saved_as: Option<String>,
+    /// What the device itself says it is, for its icon: a Logitech receiver's pairing kind
+    /// ("keyboard", "mouse"; JS `device.deviceType`), since a short name like "G913 TKL" can't tell.
+    pub device_type: Option<&'static str>,
 }
 
 impl LogicalDevice {
@@ -144,6 +147,7 @@ pub fn group(raw: impl IntoIterator<Item = RawInfo>) -> Vec<LogicalDevice> {
                 receiver: None,
                 expanded: false,
                 saved_as: None,
+                device_type: None,
             });
         }
     }
@@ -167,6 +171,7 @@ pub fn test_device(vendor_id: u16, product_id: u16, product: &str, channels: &[(
         receiver: None,
         expanded: false,
         saved_as: None,
+        device_type: None,
     }
 }
 

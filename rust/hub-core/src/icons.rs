@@ -19,11 +19,15 @@ pub fn icon_for(product: &str, driver_id: &str) -> &'static str {
     if driver_id == "playstation" || p.contains("xbox") {
         return "controller";
     }
-    if driver_id == "kysona" || p.contains("mouse") || looks_like_mouse_model(&p) {
+    if driver_id == "kysona" || p.contains("mouse") || is_mx_mouse(&p) {
         return "mouse";
     }
     if p.contains("keyboard") {
         return "keyboard";
+    }
+    // G502, G903...; a G keyboard says "Keyboard" (G913 TKL), so this comes after it.
+    if is_g_model(&p) {
+        return "mouse";
     }
     if p.contains("controller") || p.contains("gamepad") || p.contains("dualsense") {
         return "controller";
@@ -38,9 +42,15 @@ fn razer_headset(p: &str) -> bool {
     RE.is_match(p)
 }
 
-fn looks_like_mouse_model(p: &str) -> bool {
-    static RE: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"\bmx (master|anywhere)\b|\b(g|gpro) ?\d{3}\b").unwrap());
+/// icons.js `/\bmx (master|anywhere)\b/`.
+fn is_mx_mouse(p: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\bmx (master|anywhere)\b").unwrap());
+    RE.is_match(p)
+}
+
+/// icons.js `/\b(g|gpro) ?\d{3}\b/`: G502, G903, GPRO 500.
+fn is_g_model(p: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b(g|gpro) ?\d{3}\b").unwrap());
     RE.is_match(p)
 }
 
@@ -63,12 +73,16 @@ fn saved_emoji(icon: &str) -> Option<&'static str> {
 const DEVICE_ICONS: [&str; 9] = ["mouse", "keyboard", "headset", "mic", "speaker", "camera", "controller", "pen", "plug"];
 
 /// icons.js `deviceIconName({ product, driverId, customIcon })`.
-pub fn device_icon_name(product: &str, driver_id: &str, custom_icon: Option<&str>) -> String {
+pub fn device_icon_name(product: &str, driver_id: &str, custom_icon: Option<&str>, device_type: Option<&str>) -> String {
     if let Some(icon) = custom_icon {
         let chosen = saved_emoji(icon).unwrap_or(icon);
         if DEVICE_ICONS.contains(&chosen) {
             return chosen.to_string();
         }
+    }
+    // The type the device itself reports (a Logitech receiver's pairing info), when the name can't tell.
+    if let Some(t) = device_type.filter(|t| DEVICE_ICONS.contains(t)) {
+        return t.to_string();
     }
     icon_for(product, driver_id).to_string()
 }
@@ -89,7 +103,28 @@ mod tests {
         assert_eq!(icon_for("MX Master 4", "system"), "mouse");
         assert_eq!(icon_for("G502 X", "hidpp"), "mouse");
         assert_eq!(icon_for("Something", "razer"), "plug");
-        assert_eq!(device_icon_name("x", "razer", Some("🎮")), "controller");
-        assert_eq!(device_icon_name("x", "razer", Some("nonsense")), "plug");
+        assert_eq!(device_icon_name("x", "razer", Some("🎮"), None), "controller");
+        assert_eq!(device_icon_name("x", "razer", Some("nonsense"), None), "plug");
+    }
+
+    // test/tray-kinds 'a Logitech G keyboard named "Keyboard" is a keyboard, mice stay mice'
+    #[test]
+    fn a_logitech_g_keyboard_named_keyboard_is_a_keyboard() {
+        assert_eq!(icon_for("G913 TKL LIGHTSPEED Wireless RGB Mechanical Gaming Keyboard", "hidpp"), "keyboard");
+        assert_eq!(icon_for("G502 X LIGHTSPEED", "hidpp"), "mouse");
+        assert_eq!(icon_for("G903", "hidpp"), "mouse");
+        assert_eq!(icon_for("MX Master 3S", "hidpp"), "mouse");
+        assert_eq!(icon_for("Wireless Keyboard & Mouse", ""), "mouse");
+        assert_eq!(icon_for("G913 TKL", "hidpp"), "mouse", "the name alone can't tell");
+    }
+
+    // test/tray-kinds 'the device type from the receiver picks the icon, a chosen icon still wins'
+    #[test]
+    fn the_device_type_picks_the_icon_and_a_chosen_icon_still_wins() {
+        assert_eq!(device_icon_name("G913 TKL", "hidpp", None, Some("keyboard")), "keyboard");
+        assert_eq!(device_icon_name("G502 X LS", "hidpp", None, Some("mouse")), "mouse");
+        assert_eq!(device_icon_name("G913 TKL", "hidpp", Some("headset"), Some("keyboard")), "headset");
+        assert_eq!(device_icon_name("G913 TKL", "hidpp", Some("🖱️"), Some("keyboard")), "mouse");
+        assert_eq!(device_icon_name("G913 TKL", "hidpp", None, Some("nonsense")), "mouse");
     }
 }

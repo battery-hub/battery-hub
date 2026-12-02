@@ -24,8 +24,9 @@ function iconFor(product, driverId) {
   if (driverId === 'mchose' || driverId === 'audeze' || driverId === 'inzone' || p.includes('headset') || p.includes('headphone') || p.includes('earbud') || p.includes('buds')
     || /\b(barracuda|blackshark|kraken|nari)\b/.test(p)) return 'headset'; // Razer headsets don't say "headset"
   if (driverId === 'playstation' || p.includes('xbox')) return 'controller';
-  if (driverId === 'kysona' || p.includes('mouse') || /\bmx (master|anywhere)\b|\b(g|gpro) ?\d{3}\b/.test(p)) return 'mouse';
+  if (driverId === 'kysona' || p.includes('mouse') || /\bmx (master|anywhere)\b/.test(p)) return 'mouse';
   if (p.includes('keyboard')) return 'keyboard';
+  if (/\b(g|gpro) ?\d{3}\b/.test(p)) return 'mouse'; // G502, G903...; a G keyboard says "Keyboard" (G913 TKL)
   if (p.includes('controller') || p.includes('gamepad') || p.includes('dualsense')) return 'controller';
   return 'plug';
 }
@@ -35,7 +36,10 @@ const SAVED_EMOJI = { '🖱️': 'mouse', '⌨️': 'keyboard', '🎧': 'headset
 
 function deviceIconName(dev) {
   const chosen = SAVED_EMOJI[dev.customIcon] || dev.customIcon;
-  return ICON_PATHS[chosen] ? chosen : iconFor(dev.product, dev.driverId);
+  if (ICON_PATHS[chosen]) return chosen;
+  // The type the device itself reports (a Logitech receiver's pairing info), when the name can't tell.
+  if (ICON_PATHS[dev.deviceType]) return dev.deviceType;
+  return iconFor(dev.product, dev.driverId);
 }
 
 function iconSvg(name, size = 20) {

@@ -38,6 +38,16 @@ fn kind_name(kind: u8) -> Option<&'static str> {
     }
 }
 
+/// lightspeed.js `DEVICE_TYPES`: the icon type by pairing kind (a short name like "G913 TKL"
+/// can't tell); nothing for other kinds.
+fn device_type(kind: u8) -> Option<&'static str> {
+    match kind {
+        1 => Some("keyboard"),
+        2 => Some("mouse"),
+        _ => None,
+    }
+}
+
 fn channel_of(device: &LogicalDevice, usage: u16) -> Option<&Channel> {
     device.channels.iter().find(|c| c.usage_page == 0xff00 && c.usage == usage)
 }
@@ -99,6 +109,7 @@ pub fn child_of(parent: &LogicalDevice, f: &Found) -> LogicalDevice {
         product,
         receiver: Some(Receiver { slot: f.slot, wpid: f.wpid, kind: f.kind }),
         expanded: false,
+        device_type: device_type(f.kind),
         ..parent.clone()
     }
 }
@@ -310,6 +321,16 @@ mod tests {
         assert_eq!(parse_name(&[0x41]), None);
         // bytes above 0x7f are Latin-1 characters, as String.fromCharCode makes them
         assert_eq!(parse_name(&[0x40, 2, 0x47, 0xe9]).as_deref(), Some("G\u{e9}"));
+    }
+
+    // test/lightspeed 'a child carries the device type from the pairing info'
+    #[test]
+    fn a_child_carries_the_device_type_from_the_pairing_info() {
+        let parent = receiver();
+        let child = |slot, wpid, kind, name: Option<&str>| child_of(&parent, &Found { slot, wpid, kind, name: name.map(String::from) });
+        assert_eq!(child(1, 0x408e, 1, Some("G913 TKL")).device_type, Some("keyboard"));
+        assert_eq!(child(2, 0x409f, 2, Some("G502 X LS")).device_type, Some("mouse"));
+        assert_eq!(child(3, 0x4001, 4, None).device_type, None);
     }
 
     fn receiver() -> LogicalDevice {

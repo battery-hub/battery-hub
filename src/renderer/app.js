@@ -485,7 +485,7 @@ async function refreshDiscover() {
     const badge = d.suggestedDriver ? '<span class="badge">Supported</span>' : '';
     row.innerHTML = `
       <div class="list-item-main">
-        <span class="list-item-emoji">${iconSvg(iconFor(d.product, d.suggestedDriver))}</span>
+        <span class="list-item-emoji">${iconSvg(deviceIconName({ product: d.product, driverId: d.suggestedDriver, deviceType: d.deviceType }))}</span>
         <div class="list-item-info">
           <div class="list-item-title"><span data-no-translate>${escapeHtml(d.product)}</span>${badge}</div>
           <div class="list-item-sub">${escapeHtml(d.manufacturer || 'Unknown manufacturer')}${d.channelCount ? ` · ${d.channelCount} channel${d.channelCount === 1 ? '' : 's'}` : ''}</div>
@@ -505,6 +505,7 @@ async function refreshDiscover() {
           profile: null,
           product: d.product,
           manufacturer: d.manufacturer,
+          deviceType: d.deviceType,
         });
         switchView('dashboard');
       } else {
@@ -765,7 +766,7 @@ function startRename(card, dev) {
 
 // ---------- change icon ----------
 
-// Picking one stores a customIcon override; "Auto" clears it and falls back to iconFor().
+// Picking one stores a customIcon override; "Auto" clears it and falls back to the automatic icon (deviceIconName).
 const ICON_CHOICES = [['mouse', 'Mouse'], ['keyboard', 'Keyboard'], ['headset', 'Headset'], ['mic', 'Microphone'], ['speaker', 'Speaker'], ['camera', 'Camera'], ['controller', 'Controller'], ['pen', 'Pen']];
 
 function openIconPicker(card, dev) {

@@ -67,6 +67,9 @@ pub struct Card {
     pub stale_alerted_for: Option<f64>,
     #[serde(default, deserialize_with = "de_opt_string", skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
+    /// The type a receiver's device reported (JS `deviceType`), saved when it is added.
+    #[serde(default, deserialize_with = "de_opt_string", skip_serializing_if = "Option::is_none")]
+    pub device_type: Option<String>,
     #[serde(default, deserialize_with = "de_links", skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
     #[serde(default, deserialize_with = "de_opt_reading")]

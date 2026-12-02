@@ -195,6 +195,8 @@ impl Store {
             alert_threshold: keep.alert_threshold.or(drop.alert_threshold),
             product,
             identity: keep.identity.clone().filter(|s| !s.is_empty()).or_else(|| drop.identity.clone()),
+            // JS `keep.deviceType || drop.deviceType || null`
+            device_type: keep.device_type.clone().filter(|s| !s.is_empty()).or_else(|| drop.device_type.clone().filter(|s| !s.is_empty())),
             order: Some(order),
             hidden: keep.hidden && drop.hidden,
             last_reading: newest.last_reading,
@@ -305,6 +307,18 @@ mod tests {
         assert_eq!(s.devices().len(), 1);
         let after = s.set_settings(json!({ "notifyThreshold": 30 }).as_object().unwrap());
         assert_eq!(after["notifyThreshold"], 30);
+    }
+
+    // test/store 'store: merging keeps the device type of either card'
+    #[test]
+    fn merge_keeps_the_device_type_of_either_card() {
+        let mut s = Store::in_memory(json!({ "uiV2": true, "devices": {
+            "cable-kb": { "id": "cable-kb", "product": "G913 TKL LIGHTSPEED Wireless RGB Mechanical Gaming Keyboard", "lastReadingAt": 2 },
+            "recv-kb": { "id": "recv-kb", "product": "G913 TKL", "deviceType": "keyboard", "lastReadingAt": 1 }
+        }}));
+        s.merge("cable-kb", "recv-kb");
+        assert_eq!(s.get("cable-kb").unwrap().device_type.as_deref(), Some("keyboard"));
+        assert_eq!(s.get("cable-kb").unwrap().to_value()["deviceType"], "keyboard", "saved under the JS key");
     }
 
     #[test]
