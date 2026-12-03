@@ -27,7 +27,6 @@ const CHERRY: u16 = 0x046a;
 /// and the sum filled in (HaloBattery cherry.py, from B1Chat/BatteryWatch, on the dongle).
 pub const REQUEST_CHERRY: [u8; 8] = [0x04, 0x72, 0x00, 0x1a, 0x03, 0x00, 0x00, 0x55];
 const TIMEOUT_MS: u64 = 2000;
-const NOT_ANSWERING: &str = "mouse is not answering";
 
 pub struct Akko;
 
@@ -58,6 +57,17 @@ pub fn parse_reply(f: &[u8]) -> Option<Reply> {
     Some(Reply::Level(Reading::new(f[8], f[9] == 1)))
 }
 
+/// akko.js `isKeyboard` (`/keyboard|kbd/i` on the product): keyboards on this collection, e.g. the
+/// Wobkey Rainy75 on its 320f:5088 dongle ("Wireless Gaming Keyboard", issues #65, #363). An owner
+/// found (hidapi, real hardware) that it answers the plain request with the frame below, values
+/// tracking its battery, but only in short windows after a keystroke; idle, the dongle says nothing
+/// at all. So it is asked once per read (the summed variant isn't needed, and fewer writes go to a
+/// dongle that is also carrying the typing), and its silence says "keyboard", not "mouse".
+pub fn is_keyboard(d: &LogicalDevice) -> bool {
+    let p = d.product.to_lowercase();
+    p.contains("keyboard") || p.contains("kbd")
+}
+
 fn is_timeout(e: &str) -> bool {
     e.starts_with("timeout")
 }
@@ -80,20 +90,25 @@ impl Driver for Akko {
         channel_of(d).is_some()
     }
 
-    /// The first request, and the summed one if the first got no answer in time. Only a timeout
-    /// leads to the retry; any other error ends the read as it is.
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
         let ch = channel_of(d).ok_or_else(|| "no command channel".to_string())?;
-        let reply = match exchange(hid, ch, first_request(d), parse_reply, TIMEOUT_MS) {
-            Err(e) if is_timeout(&e) => exchange(hid, ch, &REQUEST_SUMMED, parse_reply, TIMEOUT_MS),
-            other => other,
-        };
-        match reply {
-            Ok(Reply::Level(r)) => Ok(r),
-            Ok(Reply::Offline) => Err("mouse is off".into()),
-            Err(e) if is_timeout(&e) => Err(NOT_ANSWERING.into()),
-            Err(e) => Err(e),
-        }
+        read_with(d, |request| exchange(hid, ch, request, parse_reply, TIMEOUT_MS))
+    }
+}
+
+/// The first request, and for a mouse the summed one if the first got no answer in time. Only a
+/// timeout leads to the retry; any other error ends the read as it is. `ask` is one exchange.
+fn read_with(d: &LogicalDevice, mut ask: impl FnMut(&[u8]) -> Res<Reply>) -> Res<Reading> {
+    let kind = if is_keyboard(d) { "keyboard" } else { "mouse" };
+    let reply = match ask(first_request(d)) {
+        Err(e) if is_timeout(&e) && kind == "mouse" => ask(&REQUEST_SUMMED),
+        other => other,
+    };
+    match reply {
+        Ok(Reply::Level(r)) => Ok(r),
+        Ok(Reply::Offline) => Err(format!("{kind} is off")),
+        Err(e) if is_timeout(&e) => Err(format!("{kind} is not answering")),
+        Err(e) => Err(e),
     }
 }
 
@@ -122,6 +137,50 @@ mod tests {
     }
 
     // test/protocols.test.js on upgrade-electron.
+    /// akko.js with exchange() replaced (test/check-1203): `answer(request)` gives a frame, or
+    /// silence; the requests sent are kept.
+    fn read_fake(d: &LogicalDevice, answer: impl Fn(&[u8]) -> Option<Vec<u8>>) -> (Res<Reading>, Vec<Vec<u8>>) {
+        let mut sent = Vec::new();
+        let result = read_with(d, |request| {
+            sent.push(request.to_vec());
+            answer(request).and_then(|f| parse_reply(&f)).ok_or_else(|| "timeout waiting for battery response".to_string())
+        });
+        (result, sent)
+    }
+
+    fn rainy() -> LogicalDevice {
+        test_device(0x320f, 0x5088, "Wireless Gaming Keyboard", &[(0xff1c, 0x92)])
+    }
+
+    // test/check-1203 'Rainy75 (#65, #363): an idle keyboard is "keyboard is not answering", asked once per read'
+    #[test]
+    fn rainy75_idle_is_keyboard_not_answering_asked_once() {
+        let (result, sent) = read_fake(&rainy(), |_| None);
+        assert_eq!(result, Err("keyboard is not answering".into()));
+        assert_eq!(sent.len(), 1, "only the plain request: fewer writes to a dongle carrying the typing");
+        assert_eq!(sent[0][..5], [0x04, 0x00, 0x00, 0x1a, 0x06]);
+    }
+
+    // test/check-1203 'Rainy75: the frame an owner captured while typing is read (65 %)'
+    #[test]
+    fn rainy75_frame_captured_while_typing_is_read() {
+        let frame = vec![0x04, 0x00, 0x00, 0x1a, 0x06, 0x00, 0x00, 0x00, 0x41, 0x00];
+        assert_eq!(read_fake(&rainy(), |_| Some(frame.clone())).0, Ok(Reading::new(65, false)));
+    }
+
+    // test/check-1203 'Telink mice on the same collection still try the summed request and say "mouse"'
+    #[test]
+    fn telink_mice_still_try_the_summed_request() {
+        let mouse = test_device(0x320f, 0x226f, "Telink 2.4G Wireless Receiver", &[(0xff1c, 0x92)]);
+        let (result, sent) = read_fake(&mouse, |_| None);
+        assert_eq!(result, Err("mouse is not answering".into()));
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1][..5], [0x04, 0x20, 0x00, 0x1a, 0x06]);
+        let off = vec![0x04, 0x00, 0x00, 0x1a, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(read_fake(&rainy(), |_| Some(off.clone())).0, Err("keyboard is off".into()));
+        assert!(is_keyboard(&test_device(1, 2, "USB KBD", &[])));
+    }
+
     #[test]
     fn receivers_with_the_ff1c_collection_ask_with_report_4_command_1a() {
         assert_eq!(detected(0x38ee, 0x0024, &[(1, 2), (0xff1c, 0x92), (0xff01, 1)]), Some("akko"));

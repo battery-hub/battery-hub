@@ -20,40 +20,16 @@ fn aula_20_01_capped(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<P
     (f.len() >= 4 && f[0] == 0x20 && f[1] == 0x01 && f[2] == 0x00 && f[3] >= 1).then(|| Part::level(f[3].min(100)))
 }
 
-/// GET_DEVICE_INFO 55 10 reply, first packet (address 0): level info[17] (byte 25), charging
-/// info[18] == 1 (byte 26). AULA MINI60 HE and the SONiX 0c45:fefc receiver.
-/// JS `_noLevel`: the AK820 Pro's 20 01 answer had level 0, so its bars are asked next.
-const AK820_NO_LEVEL: &str = "_noLevel";
-
-/// The AK820 Pro's 20 01 00 <level> answer: level 0 (what its dongle gives, also to AJAZZ's own
-/// app) asks for the bars next; above 100 counts as 100.
+/// The AK820 Pro's 20 01 00 <level> answer: level 0 is what its dongle gives (also to AJAZZ's own
+/// app), said as it is; above 100 counts as 100.
 fn ak820_pro_level(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     if f.len() < 4 || f[0] != 0x20 || f[1] != 0x01 || f[2] != 0x00 {
         return None;
     }
-    Some(if f[3] == 0 { Fields::default().with_scratch(AK820_NO_LEVEL, 1).into() } else { Part::level(f[3].min(100)) })
-}
-
-/// The 02 handshake AJAZZ's app sends (sum 02 at byte 32, 33 bytes), only after a level-0 answer.
-fn ak820_pro_bars_request(reading: &Partial) -> Option<Vec<u8>> {
-    reading.scratch_value(AK820_NO_LEVEL).is_some_and(|v| v != 0).then(|| {
-        let mut r = pad(&[0x00, 0x02], 32);
-        r.push(0x02);
-        r
-    })
-}
-
-/// The 02 00 00 answer: byte 3's high nibble is the bar count (1-4, low nibble 0), shown as
-/// 25, 50, 75 and 100 %.
-fn ak820_pro_bars(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
-    if f.len() < 4 || f[0] != 0x02 || f[1] != 0x00 || f[2] != 0x00 {
-        return None;
-    }
-    let bars = f[3] >> 4;
-    if f[3] & 0x0f != 0 || !(1..=4).contains(&bars) {
+    if f[3] == 0 {
         return Some(Part::fail("keyboard gives no battery level over its 2.4 GHz dongle"));
     }
-    Some(Part::level(bars * 25))
+    Some(Part::level(f[3].min(100)))
 }
 
 /// VGN V4 / BY Tech getBatteryStatus: report 9, 64 bytes, 87 00 00 01 00 00, the last byte 255
@@ -78,6 +54,8 @@ fn bytech_87_level(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Par
     Some(Part::new(f[o + 6], f[o + 7] & 0xf0 != 0))
 }
 
+/// GET_DEVICE_INFO 55 10 reply, first packet (address 0): level info[17] (byte 25), charging
+/// info[18] == 1 (byte 26). AULA MINI60 HE and the SONiX 0c45:fefc receiver.
 fn device_info_first(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     (f.len() > 26 && f[0] == 0x55 && f[1] == 0x10 && f[3] == 0 && f[4] == 0 && (1..=100).contains(&f[25]))
         .then(|| Part::new(f[25], f[26] == 1))
@@ -277,15 +255,14 @@ pub(super) fn entries() -> Vec<Entry> {
         // answer that starts 20 01 00, as Battery Hub 2.0.10 did. On interface 3, the FF60 collection
         // first. On the units seen so far the dongle answers 20 01 00 with level 0, also to AJAZZ's own
         // app (two owners' USB captures, Wireless-Device-Battery-Monitor #774 and #883), which then
-        // shows a bars icon, as the keyboard's own screen does (4 bars). The app's other request, 02
-        // (the handshake its send routine makes first; sum 02 at byte 32), was answered in #774's
-        // capture with 02 00 00 40 30 00 00 45 0C 09 80 14 01 FF FF at full battery, 4 bars: byte 3's
-        // high nibble read as the bar count. So when 20 01 gives 0, 02 is asked and 1-4 bars are shown
-        // as 25, 50, 75 and 100 %. Only one capture, at 4 bars: not confirmed. With neither, the card says the dongle gives no level (#314, #333, #334) rather
-        // than that the keyboard doesn't answer.
+        // shows a bars icon, as the keyboard's own screen does. 2.0.11 read byte 3 of the answer to the
+        // app's other request (02, its handshake) as 4 bars from one capture at full battery; two
+        // owners then saw 100 % while the keyboard showed 3 and 4 of its 5 bars (#314: Bluetooth said
+        // 60 %; #334), so that byte is not the level and the bars were dropped. The card says the
+        // dongle gives no level (#314, #333, #334) rather than that the keyboard doesn't answer.
         Entry {
             channel: Some(vec![Rule::page(0xff60).interface(3), Rule::any().interface(3)]),
-            steps: vec![Step::new(aula_20_01(), ak820_pro_level), Step::skippable(ak820_pro_bars_request, ak820_pro_bars)],
+            steps: vec![Step::new(aula_20_01(), ak820_pro_level)],
             ..Entry::new("AJAZZ AK820 Pro (2.4G dongle)", "keyboard", 0x0c45, &[0xfdfd])
         },
         // VGN V98Pro V4 keyboards on their 2.4G dongles 391d:2a03 (8K), 2a04 (issue #331), TIMI 2a0a.
@@ -807,25 +784,12 @@ mod tests {
         assert_eq!(parse(&[0x20, 0x01, 0x00, 55], 0xfdfd, &p()), Some(Part::level(55)));
         assert_eq!(parse(&[0x20, 0x00, 0x05, 55], 0xfdfd, &p()), None, "the answer must start 20 01 00");
         assert_eq!(parse(&[0x20, 0x01, 0x00, 180], 0xfdfd, &p()), Some(Part::level(100)));
-        let no_level = parse(&[0x20, 0x01, 0x00, 0], 0xfdfd, &p()).expect("level 0, also to AJAZZ's app: the bars are asked next");
-        assert_eq!(no_level.fields().and_then(|f| f.capacity), None);
-        let mut after = p();
-        after.merge(no_level.fields().unwrap());
-        let bars = &e.steps[1];
-        let mut had_level = p();
-        had_level.merge(&Fields::level(55));
-        assert!(bars.request.skips(&had_level), "not asked when 20 01 had a level");
-        assert!(!bars.request.skips(&after));
-        let hs = bars.request.build(&after).unwrap();
-        assert_eq!(hs.len(), 33);
-        assert_eq!((hs[1], hs[32]), (0x02, 0x02));
-        let mut reply = vec![0x02, 0x00, 0x00, 0x40, 0x30, 0x00, 0x00, 0x45, 0x0c, 0x09, 0x80, 0x14, 0x01, 0xff, 0xff];
-        reply.resize(32, 0);
-        assert_eq!((bars.parse)(&reply, 0xfdfd, &after), Some(Part::level(100)), "4 bars, as captured in #774");
-        reply[3] = 0x10;
-        assert_eq!((bars.parse)(&reply, 0xfdfd, &after), Some(Part::level(25)));
-        reply[3] = 0x45;
-        assert_eq!((bars.parse)(&reply, 0xfdfd, &after), Some(Part::fail("keyboard gives no battery level over its 2.4 GHz dongle")));
+        assert_eq!(
+            parse(&[0x20, 0x01, 0x00, 0], 0xfdfd, &p()),
+            Some(Part::fail("keyboard gives no battery level over its 2.4 GHz dongle")),
+            "level 0, also to AJAZZ's app"
+        );
+        assert_eq!(e.steps.len(), 1, "the 02 answer is not read as bars: it said 100 % at 3 and 4 of 5 bars (#314, #334)");
         assert_eq!(parse(&[0, 0, 0, 0], 0xfdfd, &p()), None);
         assert_eq!(req(&get(0x0c45, 0xfefe, "").steps[0]).last(), Some(&33), "the AULA receiver keeps its checksum");
     }
