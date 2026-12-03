@@ -2,7 +2,7 @@
 //! (upgrade-electron lines 1092-1397), in table.js order.
 
 use super::helpers::*;
-use super::{Entry, Fields, Part, Rule, Step, Via};
+use super::{Entry, Fields, Part, Partial, Rule, Step, Via};
 
 /// Keychron's 8K receiver and the mice on its platform (`...[...].map(...)` in table.js): Keychron
 /// Ultra-Link 8K, also sold under Keychron's SKN brand (issue #164), and VGN's "vgn-kc2" mice, which
@@ -53,6 +53,41 @@ fn ultra_link(vendor_id: u16, name: &str, product_ids: &[u16]) -> Entry {
     }
 }
 
+/// EWEADN's getPoorNum reply (after an optional report id 6): 1F 00 .. data, level at data byte 7
+/// and the state at 8 (1 charging, 2 full).
+fn eweadn_level(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    let o = if f.first() == Some(&0x06) && f.get(1) == Some(&0x1f) {
+        1
+    } else if f.first() == Some(&0x1f) {
+        0
+    } else {
+        return None;
+    };
+    if f.get(o + 1) != Some(&0x00) || f.len() < o + 10 {
+        return None;
+    }
+    let (level, state) = (f[o + 7], f[o + 8]);
+    if state == 2 {
+        return Some(Part::new(100, false));
+    }
+    (1..=100).contains(&level).then(|| Part::new(level, state == 1))
+}
+
+/// The AJ159's class 05 info block (level at byte 13; an empty block is a sleeping mouse, no
+/// answer) or its pushed 06 fa 03 .. 03 <level> <charge> (charging believed on the cable only).
+fn aj159_level(f: &[u8], wired: bool) -> Option<Part> {
+    if f.len() >= 8 && f[0] == 0x06 && f[1] == 0xfa && f[2] == 0x03 && f[5] == 0x03 {
+        return (1..=100).contains(&f[6]).then(|| Part::new(f[6], wired && f[7] == 1));
+    }
+    if f.len() < 14 || f[0] != 0x06 || f[1] != 0x05 {
+        return None;
+    }
+    if f[7] == 0 && f[8] == 0 {
+        return None; // an empty block: the mouse sleeps, so it is "not answering"
+    }
+    (1..=100).contains(&f[13]).then(|| Part::level(f[13]))
+}
+
 pub(super) fn entries() -> Vec<Entry> {
     let mut v = vec![
         // HECATE G5 Max headset (issue #310), as HECATE's own app reads it (HECATE 1.2.0,
@@ -92,7 +127,36 @@ pub(super) fn entries() -> Vec<Entry> {
             fallback_on_refusal: true,
             ..Entry::new("ATK X1 NearLink", "mouse", 0x373b, &[0x108b, 0x1179, 0x11b5, 0x1156])
         },
+        // EWEADN's 2.4 GHz receiver 056d:c077 for the DK87, DK68, DK75 and T75 keyboards (issue #350),
+        // as EWEADN's own web hub reads it (hub.eweadn.cn/zhwx/web, read 2026-12-03): command
+        // getPoorNum 1F as output report 6 of 32 bytes, framed <cmd> <offset lo hi> <length - 7>
+        // <16-bit sum lo hi> 00: 1F 00 00 19 38 00 00. The reply starts 1F 00; data byte 7 is the
+        // level, 8 the state (0 on battery, 1 charging, 2 full), 9 = 1 a low-battery warning. The hub
+        // opens the interface holding 0xFF87 and 0xFF88 without saying which carries report 6, so both
+        // are tried. Not confirmed on hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0xff87), Rule::page(0xff88)]),
+            steps: vec![Step::new(pad(&[0x06, 0x1f, 0x00, 0x00, 0x19, 0x38, 0x00, 0x00], 33), eweadn_level)],
+            ..Entry::new("EWEADN DK87 / DK68 / DK75 / T75 (2.4 GHz receiver)", "keyboard", 0x056d, &[0xc077])
+        },
     ];
+    // AJAZZ NearLink mice: the AJ159 NL P (dongle 6425, cable 6d25) and AJ159 NL (dongle 6426, cable
+    // 6d26, issue #345). Ids from AJAZZ's own driver config; frames from alfaisaldev's AJ159 NL P
+    // reader, measured on the mouse against AJAZZ's app. Output report 6 on 0xFFB2: 06 <class>
+    // <length> 00 00 <type> <value>. Class 05 is the read-only info block the app reads at start: the
+    // reply's value starts at byte 6, with the product id at bytes 7-8 (zero while the mouse sleeps)
+    // and the level at 13. The mouse also pushes 06 fa 03 00 00 03 <level> <charge> every ~30 s
+    // (#345's scan: 32 = 50 %); charge 1 means charging, but only the mouse's cable says it truly.
+    // Other classes change settings: never sent. Not confirmed on hardware.
+    for (product_ids, wired) in [(&[0x6425u16, 0x6426][..], false), (&[0x6d25, 0x6d26][..], true)] {
+        v.push(Entry {
+            family: Some("AJAZZ AJ159 NearLink".into()),
+            wired,
+            channel: Some(vec![Rule::page(0xffb2)]),
+            steps: vec![Step::new(pad(&[0x06, 0x05, 0x01, 0x00, 0x00, 0x00], 64), move |f, _, _| aj159_level(f, wired))],
+            ..Entry::new(if wired { "AJAZZ AJ159 NearLink (cable)" } else { "AJAZZ AJ159 NearLink" }, "mouse", 0x7768, product_ids)
+        });
+    }
     v.extend(ULTRA_LINK.iter().map(|&(vendor_id, name, product_ids)| ultra_link(vendor_id, name, product_ids)));
     v.extend([
         // Razer BlackShark V3 and V3 Pro, cable and dongle (issue #21). openrazer PR 2794 (from
@@ -525,7 +589,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 40);
+        assert_eq!(mine.len(), 43);
         for e in &mine {
             for &p in &e.product_ids {
                 let d = test_device(e.vendor_id, p, "", &[]);
@@ -540,25 +604,28 @@ mod tests {
     fn entries_keep_the_js_order_and_fields() {
         let mine = entries();
         let names: Vec<&str> = mine.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(&names[..9], &[
+        assert_eq!(&names[..12], &[
             "HECATE G5 Max",
             "HECATE G5 Max (dock base)",
             "HECATE G5 MAX v2",
             "HECATE G5 Max (cable)",
             "ATK X1 NearLink",
             "ATK X1 NearLink",
+            "EWEADN DK87 / DK68 / DK75 / T75 (2.4 GHz receiver)",
+            "AJAZZ AJ159 NearLink",
+            "AJAZZ AJ159 NearLink (cable)",
             "Keychron Ultra-Link 8K",
             "SKN Ultra-Link 8K",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[39], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[42], "Lenovo Wireless VoIP Headset");
         let wired: Vec<&str> = mine.iter().filter(|e| e.wired).map(|e| e.name.as_str()).collect();
-        assert_eq!(wired, ["HECATE G5 Max (cable)", "Corsair HS80 RGB, Virtuoso XT (cable)", "Corsair SABRE v3 PRO (cable)", "ASUS ROG Strix Go 2.4 (cable)"]);
+        assert_eq!(wired, ["HECATE G5 Max (cable)", "AJAZZ AJ159 NearLink (cable)", "Corsair HS80 RGB, Virtuoso XT (cable)", "Corsair SABRE v3 PRO (cable)", "ASUS ROG Strix Go 2.4 (cable)"]);
         assert!(mine.iter().all(|e| e.wake.is_some() == e.name.starts_with("HECATE")));
         assert_eq!(entry(0x1b1c, 0x0a62).family.as_deref(), Some("Corsair HS80 RGB, Virtuoso XT"));
         assert_eq!(entry(0x35bb, 0xa211).family.as_deref(), Some("HECATE G5 Max"));
         let kinds = |k: &str| mine.iter().filter(|e| e.kind == k).count();
-        assert_eq!((kinds("mouse"), kinds("headset")), (7, 33));
+        assert_eq!((kinds("mouse"), kinds("headset")), (9, 33));
         // the step options the JS sets
         let s = &entry(0x1532, 0x0528).steps[0];
         assert_eq!((s.via, s.report_id, s.length, s.wait_ms, s.tries), (Via::Feature, 0xff, 64, Some(100), Some(5)));
@@ -708,6 +775,55 @@ mod tests {
         assert_eq!(parse(step, &b4), Some(OFFLINE));
         assert_eq!(parse(step, &[0xb6, 0xe2, 0x01, 0x01, 0x00]), None);
         assert_eq!(parse(step, &[0xb4, 0x06, 0x00]), None);
+    }
+
+    // test/check-1203 'AJAZZ AJ159 NearLink 7768:6426 (#345): class 05 info read on FFB2, level at
+    // byte 13, pushes accepted'
+    #[test]
+    fn ajazz_aj159_nearlink_reads_its_info_block_and_pushes() {
+        let dev = test_device(0x7768, 0x6426, "", &[(0xffb2, 1)]);
+        let e = crate::drivers::table::find(&dev).unwrap();
+        assert_eq!(e.name, "AJAZZ AJ159 NearLink");
+        assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
+        assert_eq!(request(&e.steps[0])[..6], [0x06, 0x05, 0x01, 0x00, 0x00, 0x00]);
+        let mut info = vec![0x06, 0x05, 0x24, 0x00, 0x00, 0x01, 0x00, 0x26, 0x6d, 0, 0, 0, 0, 77];
+        info.resize(64, 0);
+        assert_eq!(parse(&e.steps[0], &info), Some(Part::level(77)));
+        let mut asleep = info.clone();
+        asleep[7] = 0;
+        asleep[8] = 0;
+        assert_eq!(parse(&e.steps[0], &asleep), None, "an empty block is no answer, not 0 %");
+        // the frame from #345's scan: 50 %, charge byte 0
+        assert_eq!(parse(&e.steps[0], &[0x06, 0xfa, 0x03, 0x00, 0x00, 0x03, 0x32, 0x00, 0x00]), Some(Part::new(50, false)));
+        assert_eq!(parse(&e.steps[0], &[0x06, 0xfa, 0x02, 0x00, 0x00, 0x06, 0x00, 0x00]), None, "the mode push");
+        assert_eq!(parse(&e.steps[0], &[0x06, 0xfa, 0x03, 0x00, 0x00, 0x03, 0x32, 0x01]), Some(Part::new(50, false)), "the dongle relays charge 1 unreliably");
+        let wired = crate::drivers::table::find(&test_device(0x7768, 0x6d26, "", &[(0xffb2, 1)])).unwrap();
+        assert!(wired.wired);
+        assert_eq!(parse(&wired.steps[0], &[0x06, 0xfa, 0x03, 0x00, 0x00, 0x03, 0x32, 0x01]), Some(Part::new(50, true)));
+        assert_eq!(wired.family.as_deref(), Some("AJAZZ AJ159 NearLink"));
+    }
+
+    // test/check-1203 'EWEADN receiver 056d:c077 (#350): getPoorNum 1F on report 6, level and state
+    // after the header'
+    #[test]
+    fn eweadn_receiver_reads_get_poor_num() {
+        let dev = test_device(0x056d, 0xc077, "", &[(0xff87, 0x20), (0xff88, 0x21)]);
+        let e = crate::drivers::table::find(&dev).unwrap();
+        assert_eq!(e.kind, "keyboard");
+        assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
+        let r = request(&e.steps[0]);
+        assert_eq!(r.len(), 33);
+        assert_eq!(r[..8], [0x06, 0x1f, 0x00, 0x00, 0x19, 0x38, 0x00, 0x00]);
+        let reply = |level: u8, state: u8| {
+            let mut f = vec![0x06, 0x1f, 0x00, 0x00, 0x19, 0, 0, 0, level, state, 0];
+            f.resize(33, 0);
+            f
+        };
+        assert_eq!(parse(&e.steps[0], &reply(64, 0)), Some(Part::new(64, false)));
+        assert_eq!(parse(&e.steps[0], &reply(80, 1)), Some(Part::new(80, true)));
+        assert_eq!(parse(&e.steps[0], &reply(0, 2)), Some(Part::new(100, false)));
+        assert_eq!(parse(&e.steps[0], &reply(0, 0)), None);
+        assert_eq!(parse(&e.steps[0], &[0x06, 0x12, 0x00, 0x00, 0, 0, 0, 0, 50, 0, 0]), None, "another command's reply");
     }
 
     // test/protocols.test.js 'Razer Barracuda X Chroma reads level (0x21) and cable (0x2a) from its dongle'

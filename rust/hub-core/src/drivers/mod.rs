@@ -22,6 +22,7 @@ pub mod cherry;
 pub mod compx;
 pub mod controllers;
 pub mod darmoshark;
+pub mod zowie;
 pub mod elecom;
 pub mod gearhub;
 pub mod generic;
@@ -104,6 +105,7 @@ pub static KNOWN: &[&dyn Driver] = &[
     &bytech::Bytech,
     &bloody::Bloody,
     &darmoshark::Darmoshark,
+    &zowie::Zowie,
     &atk_holtek::AtkHoltek,
     &tabled::Tabled,
     &audeze::Audeze,
@@ -140,7 +142,7 @@ mod tests {
             ids,
             [
                 "atk-serial", "kraken-serial", "compx", "kysona", "mchose", "mchose-mouse", "sinowealth", "beken",
-                "bitmouse", "yjx", "cherry", "akko", "rapoo", "gearhub", "bytech", "bloody", "darmoshark", "atkHoltek",
+                "bitmouse", "yjx", "cherry", "akko", "rapoo", "gearhub", "bytech", "bloody", "darmoshark", "zowie", "atkHoltek",
                 "tabled", "audeze", "barracuda-x", "logitech-f2", "pulse3d", "razer", "inzone", "playstation",
                 "nintendo", "controllers", "elecom", "hidpp"
             ]
