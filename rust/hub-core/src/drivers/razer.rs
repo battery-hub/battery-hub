@@ -27,6 +27,8 @@ const REPORT_ID: u8 = 0x00;
 const CLASS_MISC: u8 = 0x07;
 const CMD_BATTERY: u8 = 0x80;
 const CMD_CHARGING: u8 = 0x84;
+/// OpenRazer's RAZER_CMD_NEW: the request is there but not handled yet (waited out like busy).
+const STATUS_NEW: u8 = 0x00;
 const STATUS_BUSY: u8 = 0x01;
 const STATUS_OK: u8 = 0x02;
 /// OpenRazer's RAZER_CMD_TIMEOUT: the receiver got no answer from the device.
@@ -105,7 +107,7 @@ fn ask(io: &mut impl Io, path: &CStr, transaction_id: u8, command_id: u8) -> Res
         io.sleep(ANSWER_WAIT_MS);
         let raw = io.get_feature_report(path, REPORT_ID, REPORT_SIZE + 1)?;
         let report = raw.get(1..).unwrap_or_default(); // hidapi puts the report id first
-        if report.first() == Some(&STATUS_BUSY) {
+        if matches!(report.first(), Some(&STATUS_BUSY | &STATUS_NEW)) {
             continue;
         }
         if report.first() == Some(&STATUS_TIMEOUT)
@@ -144,8 +146,27 @@ fn working() -> MutexGuard<'static, HashMap<String, CString>> {
     WORKING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The collection that answered last time, else every collection, lowest interface first. A
-/// device the receiver says is away stops the search: no other collection will do better.
+/// How much an error says about the device: a channel that took the request and answered (or that
+/// says the device is away) says more than one that couldn't take a feature report at all. Several
+/// collections can't, so the last error alone hid what the mouse's own channel answered (#340 #359
+/// #361).
+fn weight(e: &str) -> u8 {
+    if no_device(e) {
+        3
+    } else if e.starts_with("device did not accept") || e.starts_with("timeout waiting") {
+        2
+    } else {
+        1
+    }
+}
+
+fn is_mouse(c: &Channel) -> bool {
+    c.usage_page == 0x01 && c.usage == 0x02
+}
+
+/// The collection that answered last time, else every collection by interface, the mouse
+/// collection first within one. A device the receiver says is away stops the search: no other
+/// collection will do better. The most telling error is kept.
 fn read_battery_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
     let (_, transaction_id, _) = *entry(d.product_id).ok_or_else(|| "unsupported device".to_string())?;
     let remembered = working().get(&d.id).cloned();
@@ -154,11 +175,12 @@ fn read_battery_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
         Some(channel) => vec![channel],
         None => {
             let mut all: Vec<&Channel> = d.channels.iter().collect();
-            all.sort_by_key(|c| c.interface); // stable, like JS Array.prototype.sort
+            // stable, like JS Array.prototype.sort
+            all.sort_by(|a, b| a.interface.cmp(&b.interface).then(is_mouse(b).cmp(&is_mouse(a))));
             all
         }
     };
-    let mut last_error = String::from("no command channel");
+    let mut error: Option<String> = None;
     for channel in channels {
         match read_from(io, channel, transaction_id) {
             Ok(reading) => {
@@ -167,7 +189,9 @@ fn read_battery_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
             }
             Err(e) => {
                 let away = no_device(&e);
-                last_error = e;
+                if error.as_ref().is_none_or(|kept| weight(&e) > weight(kept)) {
+                    error = Some(e);
+                }
                 if away {
                     break;
                 }
@@ -175,7 +199,7 @@ fn read_battery_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
         }
     }
     working().remove(&d.id);
-    Err(last_error)
+    Err(error.unwrap_or_else(|| "no command channel".into()))
 }
 
 impl Driver for Razer {
@@ -276,6 +300,35 @@ mod tests {
             })
             .collect();
         d
+    }
+
+    /// test/check-1203 `viper`: a keyboard and a mouse collection (path, page, usage, interface).
+    fn viper(id: &str, channels: &[(&str, u16, u16, i32)]) -> LogicalDevice {
+        let mut d = device(id, 0x00e6, &[]);
+        d.channels = channels
+            .iter()
+            .map(|(path, page, usage, interface)| Channel { path: CString::new(*path).unwrap(), usage_page: *page, usage: *usage, interface: *interface })
+            .collect();
+        d
+    }
+
+    // test/check-1203 'Razer: a "not handled yet" (0x00) reply is waited out; the mouse collection is asked first'
+    #[test]
+    fn a_not_handled_yet_reply_is_waited_out_and_the_mouse_collection_is_asked_first() {
+        let d = viper("check1203-a", &[("kbd", 0x01, 0x06, 0), ("mouse", 0x01, 0x02, 0)]);
+        let mut io = Mock::default().answer("mouse", vec![reply(0x00, 0, 0), reply(0x00, 0, 0), reply(STATUS_OK, CMD_BATTERY, 0xff)]);
+        assert_eq!(read_battery_with(&mut io, &d).map(|r| r.capacity), Ok(100));
+        assert_eq!(io.sent[0].0, "mouse");
+    }
+
+    // test/check-1203 'Razer: the error of the channel that answered wins over one that took no
+    // feature report (#340 #359 #361)'
+    #[test]
+    fn the_error_of_the_channel_that_answered_wins() {
+        let d = viper("check1203-b", &[("mouse", 0x01, 0x02, 0), ("kbd", 0x01, 0x06, 1)]);
+        let mut io = Mock::default().answer("mouse", vec![reply(0x05, CMD_BATTERY, 0xff)]);
+        assert_eq!(read_battery_with(&mut io, &d), Err("device did not accept the request".into()));
+        assert_eq!(io.sent.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["mouse", "kbd"]);
     }
 
     fn request(transaction_id: u8, command_id: u8) -> Vec<u8> {
@@ -411,12 +464,12 @@ mod tests {
     fn an_unready_foreign_or_short_reply_is_refused_at_once() {
         let mut other_timeout = request(0x1f, CMD_CHARGING);
         other_timeout[1] = STATUS_TIMEOUT; // a timeout, but for another command
+        // (status 0x00, "not handled yet", and so an all-zero report, is waited out like busy: see
+        // the check-1203 test)
         for raw in [
-            reply(0x00, CMD_BATTERY, 50),
             reply(0x03, CMD_BATTERY, 50),
             reply(STATUS_OK, CMD_CHARGING, 50),
             Ok(other_timeout),
-            Ok(vec![0u8; REPORT_SIZE]),
             Ok(vec![0u8]),
             Ok(vec![]),
         ] {
@@ -445,9 +498,9 @@ mod tests {
         assert_eq!(read_battery_with(&mut io, &d), Err(ERR_SEND_FEATURE.into()));
         assert_eq!(paths(&io.sent), ["p2"]);
 
-        // so the next read tries them all again; the error is the last one's
+        // so the next read tries them all again; of equally telling errors the first is kept
         let mut io = Mock { unopenable: vec!["p0".into()], ..Mock::default() };
-        assert_eq!(read_battery_with(&mut io, &d), Err("cannot open device with path p0".into()));
+        assert_eq!(read_battery_with(&mut io, &d), Err(ERR_SEND_FEATURE.into()));
         assert_eq!(paths(&io.sent), ["p1", "p2"]);
     }
 
