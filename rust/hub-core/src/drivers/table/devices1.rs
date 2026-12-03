@@ -199,7 +199,21 @@ pub(super) fn entries() -> Vec<Entry> {
                 cloud2_step(0x02, |f| Some(Part::level(clamp_percent(f[7].into()))), 52),
                 cloud2_step(0x03, |f| Some(Part::charging(f[4] == 1)), 52),
             ],
-            ..Entry::new("HyperX Cloud II Wireless", "headset", HP, &[0x0696, 0x018b])
+            ..Entry::new("HyperX Cloud II Wireless", "headset", HP, &[0x0696])
+        },
+        // The HP-era Cloud II Wireless dongle 03f0:018b (issue #87): its 0xFF90/0x0303 collection is not
+        // on interface 0 either, so the entry above never matched it (the owner's 2.0.11 scan said
+        // "Driver: none"), and its reports are 20 bytes, as the scan's 06 FF BB frames show.
+        // HyperHeadset (cloud_ii_wireless_dts.rs) lists 018B and asks 06 FF BB 02 in 20 bytes, level at
+        // byte 7. The scan's frames were the headset's own mute and link messages, with no level. Not
+        // confirmed yet.
+        Entry {
+            channel: Some(vec![Rule::page(0xff90).usage(0x0303)]),
+            steps: vec![
+                cloud2_step(0x02, |f| Some(Part::level(clamp_percent(f[7].into()))), 20),
+                cloud2_step(0x03, |f| Some(Part::charging(f[4] == 1)), 20),
+            ],
+            ..Entry::new("HyperX Cloud II Wireless (HP)", "headset", HP, &[0x018b])
         },
         // Read like the Cloud II Wireless (auto94's HyperX-Cloud-2-Battery-Monitor, HyperHeadset), but
         // its 0xFF90/0x0303 collection is not on interface 0, so the Cloud II entry never matched it
@@ -486,9 +500,9 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_of_its_ids() {
         let mine = entries();
-        assert_eq!(mine.len(), 30);
+        assert_eq!(mine.len(), 31);
         assert_eq!(mine[0].name, "SteelSeries Arctis 1");
-        assert_eq!(mine[29].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
+        assert_eq!(mine[30].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
         for e in &mine {
             assert!(!e.steps.is_empty() && !e.kind.is_empty(), "{}", e.name);
             for s in e.steps.iter().chain(e.fallback_steps.iter().flatten()) {
@@ -662,7 +676,8 @@ mod tests {
         assert_eq!(req(&stinger.steps[0]).len(), 20);
         let reply = [0x06, 0xff, 0xbb, 0x02, 0, 0, 0, 87, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         assert_eq!(parse(&stinger.steps[0], &reply), Some(Part::level(87)));
-        assert_eq!(entry(0x03f0, 0x018b).channel.as_ref().unwrap()[0].interface, Some(0));
+        assert_eq!(entry(0x03f0, 0x0696).channel.as_ref().unwrap()[0].interface, Some(0));
+        assert_eq!(entry(0x03f0, 0x018b).channel.as_ref().unwrap()[0].interface, None, "#87: the HP-era dongle is not on interface 0 either");
         let cloud2 = &entry(0x03f0, 0x0696).steps;
         assert_eq!(req(&cloud2[0]), pad(&[0x06, 0xff, 0xbb, 0x02, 0x00], 52));
         assert_eq!(parse(&cloud2[1], &frame(&[0x06, 0xff, 0xbb, 0x03, 1])), Some(Part::charging(true)));

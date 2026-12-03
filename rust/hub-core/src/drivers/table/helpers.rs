@@ -264,6 +264,19 @@ pub fn asus_mouse(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part
     Some(Part::new(f[o + 4], charging))
 }
 
+/// `asus_mouse` with the level as 0-4 quarters (Strix Impact II Wireless): x25, more than 4 is not
+/// a level.
+pub fn asus_mouse_quarters(f: &[u8], product_id: u16, reading: &Partial) -> Option<Part> {
+    match asus_mouse(f, product_id, reading)? {
+        Part::Fields(fields) => match fields.capacity {
+            Some(q) if q > 4 => None,
+            Some(q) => Some(Fields { capacity: Some(q * 25), ..fields }.into()),
+            None => Some(fields.into()),
+        },
+        other => Some(other),
+    }
+}
+
 // ---- SteelSeries Arctis ----
 
 pub const STEELSERIES: u16 = 0x1038;
@@ -962,6 +975,13 @@ pub fn asus_mice() -> Vec<Entry> {
             });
         }
     }
+    // The ROG Strix Impact II Wireless (0x1949, issue #343) answers the same 12 07 with its level in
+    // quarters: G-Helper's StrixImpactIIWireless reads packet[5] * 25 (on mi_00). Not confirmed yet.
+    entries.push(Entry {
+        channel: Some(vec![Rule::page(0xff01).interface(0), Rule::any().interface(0)]),
+        steps: vec![Step::new(pad(&[0x00, 0x12, 0x07], 65), asus_mouse_quarters)],
+        ..Entry::new("ASUS ROG Strix Impact II Wireless", "mouse", 0x0b05, &[0x1949])
+    });
     entries.push(Entry {
         family: Some("ASUS ROG Harpe II Ace".to_string()),
         channel: Some(vec![Rule::page(0xff01)]),
@@ -1629,6 +1649,47 @@ mod tests {
     }
 
     // test/mice-2026-11-27.test.js 'ASUS ROG and TUF mice: 12 07 by interface, report 3 for the SPEEDNOVA receiver'
+    // test/check-1203 'ASUS ROG Strix Impact II Wireless (#343): 12 07, level in quarters as G-Helper reads it'
+    #[test]
+    fn asus_strix_impact_ii_reads_quarters() {
+        let dev = crate::LogicalDevice {
+            channels: vec![crate::Channel { path: std::ffi::CString::new("a").unwrap(), usage_page: 0xff01, usage: 1, interface: 0 }],
+            ..test_device(0x0b05, 0x1949, "", &[])
+        };
+        let e = super::super::find(&dev).unwrap();
+        assert_eq!(e.name, "ASUS ROG Strix Impact II Wireless");
+        let request = e.steps[0].request.build(&Partial::default()).unwrap();
+        assert_eq!(request[..3], [0x00, 0x12, 0x07]);
+        let reply = |level: u8, charging: u8| vec![0x12, 0x07, 0, 0, level, 0, 0, 0, 0, charging, 0, 0];
+        let parse = |f: &[u8]| (e.steps[0].parse)(f, 0x1949, &Partial::default());
+        assert_eq!(parse(&reply(4, 0)), Some(Part::new(100, false)));
+        assert_eq!(parse(&reply(1, 1)), Some(Part::new(25, true)));
+        assert_eq!(parse(&reply(60, 0)), None, "not a quarter count");
+        assert_eq!(parse(&[0xff, 0xaa, 0, 0]), Some(OFFLINE));
+        assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
+    }
+
+    // test/check-1203 'HyperX Cloud II Wireless (HP) 03f0:018b (#87): matched on FF90/0303 off interface 0, 20-byte 06 FF BB 02'
+    #[test]
+    fn hyperx_cloud_ii_hp_dongle_off_interface_0_20_bytes() {
+        let ch = |path: &str, page, usage, interface| crate::Channel { path: std::ffi::CString::new(path).unwrap(), usage_page: page, usage, interface };
+        let dev = crate::LogicalDevice {
+            channels: vec![ch("a", 0xff90, 0x0303, 3), ch("b", 0xffc0, 1, 3)],
+            ..test_device(0x03f0, 0x018b, "", &[])
+        };
+        let e = super::super::find(&dev).unwrap();
+        assert_eq!(e.name, "HyperX Cloud II Wireless (HP)");
+        let request = e.steps[0].request.build(&Partial::default()).unwrap();
+        assert_eq!(request.len(), 20);
+        assert_eq!(request[..4], [0x06, 0xff, 0xbb, 0x02]);
+        let mut level = vec![0x06, 0xff, 0xbb, 0x02, 0, 0, 0, 91];
+        level.resize(20, 0);
+        assert_eq!((e.steps[0].parse)(&level, 0x018b, &Partial::default()), Some(Part::level(91)));
+        assert_eq!((e.steps[0].parse)(&[0x06, 0xff, 0xbb, 0x20, 0x00, 0x01, 0, 0, 0, 0], 0x018b, &Partial::default()), None, "the mute message from the scan");
+        let old = crate::LogicalDevice { product_id: 0x0696, channels: vec![ch("a", 0xff90, 0x0303, 0)], ..dev };
+        assert_eq!(super::super::find(&old).unwrap().name, "HyperX Cloud II Wireless");
+    }
+
     #[test]
     fn asus_mice_build_wireless_cable_and_receiver_entries() {
         let entries = asus_mice();
@@ -1657,7 +1718,7 @@ mod tests {
         let rules = md200.channel.as_ref().unwrap();
         assert_eq!((rules[0].usage_page, rules[0].interface, rules[1].usage_page, rules[1].interface), (Some(0xff01), Some(2), None, Some(2)));
         // one entry per id, wireless before cable per row, the receiver last
-        assert_eq!(entries.len(), 12 + 16 + 1);
+        assert_eq!(entries.len(), 12 + 16 + 2, "the Strix Impact II and the Harpe II Ace receiver");
         assert_eq!(entries.last().unwrap().product_ids, [0x1ad0]);
         assert!(find(0x1a72).is_none(), "the Gladius III AimPoint's own receiver entry is elsewhere");
     }

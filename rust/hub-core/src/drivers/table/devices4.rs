@@ -548,7 +548,7 @@ mod tests {
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 62] = [
+    const NAMES: [&str; 63] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
@@ -596,6 +596,7 @@ mod tests {
         "ASUS TX Gaming Mouse Mini (cable)",
         "ASUS TUF Gaming Mini Miku Edition",
         "ASUS TUF Gaming Mini Miku Edition (cable)",
+        "ASUS ROG Strix Impact II Wireless",
         "ASUS ROG Harpe II Ace (receiver)",
         "HyperX Pulsefire Haste 2 Wireless",
         "HyperX Pulsefire Dart",
