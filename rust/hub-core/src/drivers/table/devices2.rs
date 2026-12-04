@@ -61,6 +61,19 @@ fn device_info_first(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<P
         .then(|| Part::new(f[25], f[26] == 1))
 }
 
+/// JS `SONIX_INFO_STEPS`: AJAZZ's GET_DEVICE_INFO on SONiX 2.4G receivers (ajazz.driveall.cn and its
+/// sister driver sites): the first 24-byte packet holds the level at info[17] (byte 25) and charging
+/// at info[18] (byte 26); the second packet is asked as AJAZZ's driver asks for it too, and nothing
+/// in it is needed.
+fn sonix_info_steps() -> Vec<Step> {
+    vec![
+        Step::new(ajazz_info_request(0, false), device_info_first),
+        Step::new(ajazz_info_request(24, true), |f, _, _| {
+            (f.first() == Some(&0x55) && f.get(1) == Some(&0x10) && f.get(3) == Some(&24)).then(Part::empty)
+        }),
+    ]
+}
+
 /// JS `f[0] === 0x00 && f[1] === 0x55 ? 1 : 0`: hidapi may keep the zero report id.
 fn zero_id_offset(f: &[u8]) -> usize {
     usize::from(f.first() == Some(&0x00) && f.get(1) == Some(&0x55))
@@ -314,14 +327,19 @@ pub(super) fn entries() -> Vec<Entry> {
         // confirmed on hardware.
         Entry {
             channel: Some(vec![Rule::page(0xff80).usage(0x01)]),
-            steps: vec![
-                Step::new(ajazz_info_request(0, false), device_info_first),
-                // the second packet, as AJAZZ's driver asks for it too; nothing in it is needed
-                Step::new(ajazz_info_request(24, true), |f, _, _| {
-                    (f.first() == Some(&0x55) && f.get(1) == Some(&0x10) && f.get(3) == Some(&24)).then(Part::empty)
-                }),
-            ],
+            steps: sonix_info_steps(),
             ..Entry::new("AJAZZ AK820 MAX, AULA F87 Pro (SONiX 2.4G receiver)", "keyboard", 0x0c45, &[0xfefc])
+        },
+        // Weikav NUT75, NUT65 V2 and MOX65 on the SONiX receiver 0c45:fef9 (issue #364): Weikav's own
+        // web driver (weikav.driveall.cn, layout-classic bundle, read 2026-12-04) lists fef9 for these
+        // three and reads them with the same GET_DEVICE_INFO (batteryLevel info[17], chargeStatus
+        // info[18]). It opens any of the pages FF68, FF80, FF60, FF00, FF01, FF1B; #364's receiver has
+        // FF60, where its scan caught the 55 FC 04 "2.4G disconnected" notice. Not confirmed on
+        // hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0xff80).usage(0x01), Rule::page(0xff60)]),
+            steps: sonix_info_steps(),
+            ..Entry::new("Weikav NUT75, NUT65 V2, MOX65 (SONiX 2.4G receiver)", "keyboard", 0x0c45, &[0xfef9])
         },
         // NuPhy keyboards as NuPhy IO reads them (its web app, drive.nuphy.io, re-checked 2026-12-01), on
         // the collection with no usage (unnumbered 64-byte reports): 55 <cmd> 00 <sum> <len> <off lo>
@@ -331,7 +349,9 @@ pub(super) fn entries() -> Vec<Entry> {
         // no answer, offset 0x20 (mode 0) is read, as TaskbarVitals nuphy.cpp does (checked on a WH80 on
         // its cable 19f5:a011). NuPhy IO drives the WH80's dongle 8f01 as the keyboard itself (issue
         // #300); the Node series' U1 dongle 2620 (#291) it opens only to update its firmware, so that one
-        // may never answer. Dongles not yet confirmed.
+        // may never answer. Dongles not yet confirmed. The Node 75 and Node 100 on their cables
+        // (1030-103c, every layout NuPhy IO lists, read 2026-12-04; issue #291) are keyboards to NuPhy
+        // IO, read the same way. Not yet confirmed.
         Entry {
             channel: Some(vec![Rule::page(0x01).no_usage()]),
             steps: vec![
@@ -349,7 +369,12 @@ pub(super) fn entries() -> Vec<Entry> {
             // reply to this 0x20 request could never match; the offset the request asks for is read
             // (what test/scan-1129 checks, calling the parse with the frame alone).
             fallback_steps: Some(vec![Step::new(nuphy_func_request(0x20), |f, _, _| nuphy_battery(f, 0x20))]),
-            ..Entry::new("NuPhy keyboards (NuPhy IO)", "keyboard", 0x19f5, &[0xa011, 0x8f01, 0x2620])
+            ..Entry::new(
+                "NuPhy keyboards (NuPhy IO)",
+                "keyboard",
+                0x19f5,
+                &[0xa011, 0x8f01, 0x2620, 0x1030, 0x1031, 0x1032, 0x1033, 0x1034, 0x1035, 0x1036, 0x1037, 0x1038, 0x103a, 0x103b, 0x103c],
+            )
         },
         // AJAZZ AJ200 / AJ200P "NL AI" mice on their receivers (vendor 0x363c, issue #293), from OpenMouse
         // mouse-protocol (docs/ajazz-aj200p.md, checked on the ED1C receiver) as
@@ -525,6 +550,7 @@ mod tests {
                 "AJAZZ AF82 (2.4G dongle)",
                 "AULA MINI60 HE",
                 "AJAZZ AK820 MAX, AULA F87 Pro (SONiX 2.4G receiver)",
+                "Weikav NUT75, NUT65 V2, MOX65 (SONiX 2.4G receiver)",
                 "NuPhy keyboards (NuPhy IO)",
                 "AJAZZ AJ200 (NL AI)",
                 "Keychron Nape Pro",
@@ -792,6 +818,37 @@ mod tests {
         assert_eq!(e.steps.len(), 1, "the 02 answer is not read as bars: it said 100 % at 3 and 4 of 5 bars (#314, #334)");
         assert_eq!(parse(&[0, 0, 0, 0], 0xfdfd, &p()), None);
         assert_eq!(req(&get(0x0c45, 0xfefe, "").steps[0]).last(), Some(&33), "the AULA receiver keeps its checksum");
+    }
+
+    // test/check-1204 'Weikav NUT75 on 0c45:fef9 (#364): AJAZZ GET_DEVICE_INFO on FF60, level byte 25'
+    #[test]
+    fn weikav_nut75_reads_get_device_info_on_ff60() {
+        let mut dev = test_device(0x0c45, 0xfef9, "", &[(0xff70, 0x71), (0xff60, 0x61)]);
+        dev.channels[0].path = std::ffi::CString::new("a").unwrap();
+        dev.channels[1].path = std::ffi::CString::new("b").unwrap();
+        let e = crate::drivers::table::find(&dev).unwrap();
+        assert!(e.name.contains("NUT75"));
+        let paths: Vec<String> = crate::drivers::tabled::channels_for(&dev, e.channel.as_deref()).iter().map(|c| c.path_str()).collect();
+        assert_eq!(paths, ["b"]);
+        let mut reply = vec![0u8; 33];
+        reply[0] = 0x55;
+        reply[1] = 0x10;
+        reply[25] = 62;
+        reply[26] = 1;
+        assert_eq!((e.steps[0].parse)(&reply, 0xfef9, &p()), Some(Part::new(62, true)));
+        let fefc = get(0x0c45, 0xfefc, "");
+        assert_eq!(fefc.steps.len(), e.steps.len(), "one protocol for both receivers");
+        for (a, b) in fefc.steps.iter().zip(&e.steps) {
+            assert_eq!(req(a), req(b));
+        }
+    }
+
+    // test/check-1204 'NuPhy Node 75 / Node 100 on their cables (#291) are read like the WH80'
+    #[test]
+    fn nuphy_node_75_and_100_cables() {
+        for pid in [0x1036, 0x1037, 0x1030] {
+            assert_eq!(get(0x19f5, pid, "").name, "NuPhy keyboards (NuPhy IO)");
+        }
     }
 
     // test/check-1201b 'VGN V98Pro V4 dongle 391d:2a04: BY Tech getBatteryStatus 87 on report 9 (#331)'
