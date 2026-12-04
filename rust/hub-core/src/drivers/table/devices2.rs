@@ -404,6 +404,19 @@ pub(super) fn entries() -> Vec<Entry> {
                 &[0xed00, 0xed05, 0xed08, 0xed0a, 0xed0c, 0xed1c, 0xed1e, 0xed26, 0xfc08, 0xfc0a, 0xfc0c, 0xfc1c, 0xfc1e, 0xfc26],
             )
         },
+        // AJAZZ AJ179 V2 on its 2.4G receiver 249A:5C2F (XCTECH "Wireless-Receiver"; issues #105, #112,
+        // #351), from thumb2086's PR #353, checked on a real mouse. Only MI_02 takes the 32-byte output
+        // report, so the entry names the interface. Report 0x10 asks for the battery; the reply echoes
+        // it: 10 00 01 0B 4E 36 32 34 84 01 11 01 00 5F 01 00 .. 00 E1. Byte 13 = percent (seen 13 to
+        // 100), byte 12 bit 0 = charging. With the mouse off the receiver can still answer from its
+        // cached frame. AJAZZ's own driver only writes settings and never reads it.
+        Entry {
+            channel: Some(vec![Rule::any().interface(2)]),
+            steps: vec![Step::new(pad(&[0x10], 32), |f, _, _| {
+                (f.len() >= 15 && f[0] == 0x10 && (1..=100).contains(&f[13])).then(|| Part::new(f[13], f[12] & 1 == 1))
+            })],
+            ..Entry::new("AJAZZ AJ179 V2", "mouse", 0x249a, &[0x5c2f])
+        },
         // Keychron Nape Pro trackball (ZMK) on the Link-KM receiver 3434:d026 or its own cable 0440, from
         // nvalis/nape_pro (docs/protocol-reference.md, checked on a real d026), KeychronNapeBatteryWidget
         // and NapeBar: on the raw HID collection 0xFF60/0x61 (32-byte reports), B2 asks the receiver for
@@ -553,6 +566,7 @@ mod tests {
                 "Weikav NUT75, NUT65 V2, MOX65 (SONiX 2.4G receiver)",
                 "NuPhy keyboards (NuPhy IO)",
                 "AJAZZ AJ200 (NL AI)",
+                "AJAZZ AJ179 V2",
                 "Keychron Nape Pro",
                 "GameSir Nova 2 Lite",
                 "MCHOSE K87 V3, G87 V3 (2.4G)",
@@ -818,6 +832,38 @@ mod tests {
         assert_eq!(e.steps.len(), 1, "the 02 answer is not read as bars: it said 100 % at 3 and 4 of 5 bars (#314, #334)");
         assert_eq!(parse(&[0, 0, 0, 0], 0xfdfd, &p()), None);
         assert_eq!(req(&get(0x0c45, 0xfefe, "").steps[0]).last(), Some(&33), "the AULA receiver keeps its checksum");
+    }
+
+    // test/ajazz-aj179-v2.test.js: captured on a real AJ179 V2 by thumb2086 (PR #353), mouse on its battery
+    #[test]
+    fn ajazz_aj179_v2_on_mi_02() {
+        let mut battery = vec![0x10, 0x00, 0x01, 0x0b, 0x4e, 0x36, 0x32, 0x34, 0x84, 0x01, 0x11, 0x01, 0x00, 0x5f, 0x01];
+        battery.extend([0u8; 16]);
+        battery.push(0xe1);
+        let mut charging = battery[..12].to_vec();
+        charging.extend([0x01, 0x64]);
+        charging.extend_from_slice(&battery[14..31]);
+        charging.push(0xe7);
+        let e = get(0x249a, 0x5c2f, "Wireless-Receiver");
+        assert_eq!(e.name, "AJAZZ AJ179 V2");
+        let ch = e.channel.as_ref().unwrap();
+        assert_eq!((ch.len(), ch[0].interface, ch[0].usage_page, ch[0].usage), (1, Some(2), None, UsageRule::Any));
+        let r = req(&e.steps[0]);
+        assert_eq!(r.len(), 32);
+        assert_eq!(r[0], 0x10);
+        assert!(r[1..].iter().all(|&b| b == 0));
+        let parse = |f: &[u8]| (e.steps[0].parse)(f, 0x5c2f, &p());
+        assert_eq!(parse(&battery), Some(Part::new(95, false)));
+        assert_eq!(parse(&charging), Some(Part::new(100, true)));
+        let mut other = vec![0x12, 0x02, 0xff];
+        other.resize(32, 0);
+        assert_eq!(parse(&other), None);
+        assert_eq!(parse(&[0x10, 0x00, 0x01]), None);
+        for b in [0x00, 0xff] {
+            let mut f = battery.clone();
+            f[13] = b;
+            assert_eq!(parse(&f), None);
+        }
     }
 
     // test/check-1204 'Weikav NUT75 on 0c45:fef9 (#364): AJAZZ GET_DEVICE_INFO on FF60, level byte 25'
