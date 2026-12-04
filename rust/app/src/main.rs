@@ -7,6 +7,7 @@ mod autostart;
 mod flyout;
 mod lang;
 mod support;
+mod taskbar;
 mod theme;
 mod toast;
 mod tray;
@@ -794,6 +795,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         free_window_at: Mutex::new(None),
         usb_watch: Mutex::new(None),
     });
+    // tray.js watchTaskbarTheme: dark-ink pictures on a light taskbar (#377).
+    app.state::<Shared>().tray.lock().unwrap().set_light_taskbar(&handle, taskbar::light());
     // tray.js setMode: in list mode the face shows at once, even with no devices.
     if tray_enabled {
         app.state::<Shared>().tray.lock().unwrap().set_mode(&handle, &tray_mode);
@@ -835,9 +838,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::Builder::new().name("timers".into()).spawn(move || {
         check_stale_readings(&h);
         let mut last_stale = Instant::now();
+        let mut last_taskbar = Instant::now();
         loop {
             std::thread::sleep(Duration::from_secs(5));
             let shared = h.state::<Shared>();
+            if last_taskbar.elapsed() >= Duration::from_secs(60) {
+                last_taskbar = Instant::now();
+                check_taskbar(&h);
+            }
             if shared.quitting.load(Ordering::SeqCst) {
                 return;
             }
@@ -937,10 +945,23 @@ fn main() {
             context
         })
         .expect("error while starting Battery Hub");
-    app.run(|_app, event| {
+    app.run(|app, event| match event {
         // With close-to-tray the window hides rather than closes: keep running in the tray.
-        if let RunEvent::ExitRequested { api, code: None, .. } = event {
-            api.prevent_exit();
-        }
+        RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+        // Windows says the theme changed: the taskbar may have too.
+        RunEvent::WindowEvent { event: WindowEvent::ThemeChanged(_), .. } => check_taskbar(app),
+        _ => {}
+    });
+}
+
+/// tray.js checkTaskbarTheme: the registry read off the main thread, the repaint on it.
+fn check_taskbar(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let light = taskbar::light();
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            h.state::<Shared>().tray.lock().unwrap().set_light_taskbar(&h, light);
+        });
     });
 }

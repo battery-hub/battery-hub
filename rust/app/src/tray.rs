@@ -97,6 +97,8 @@ pub struct Tray {
     list_key: Option<String>,
     /// tr(): the chosen language for the tray's words.
     pub lang: &'static str,
+    /// The taskbar is light: the battery and device pictures are drawn in dark ink (#377).
+    light: bool,
 }
 
 impl Tray {
@@ -112,7 +114,17 @@ impl Tray {
             list_tray: None,
             list_key: None,
             lang,
+            light: false,
         }
+    }
+
+    /// tray.js checkTaskbarTheme: a change of taskbar repaints every icon.
+    pub fn set_light_taskbar(&mut self, app: &AppHandle, light: bool) {
+        if light == self.light {
+            return;
+        }
+        self.light = light;
+        self.render(app);
     }
 
     fn tr(&self, text: &str) -> String {
@@ -303,7 +315,9 @@ impl Tray {
     }
 
     fn paint_device(&mut self, app: &AppHandle, slot_index: usize, info: &Info) -> tauri::Result<()> {
-        let file = image_file(info.capacity, info.charging, false, self.kind_of(info).as_deref());
+        let name = image_file(info.capacity, info.charging, false, self.kind_of(info).as_deref());
+        // the key: a change of taskbar repaints every icon
+        let file = if self.light { format!("light/{name}") } else { name };
         // The tooltip and menu show the exact level, which changes within one 5% picture.
         let status = self.status_text(info);
         let key = format!("{file}|{}|{status}", info.name);
@@ -390,8 +404,13 @@ pub fn image_file(fill: Option<u8>, charging: bool, offline: bool, kind: Option<
     }
 }
 
+/// A tray picture by file name; "light/<name>" is its dark-ink twin for a light taskbar.
 fn image(file: &str) -> Image<'static> {
-    let bytes = images::tray_png(file).or_else(|| images::tray_png("tray-offline.png")).expect("tray picture");
+    let found = match file.strip_prefix("light/") {
+        Some(name) => images::tray_light_png(name).or_else(|| images::tray_png(name)),
+        None => images::tray_png(file),
+    };
+    let bytes = found.or_else(|| images::tray_png("tray-offline.png")).expect("tray picture");
     Image::from_bytes(bytes).expect("tray png")
 }
 
@@ -407,6 +426,28 @@ mod tests {
         assert_eq!(image_file(None, false, false, Some("pen")), "tray-pen-offline.png");
         assert!(images::tray_png("tray-plug-100.png").is_some());
         assert!(images::tray_png("mood-sleep@2x.png").is_some());
+    }
+
+    // test/tray-light 'every battery and device picture has a dark-ink twin for a light taskbar'
+    #[test]
+    fn every_picture_has_a_dark_ink_twin() {
+        for kind in [None, Some("mouse"), Some("keyboard"), Some("headset"), Some("controller"), Some("pen")] {
+            for fill in (0..=100).step_by(5) {
+                let name = image_file(Some(fill), false, false, kind);
+                assert!(images::tray_light_png(&name).is_some(), "{name}");
+            }
+            assert!(images::tray_light_png(&image_file(Some(50), true, false, kind)).is_some());
+            assert!(images::tray_light_png(&image_file(None, false, true, kind)).is_some());
+        }
+        assert_ne!(images::tray_light_png("tray-mouse-55.png"), images::tray_png("tray-mouse-55.png"));
+        assert!(images::tray_light_png("mood-full@2x.png").is_none(), "the faces read on both taskbars");
+    }
+
+    #[test]
+    fn the_taskbar_is_light_only_when_windows_says_1() {
+        assert!(crate::taskbar::is_light(Some(1)));
+        assert!(!crate::taskbar::is_light(Some(0)));
+        assert!(!crate::taskbar::is_light(None), "missing on old Windows versions: a dark taskbar");
     }
 
     // test/tray 'the tray picture follows the device type from the receiver'
