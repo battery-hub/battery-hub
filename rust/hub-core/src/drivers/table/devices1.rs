@@ -30,6 +30,34 @@ fn cloud3_step() -> Step {
     })
 }
 
+/// JS `MC_HEADSET_BATTERY`: MCHOSE's "MC" headset protocol (V9 Pro 2, R9), as its M HUB web driver
+/// (buildMCFrame, createReadBatteryCommand, parseBatteryResponse) and
+/// fuyue521/Wireless-Device-Battery-Monitor-CN (tested on a V9 Pro 2) send it (issue #229):
+///
+/// ```text
+/// 55 AA 01 00 01 00 01 0B                read battery: start, version, flags, length, type 00 01, 0x0B
+/// 55 AA 01 .. .. 00 01 0B <on> <level>   <on> 0 = asleep; level bit 7 = charging
+/// ```
+///
+/// The headset also pushes 55 AA .. 00 04 22 <on> <level>. A frame with the check flag set carries
+/// an XOR byte after the body, which the parse doesn't need.
+fn mc_headset_battery() -> Step {
+    Step::new(pad(&[0x55, 0xaa, 0x01, 0x00, 0x01, 0x00, 0x01, 0x0b, 0x00], 64), |f, _, _| {
+        if f.len() < 10 || f[0] != 0x55 || f[1] != 0xaa || f[5] != 0x00 {
+            return None;
+        }
+        let reply = f[6] == 0x01 && f[7] == 0x0b;
+        let pushed = f[6] == 0x04 && f[7] == 0x22;
+        if !reply && !pushed {
+            return None;
+        }
+        if f[8] == 0 {
+            return Some(OFFLINE);
+        }
+        Some(Part::new(clamp_percent((f[9] & 0x7f).into()), f[9] & 0x80 != 0))
+    })
+}
+
 pub(super) fn entries() -> Vec<Entry> {
     vec![
         // ---- Headsets ----
@@ -354,29 +382,20 @@ pub(super) fn entries() -> Vec<Entry> {
             steps: vec![Step::new(pad(&[0x55, 0x65, 0x01], 64), mchose_status)],
             ..Entry::new("MCHOSE X9", "headset", 0x3837, &[0x6045])
         },
-        // MCHOSE's "MC" headset protocol, as its M HUB web driver (buildMCFrame,
-        // createReadBatteryCommand) and fuyue521/Wireless-Device-Battery-Monitor-CN (tested on a V9 Pro
-        // 2) send it (issue #229):
-        //   55 AA 01 00 01 00 01 0B                read battery: start, version, flags, length, type 00 01, 0x0B
-        //   55 AA 01 .. .. 00 01 0B <on> <level>   <on> 0 = asleep; level bit 7 = charging
-        // A pushed 04 22 frame carries the same two bytes.
+        // MCHOSE's "MC" headset protocol (mc_headset_battery above; issue #229).
         Entry {
             channel: Some(vec![Rule::page(0xff07).usage(0x0222)]),
-            steps: vec![Step::new(pad(&[0x55, 0xaa, 0x01, 0x00, 0x01, 0x00, 0x01, 0x0b, 0x00], 64), |f, _, _| {
-                if f.len() < 10 || f[0] != 0x55 || f[1] != 0xaa || f[5] != 0x00 {
-                    return None;
-                }
-                let reply = f[6] == 0x01 && f[7] == 0x0b;
-                let pushed = f[6] == 0x04 && f[7] == 0x22;
-                if !reply && !pushed {
-                    return None;
-                }
-                if f[8] == 0 {
-                    return Some(OFFLINE);
-                }
-                Some(Part::new(clamp_percent((f[9] & 0x7f).into()), f[9] & 0x80 != 0))
-            })],
+            steps: vec![mc_headset_battery()],
             ..Entry::new("MCHOSE V9 Pro 2", "headset", 0x3837, &[0x6011])
+        },
+        // MCHOSE R9 (3837:6013, issue #386): M HUB lists it next to the V9 Pro 2 as an MC-protocol
+        // headset (MC_HEADSET_MODEL_KEYS, report 0x55, READ_BATTERY 0x0B, battery push 04 22). Its
+        // owner's scan has both: 01 0B 01 4B and 04 22 01 4B (75 %, the headset at about 80 %), and
+        // 04 22 00 FF while asleep.
+        Entry {
+            channel: Some(vec![Rule::page(0xff07).usage(0x0222)]),
+            steps: vec![mc_headset_battery()],
+            ..Entry::new("MCHOSE R9", "headset", 0x3837, &[0x6013])
         },
         // HeadsetControl logitech_astro_a50_gen4 (issue #35): one reply per request, 02 STATUS LEN
         // PAYLOAD, status 0x02 = ok with payload. The base keeps the last level after the headset is
@@ -497,12 +516,32 @@ mod tests {
         p.is_some_and(|p| p.is_offline())
     }
 
+    // test/mchose-r9.test.js: frames from the owner's scan (issue #386), padded to 64 bytes
+    #[test]
+    fn mchose_r9_reads_the_mc_battery_frames() {
+        let hex = |s: &str| (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect::<Vec<u8>>();
+        let frame = |s: &str| pad(&hex(s), 64);
+        let dev = test_device(0x3837, 0x6013, "MCHOSE R9", &[(0xff07, 0x0222), (0x000c, 1), (0x000b, 5)]);
+        let e = crate::drivers::table::find(&dev).unwrap();
+        assert_eq!(e.name, "MCHOSE R9");
+        let ch = e.channel.as_ref().unwrap();
+        assert_eq!((ch.len(), ch[0].usage_page, ch[0].usage), (1, Some(0xff07), UsageRule::Is(0x0222)));
+        assert_eq!(req(&e.steps[0])[..9], [0x55, 0xaa, 0x01, 0x00, 0x01, 0x00, 0x01, 0x0b, 0x00]);
+        assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
+        let s = &e.steps[0];
+        assert_eq!(parse(s, &frame("55aa01010300010b014b42")), Some(Part::new(75, false)));
+        assert_eq!(parse(s, &frame("55aa010103000422014b6e")), Some(Part::new(75, false)));
+        assert!(offline(parse(s, &frame("55aa01010300042200ffdb"))));
+        assert_eq!(parse(s, &frame("55aa01010200010c000e")), None, "the EQ mode frame");
+        assert_eq!(parse(s, &frame("55aa010106000600800000001899")), None, "the firmware frame");
+    }
+
     #[test]
     fn every_entry_is_found_for_each_of_its_ids() {
         let mine = entries();
-        assert_eq!(mine.len(), 31);
+        assert_eq!(mine.len(), 32);
         assert_eq!(mine[0].name, "SteelSeries Arctis 1");
-        assert_eq!(mine[30].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
+        assert_eq!(mine[31].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
         for e in &mine {
             assert!(!e.steps.is_empty() && !e.kind.is_empty(), "{}", e.name);
             for s in e.steps.iter().chain(e.fallback_steps.iter().flatten()) {
