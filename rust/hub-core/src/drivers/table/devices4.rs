@@ -33,6 +33,27 @@ fn m690_step(request: Vec<u8>, parse: impl Fn(&[u8], u16, &Partial) -> Option<Pa
     Step::feature(0x05, 8, parse).with_request(request).with_wait(30).with_tries(3)
 }
 
+/// G-Wolves' getOldBattery reply: A1 02 8F .. <charging> <level>, with or without a byte before it.
+fn g_wolves_old_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    let i = (0..3).find(|&o| f.get(o) == Some(&0xa1) && f.get(o + 1) == Some(&0x02) && f.get(o + 2) == Some(&0x8f))?;
+    if f.len() < i + 6 {
+        return None;
+    }
+    let level = f[i + 5];
+    (1..=100).contains(&level).then(|| Part::new(level, f[i + 4] == 1))
+}
+
+/// The G-Wolves VUK on its receiver (link 1) or its cable (link 0).
+fn g_wolves_vuk(product_ids: &[u16], link: u8, wired: bool) -> Entry {
+    Entry {
+        family: Some("G-Wolves VUK".into()),
+        wired,
+        channel: Some(vec![Rule::page(0xffff)]),
+        steps: vec![Step::feature(0x00, 65, g_wolves_old_battery).with_request(pad(&[0x00, 0x00, 0x02, 0x8f, link], 65)).with_wait(50).with_tries(4)],
+        ..Entry::new(if wired { "G-Wolves VUK (cable)" } else { "G-Wolves VUK" }, "mouse", 0x33e4, product_ids)
+    }
+}
+
 pub(super) fn entries() -> Vec<Entry> {
     let mut v = vec![
         // Plantronics / Poly BT600 dongle with a Voyager headset (HeadsetControl plantronics_bt600.hpp,
@@ -433,6 +454,13 @@ pub(super) fn entries() -> Vec<Entry> {
             ],
             ..Entry::new("Ninjutso Sora V3", "mouse", 0x093a, &[0xeb02, 0xe010])
         },
+        // G-Wolves VUK on its 8K Receiver-N (33e4:3917, issue #375) and its cable (3908). G-Wolves' web
+        // driver (mouse.xyz) marks the VUK "old protocol"; its getOldBattery (read in a copy of that
+        // driver's code): feature report 0 of 64 bytes, 00 02 8F <1 on the receiver, 0 on the cable>,
+        // then the reply A1 02 8F .. <charging> <level> (with or without a byte before it). The
+        // collection is the one with the 64-byte feature report (0xFFFF here). Not confirmed on hardware.
+        g_wolves_vuk(&[0x3917], 1, false),
+        g_wolves_vuk(&[0x3908], 0, true),
         // Delux M800 Pro / Kmart wireless mouse receiver and cable (fuyue521 misc_mice.cpp; OpenMouse's
         // kmart, confirmed on 5b2f): feature report 0C 01 20 00 <sequence> (the sequence must change),
         // level at 18, state at 19 (1 charging, 2 full). fuyue521 PollDeluxM800 checks the 0x20 echo.
@@ -543,12 +571,35 @@ mod tests {
         step.request.build(&Partial::default()).unwrap()
     }
 
+    // test/check-1204 'G-Wolves VUK 33e4:3917 (#375): feature report 0, 00 02 8F 01, reply A1 02 8F .. charging level'
+    #[test]
+    fn g_wolves_vuk_reads_get_old_battery() {
+        let dev = test_device(0x33e4, 0x3917, "", &[(0xffff, 1), (0xffa0, 1)]);
+        let e = crate::drivers::table::find(&dev).unwrap();
+        assert_eq!(e.name, "G-Wolves VUK");
+        assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
+        let s = &e.steps[0];
+        assert_eq!((s.via, s.report_id, s.length, s.wait_ms, s.tries), (Via::Feature, 0x00, 65, Some(50), Some(4)));
+        let r = req(s);
+        assert_eq!(r.len(), 65);
+        assert_eq!(r[..5], [0x00, 0x00, 0x02, 0x8f, 0x01]);
+        let parse = |f: &[u8]| (s.parse)(f, 0x3917, &Partial::default());
+        let mut with_byte = vec![0x00, 0xa1, 0x02, 0x8f, 0x00, 0x00, 0x4b];
+        with_byte.resize(65, 0);
+        assert_eq!(parse(&with_byte), Some(Part::new(75, false)));
+        assert_eq!(parse(&[0xa1, 0x02, 0x8f, 0x00, 0x01, 0x40, 0]), Some(Part::new(64, true)));
+        assert_eq!(parse(&[0x00, 0x00, 0x02, 0x8f, 0x01, 0, 0]), None, "our own request echoed back");
+        let cable = crate::drivers::table::find(&test_device(0x33e4, 0x3908, "", &[(0xffff, 1)])).unwrap();
+        assert!(cable.wired);
+        assert_eq!(req(&cable.steps[0])[4], 0x00);
+    }
+
     fn frame(bytes: &[u8]) -> Vec<u8> {
         pad(bytes, 64)
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 63] = [
+    const NAMES: [&str; 65] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
@@ -607,6 +658,8 @@ mod tests {
         "CROCIRIS X7",
         "DARKRIM SHADOW",
         "Ninjutso Sora V3",
+        "G-Wolves VUK",
+        "G-Wolves VUK (cable)",
         "Delux M800 Pro",
         "Redragon M690 PRO",
         "SteelSeries Rival 3 Wireless",
