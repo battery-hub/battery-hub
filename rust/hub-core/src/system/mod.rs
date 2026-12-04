@@ -62,6 +62,10 @@ pub struct Found {
     pub capacity: u8,
     /// Connected now. A Bluetooth device that isn't keeps the last level Windows saw.
     pub connected: bool,
+    /// What Windows made of a Bluetooth device: "keyboard" or "mouse" when its container holds
+    /// only that kind of device (issue #378), else none.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub device_type: Option<String>,
 }
 
 /// system-batteries.js `parseScan(line)`: one JSON line from a helper program, a list or a single
@@ -87,6 +91,7 @@ fn found_in(d: &Value) -> Option<Found> {
         kind: text("kind"),
         capacity: capacity as u8,
         connected: d.get("connected").and_then(Value::as_bool).unwrap_or(false),
+        device_type: d.get("type").and_then(Value::as_str).map(str::to_string),
     })
 }
 
@@ -631,7 +636,7 @@ mod tests {
     const MOUSE_MAC: &str = "AABBCCDDEEFF";
 
     fn found(id: &str, capacity: u8) -> Found {
-        Found { id: id.into(), name: "Mouse".into(), kind: "bluetooth".into(), capacity, connected: true }
+        Found { id: id.into(), name: "Mouse".into(), kind: "bluetooth".into(), capacity, connected: true, device_type: None }
     }
 
     fn ids(list: &[Found]) -> Vec<&str> {
@@ -730,6 +735,16 @@ mod tests {
         assert_eq!(parse_scan("not json"), None);
     }
 
+    // test/tray-light 'a Bluetooth device keeps the type Windows gives it (#378)'
+    #[test]
+    fn a_bluetooth_device_keeps_the_type_windows_gives_it() {
+        let list = parse_scan(r#"[{"id":"bt:BTHLE-DEV_F01C8A5CEAC2","name":"Rockfall 3 WL","kind":"bluetooth","capacity":80,"connected":true,"type":"keyboard"}]"#).unwrap();
+        assert_eq!(list[0].device_type.as_deref(), Some("keyboard"));
+        assert_eq!(crate::icons::device_icon_name(&list[0].name, "", None, list[0].device_type.as_deref()), "keyboard");
+        assert_eq!(crate::icons::device_icon_name(&list[0].name, "", None, None), "plug", "the name alone says nothing");
+        assert_eq!(serde_json::to_value(&list[0]).unwrap()["type"], "keyboard", "the helper's JSON key");
+    }
+
     #[test]
     fn parse_scan_reads_the_helpers_fields() {
         let line = r#"[{"id":"bt:BTHLE\\Dev_d228599c0140\\8&1420c792&0&d228599c0140","name":"MX Master 4","kind":"bluetooth","capacity":95,"connected":false},{"id":"xinput:0","name":"Xbox controller 1","kind":"xinput","capacity":100,"connected":true}]"#;
@@ -740,6 +755,7 @@ mod tests {
             kind: "bluetooth".into(),
             capacity: 95,
             connected: false,
+            device_type: None,
         });
         assert_eq!(ids(&list), ["bt:BTHLE\\Dev_d228599c0140\\8&1420c792&0&d228599c0140", "xinput:0"]);
         // what the helper printed is what Found serializes to

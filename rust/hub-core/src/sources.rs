@@ -9,7 +9,7 @@ use crate::poller::{Command, HeadsetMsg, HeadsetSource, WinDevice, WindowsSource
 use crate::system::{Found, SystemBatteries};
 
 fn win_device(f: Found) -> WinDevice {
-    WinDevice { id: f.id, name: f.name, kind: f.kind, capacity: Some(f.capacity), connected: f.connected }
+    WinDevice { id: f.id, name: f.name, kind: f.kind, capacity: Some(f.capacity), connected: f.connected, device_type: f.device_type }
 }
 
 /// system-batteries.js through the process-wide [`SystemBatteries`].

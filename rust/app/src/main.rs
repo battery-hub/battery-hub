@@ -366,7 +366,12 @@ async fn devices_list_live(app: AppHandle) -> Result<Vec<Value>, String> {
                 "xinput" => "Xbox wireless",
                 _ => "",
             };
-            json!({ "id": d.id, "product": d.name, "manufacturer": source, "channelCount": 0, "suggestedDriver": "system" })
+            let mut v = json!({ "id": d.id, "product": d.name, "manufacturer": source, "channelCount": 0, "suggestedDriver": "system" });
+            // what Windows made of it: keyboard or mouse
+            if let Some(t) = &d.device_type {
+                v["deviceType"] = json!(t);
+            }
+            v
         })
         .collect();
     let cards = app.state::<Shared>().store.lock().unwrap().devices();

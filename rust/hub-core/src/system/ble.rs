@@ -143,7 +143,7 @@ fn read_paired(only: Option<&[String]>, all: bool) -> Vec<Found> {
         let Ok(address) = u64::from_str_radix(&mac, 16) else { continue };
         let Some(level) = winrt::level(address).ok().flatten() else { continue };
         let name = text(property(node, &NAME)).unwrap_or_else(|| "Bluetooth device".into());
-        found.push(Found { id: format!("ble:{mac}"), name, kind: "bluetooth".into(), capacity: level, connected: true });
+        found.push(Found { id: format!("ble:{mac}"), name, kind: "bluetooth".into(), capacity: level, connected: true, device_type: None });
     }
     found
 }

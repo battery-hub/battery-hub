@@ -50,8 +50,18 @@ fn xinput_level(level: u8) -> u8 {
     XINPUT_LEVELS[usize::from(level.min(3))]
 }
 
-fn bluetooth_entry(id: &str, name: String, capacity: u8, connected: bool) -> Found {
-    Found { id: format!("bt:{id}"), name, kind: "bluetooth".into(), capacity, connected }
+fn bluetooth_entry(id: &str, name: String, capacity: u8, connected: bool, device_type: Option<&'static str>) -> Found {
+    Found { id: format!("bt:{id}"), name, kind: "bluetooth".into(), capacity, connected, device_type: device_type.map(str::to_string) }
+}
+
+/// SystemBatteries.cs TypeOf: only a clear answer. A gaming mouse often has a keyboard part too,
+/// so both together say nothing. `kinds`: bit 1 a keyboard, bit 2 a mouse.
+fn type_of_kinds(kinds: u8) -> Option<&'static str> {
+    match kinds {
+        1 => Some("keyboard"),
+        2 => Some("mouse"),
+        _ => None,
+    }
 }
 
 /// One scan, exactly as SystemBatteries.cs printed it: the Bluetooth devices Windows has a
@@ -76,7 +86,22 @@ pub fn read_windows() -> Vec<Found> {
 fn bluetooth(found: &mut Vec<Found>) {
     use std::collections::HashMap;
 
-    use super::devnode::{ids, locate, property, text, BATTERY, BLUETOOTH_CLASS, CONNECTED, NAME, SYSTEM_CLASS};
+    use super::devnode::{ids, locate, property, text, BATTERY, BLUETOOTH_CLASS, CONNECTED, CONTAINER, KEYBOARD_CLASS, MOUSE_CLASS, NAME, SYSTEM_CLASS};
+
+    // What Windows made of each physical device (one container id per device): its keyboard and
+    // mouse parts (sound endpoints are left out: a speaker has them as much as a headset). A
+    // Bluetooth device's name often doesn't say what it is (issue #378: "Rockfall 3 WL" is a
+    // keyboard), but the devices Windows made for it do.
+    let container = |node: u32| property(node, &CONTAINER).filter(|c| c.len() == 16);
+    let mut kinds: HashMap<Vec<u8>, u8> = HashMap::new();
+    for (class, bit) in [(KEYBOARD_CLASS, 1u8), (MOUSE_CLASS, 2u8)] {
+        for id in ids(class) {
+            let Some(node) = locate(&id) else { continue };
+            let Some(c) = container(node) else { continue };
+            *kinds.entry(c).or_default() |= bit;
+        }
+    }
+    let type_of = |node: u32| container(node).and_then(|c| kinds.get(&c).copied()).and_then(type_of_kinds);
 
     // Classic Bluetooth device nodes (BTHENUM\DEV_<mac>\...), by address: their name and link
     // state. LE devices with a level Windows shows are listed from here too (BTHLE\DEV_...).
@@ -89,7 +114,7 @@ fn bluetooth(found: &mut Vec<Found>) {
         let Some(battery) = property(node, &BATTERY).filter(|b| !b.is_empty()) else { continue };
         let Some(connected) = link_state(property(node, &CONNECTED).as_deref()) else { return };
         let name = text(property(node, &NAME)).unwrap_or_else(|| "Bluetooth device".into());
-        found.push(bluetooth_entry(&id.text, name, battery[0], connected));
+        found.push(bluetooth_entry(&id.text, name, battery[0], connected, type_of(node)));
     }
     // Classic headsets: Windows keeps the battery on the Hands-Free service node (System class),
     // whose own link state reads false. Name and link state come from the device node instead.
@@ -107,7 +132,7 @@ fn bluetooth(found: &mut Vec<Found>) {
         let name = text(property(device, &NAME))
             .or_else(|| text(property(node, &NAME)))
             .unwrap_or_else(|| "Bluetooth headset".into());
-        found.push(bluetooth_entry(&id.text, name, battery[0], connected));
+        found.push(bluetooth_entry(&id.text, name, battery[0], connected, type_of(device)));
     }
 }
 
@@ -173,6 +198,7 @@ fn xinput(found: &mut Vec<Found>) {
             kind: "xinput".into(),
             capacity: xinput_level(info.BatteryLevel.0),
             connected: true,
+            device_type: None,
         });
     }
 }
@@ -180,6 +206,17 @@ fn xinput(found: &mut Vec<Found>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // SystemBatteries.cs TypeOf (issue #378): only a clear answer
+    #[test]
+    fn a_container_with_only_a_keyboard_or_only_a_mouse_gives_its_type() {
+        assert_eq!(type_of_kinds(1), Some("keyboard"));
+        assert_eq!(type_of_kinds(2), Some("mouse"));
+        assert_eq!(type_of_kinds(3), None, "a gaming mouse often has a keyboard part too");
+        assert_eq!(type_of_kinds(0), None);
+        let d = bluetooth_entry("BTHLE-DEV_F01C8A5CEAC2", "Rockfall 3 WL".into(), 80, true, Some("keyboard"));
+        assert_eq!(d.device_type.as_deref(), Some("keyboard"));
+    }
 
     #[test]
     fn classic_device_nodes_give_their_address() {
@@ -233,7 +270,7 @@ mod tests {
 
     #[test]
     fn bluetooth_entries_look_like_the_helpers_json() {
-        let d = bluetooth_entry(r"BTHLE\Dev_d228599c0140\8&1420c792&0&d228599c0140", "MX Master 4".into(), 95, false);
+        let d = bluetooth_entry(r"BTHLE\Dev_d228599c0140\8&1420c792&0&d228599c0140", "MX Master 4".into(), 95, false, None);
         assert_eq!(
             serde_json::to_string(&d).unwrap(),
             r#"{"id":"bt:BTHLE\\Dev_d228599c0140\\8&1420c792&0&d228599c0140","name":"MX Master 4","kind":"bluetooth","capacity":95,"connected":false}"#

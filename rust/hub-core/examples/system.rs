@@ -18,12 +18,13 @@ fn print(list: &[Found]) {
     }
     for d in list {
         println!(
-            "  {:<70} {:<28} {:>3}%  {}  [{}]",
+            "  {:<70} {:<28} {:>3}%  {}  [{}]{}",
             d.id,
             d.name,
             d.capacity,
             if d.connected { "connected" } else { "not connected" },
-            d.kind
+            d.kind,
+            d.device_type.as_deref().map(|t| format!(" type: {t}")).unwrap_or_default()
         );
     }
 }

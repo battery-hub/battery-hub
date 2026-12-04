@@ -27,6 +27,12 @@ pub(super) const BATTERY: DEVPROPKEY = key(0x104ea319_6ee2_4701_bd47_8ddbf425bbe
 pub(super) const CONNECTED: DEVPROPKEY = key(0x83da6326_97a6_4088_9453_a1923f573b29, 15);
 /// The name Windows shows (DEVPKEY_NAME).
 pub(super) const NAME: DEVPROPKEY = key(0xb725f130_47ef_101a_a5f1_02608c9eebac, 10);
+/// DEVPKEY_Device_ContainerId: one id per physical device, shared by every device node Windows
+/// made for it (a GUID, 16 bytes).
+pub(super) const CONTAINER: DEVPROPKEY = key(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c, 2);
+/// Setup classes Keyboard and Mouse.
+pub(super) const KEYBOARD_CLASS: &str = "{4d36e96b-e325-11ce-bfc1-08002be10318}";
+pub(super) const MOUSE_CLASS: &str = "{4d36e96f-e325-11ce-bfc1-08002be10318}";
 
 /// The C# helpers read every property into a 512-byte buffer; a bigger one counts as absent.
 const PROPERTY_BUFFER: usize = 512;

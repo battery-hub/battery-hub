@@ -91,6 +91,8 @@ pub struct WinDevice {
     pub kind: String,
     pub capacity: Option<u8>,
     pub connected: bool,
+    /// "keyboard" or "mouse": what Windows made of a Bluetooth device (issue #378).
+    pub device_type: Option<String>,
 }
 
 /// The Windows battery watcher the poller reads Windows routes from (system-batteries.js API).
@@ -845,7 +847,7 @@ impl Poller {
             if !self.is_tracked(&id) {
                 continue;
             }
-            let Some(cfg) = self.card(&id) else { continue };
+            let Some(mut cfg) = self.card(&id) else { continue };
             let routes = routes_of(&cfg);
 
             // Event-driven devices (headset): a long-lived listener owns the connection and pushes
@@ -894,7 +896,15 @@ impl Poller {
                     if let Some(t) = system_scan.take() {
                         let _ = t.join();
                     }
-                    self.read_windows_route(&route.id)
+                    let attempt = self.read_windows_route(&route.id);
+                    // A card added before Windows' device type was read gets it now (issue #378); a
+                    // type the owner picked by hand (customIcon) still wins in the icon.
+                    let found_type = self.windows.get(&route.id).and_then(|f| f.device_type);
+                    if let Some(t) = found_type.filter(|_| attempt.status == "ok" && cfg.device_type.as_deref().is_none_or(str::is_empty)) {
+                        self.upsert(&id, |c| c.device_type = Some(t.clone()));
+                        cfg.device_type = Some(t);
+                    }
+                    attempt
                 } else {
                     let driver = drivers::by_id(route.driver_id.as_deref().unwrap_or("generic"));
                     let mut a = self.attempt_read(&route.id, driver, route.profile.as_ref(), &live);
