@@ -1,6 +1,8 @@
-//! The Rust preview's bronze look, so it can't be mixed up with the Electron app. The pages in
-//! src/renderer stay untouched: their Content-Security-Policy allows only files of the app itself,
-//! so the bronze logo and colours are served in place of / after the originals.
+//! The Rust app's own look: the new design (Figma file HeGQ9Us55scq4iKxJNeFN5) in rust/app/ui,
+//! and the bronze logo with a "Rust" tag so it can't be mixed up with the Electron app. The pages
+//! in src/renderer (markup and scripts, shared with the Electron app) stay untouched: their
+//! Content-Security-Policy allows only files of the app itself, so the design's stylesheets and
+//! pictures are served in place of the originals.
 
 use std::borrow::Cow;
 
@@ -8,8 +10,11 @@ use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
 use tauri::{Assets, Runtime};
 
 const LOGO: &[u8] = include_bytes!("../icons/app-icon-bronze.png");
-const CSS: &str = include_str!("theme.css");
-/// The "Rust" tag in the title bar.
+const STYLES: &str = include_str!("../ui/styles.css");
+const FLYOUT: &str = include_str!("../ui/flyout.css");
+const SUPPORTED: &str = include_str!("../ui/supported.svg");
+const CHEVRON: &str = include_str!("../ui/chevron.svg");
+/// The "Rust" tag and the maximize button in the title bar.
 pub const SCRIPT: &str = include_str!("theme.js");
 
 pub struct Bronze<R: Runtime>(pub Box<dyn Assets<R>>);
@@ -18,12 +23,10 @@ impl<R: Runtime> Assets<R> for Bronze<R> {
     fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
         match key.as_ref() {
             "/app-icon.png" => Some(Cow::Borrowed(LOGO)),
-            "/styles.css" | "/flyout.css" => {
-                let mut css = self.0.get(key)?.into_owned();
-                css.extend_from_slice(b"\n");
-                css.extend_from_slice(CSS.as_bytes());
-                Some(Cow::Owned(css))
-            }
+            "/styles.css" => Some(Cow::Borrowed(STYLES.as_bytes())),
+            "/flyout.css" => Some(Cow::Borrowed(FLYOUT.as_bytes())),
+            "/design/supported.svg" => Some(Cow::Borrowed(SUPPORTED.as_bytes())),
+            "/design/chevron.svg" => Some(Cow::Borrowed(CHEVRON.as_bytes())),
             _ => self.0.get(key),
         }
     }

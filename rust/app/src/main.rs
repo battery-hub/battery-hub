@@ -198,7 +198,7 @@ fn create_main_window(app: &AppHandle, show: bool) {
     let theme = theme_setting(app);
     let built = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("Battery Hub (Rust)")
-        .inner_size(960.0, 660.0)
+        .inner_size(1000.0, 880.0)
         .min_inner_size(720.0, 500.0)
         .decorations(false)
         .shadow(true)

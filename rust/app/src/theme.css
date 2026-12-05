@@ -1,9 +1,0 @@
-/* The Rust preview's look, added after the page's own stylesheet (theme.rs): bronze instead of
-   green for the accent, so it can't be mixed up with the Electron app. Battery level colours
-   (--green, --level-*, --ok) are left alone: they mean something. */
-:root { --accent: #a4652c; --accent-hover: color-mix(in srgb, var(--accent) 86%, black); --accent-soft: color-mix(in srgb, var(--accent) 15%, transparent); }
-@media (prefers-color-scheme: dark) {
-  :root { --accent: #d39a5e; --accent-hover: color-mix(in srgb, var(--accent) 84%, white); --accent-soft: color-mix(in srgb, var(--accent) 22%, transparent); }
-}
-.rust-tag { margin-left: 6px; padding: 1px 6px; border-radius: 6px; font-size: 10px; font-weight: 600;
-  letter-spacing: .02em; color: #fff; background: linear-gradient(135deg, #c48a4f, #8a5221); vertical-align: middle; }

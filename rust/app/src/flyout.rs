@@ -15,15 +15,16 @@
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use tauri::window::{Effect, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Rect, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::tray::Info;
 
 const LABEL: &str = "flyout";
-const WIDTH: f64 = 300.0;
-const ROW: f64 = 45.0;
-const CHROME: f64 = 62.0;
+// The design's tray panel (Figma 4:251): 320 wide; 16 padding, a 20 px header and 8 px gaps, each row
+// 40 px (6 + 18 + 6 + 4 + 6) plus its gap, and the 1 px border.
+const WIDTH: f64 = 320.0;
+const ROW: f64 = 48.0;
+const CHROME: f64 = 54.0;
 const EXIT_MS: u64 = 90;
 const EDGE: f64 = 12.0;
 pub const FREE_AFTER: Duration = Duration::from_secs(60);
@@ -188,9 +189,10 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .minimizable(false)
         .skip_taskbar(true)
         .always_on_top(true)
-        .shadow(true)
+        // The panel draws its own rounded, solid surface (ui/flyout.css): no glass, and no window
+        // shadow, which would be square around the rounded corners.
+        .shadow(false)
         .visible(false)
-        .effects(EffectsBuilder::new().effect(Effect::Acrylic).build())
         .initialization_script(crate::BRIDGE)
         .initialization_script(crate::THEME)
         .on_page_load(|win, payload| {
