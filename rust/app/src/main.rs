@@ -174,20 +174,25 @@ fn theme_setting(app: &AppHandle) -> Option<Theme> {
     }
 }
 
+/// The design's sidebar color (the window's background before the page draws).
 fn window_color(dark: bool) -> tauri::window::Color {
     if dark {
-        tauri::window::Color(0x1f, 0x22, 0x26, 0xff)
+        tauri::window::Color(0x1d, 0x1d, 0x1f, 0xff)
     } else {
-        tauri::window::Color(0xec, 0xef, 0xf0, 0xff)
+        tauri::window::Color(0xed, 0xed, 0xf0, 0xff)
     }
 }
 
 fn apply_theme(app: &AppHandle) {
+    let theme = theme_setting(app);
     if let Some(w) = app.get_webview_window(MAIN) {
-        let theme = theme_setting(app);
         let _ = w.set_theme(theme);
         let dark = theme.or_else(|| w.theme().ok()) == Some(Theme::Dark);
         let _ = w.set_background_color(Some(window_color(dark)));
+    }
+    // The tray panel follows the same setting (Electron's nativeTheme covers every window).
+    if let Some(w) = app.get_webview_window("flyout") {
+        let _ = w.set_theme(theme);
     }
 }
 

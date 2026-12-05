@@ -18,6 +18,22 @@
   --space-lg: 16px;
   color-scheme: dark;
 }
+/* Light mode (Figma "Light / Tray panel" 73:867); the panel follows Settings > Theme like the app. */
+@media (prefers-color-scheme: light) {
+  :root {
+    --color-surface: #ffffff;
+    --color-line: #dcdce1;
+    --color-control: #ffffff;
+    --color-text: #1b1b1f;
+    --color-text-muted: #606069;
+    --color-state-ok: #1e9a50;
+    --color-state-ok-plus: #0f9b6e;
+    --color-state-warn: #b97800;
+    --color-state-bad: #cc3333;
+    color-scheme: light;
+  }
+  button:hover { background: #e0e0e5; }
+}
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; overflow: hidden; background: transparent; }
 body {

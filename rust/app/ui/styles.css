@@ -1,11 +1,12 @@
 /* ============================================================
    Battery Hub (Rust): the new design (Figma file HeGQ9Us55scq4iKxJNeFN5, collection "Wireframe").
    Served in place of src/renderer/styles.css (theme.rs); the pages' markup and scripts are the
-   Electron app's own. Every color, radius and spacing is a named token below, so a second palette
-   (the Light mode being added to the same collection) only has to set them again.
+   Electron app's own. Every color, radius and spacing is a named token below; the Light mode of
+   the same collection sets the colors again under prefers-color-scheme: light (the window follows
+   Settings > Theme, see apply_theme in main.rs).
    ============================================================ */
 :root {
-  /* Wireframe / color, dark (today's values) */
+  /* Wireframe / color, Dark mode */
   --color-canvas: #ffffff;
   --color-window: #19191a;
   --color-sidebar: #1d1d1f;
@@ -15,6 +16,7 @@
   --color-line: #1d1d1f;
   --color-line-2: #1f2022;
   --color-edge-highlight: #393939;
+  --color-edge-low: #1e1e1e;
   --color-placeholder: #4b4949;
   --color-text: #ffffff;
   --color-text-selected: #b3fffe;
@@ -62,7 +64,51 @@
   --green: var(--color-state-ok);
   --yellow: var(--color-state-warn);
   --red: var(--color-state-bad);
+
+  /* Not in the design: the charging band in the history chart (state-ok + at 12%), the line
+     around menus and tooltips, a card's hover line, and the menus' shadow. */
+  --charge-tint: rgba(137, 255, 180, 0.12);
+  --edge-pop: var(--color-edge-highlight);
+  --edge-hover: var(--color-edge-highlight);
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.4);
+  --img-supported: url("design/supported.svg");
+  --img-chevron: url("design/chevron.svg");
   color-scheme: dark;
+}
+
+/* Wireframe / color, Light mode (Figma section "Light theme" 73:866). */
+@media (prefers-color-scheme: light) {
+  :root {
+    --color-canvas: #ffffff;
+    --color-window: #f6f6f8;
+    --color-sidebar: #ededf0;
+    --color-surface: #ffffff;
+    --color-surface-strong: #e0e0e5;
+    --color-surface-selected: #1c1c1f;
+    --color-line: #dcdce1;
+    --color-line-2: #ebebef;
+    --color-edge-highlight: #ffffff;
+    --color-edge-low: #e4e4e8;
+    --color-placeholder: #b8b8bf;
+    --color-text: #1b1b1f;
+    --color-text-selected: #00777a;
+    --color-text-muted: #606069;
+    --color-accent: #1c1c1f;
+    --color-on-accent: #ffffff;
+    --color-control: #ffffff;
+    --color-state-ok: #1e9a50;
+    --color-state-ok-plus: #0f9b6e;
+    --color-state-warn: #b97800;
+    --color-state-bad: #cc3333;
+
+    --charge-tint: rgba(15, 155, 110, 0.12);
+    --edge-pop: var(--color-line);
+    --edge-hover: var(--color-placeholder);
+    --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.12);
+    --img-supported: url("design/supported-light.svg");
+    --img-chevron: url("design/chevron-light.svg");
+    color-scheme: light;
+  }
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -139,8 +185,13 @@ button { font: inherit; color: inherit; }
 .content {
   flex: 1; min-width: 0; overflow-y: auto;
   padding: var(--space-xl);
-  background: var(--color-window);
-  border: 1px solid var(--color-edge-highlight);
+  /* The design's angular stroke: edge-highlight at the bottom right, edge-low at the bottom left,
+     line at the top left (stops read from the Figma render; same angles in both modes). */
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--color-window), var(--color-window)) padding-box,
+    conic-gradient(from -30deg, var(--color-line) 0deg, var(--color-edge-highlight) 187deg,
+      var(--color-edge-low) 270deg, var(--color-line) 360deg) border-box;
   border-radius: var(--radius-lg);
 }
 .content::-webkit-scrollbar { width: 10px; }
@@ -211,7 +262,7 @@ button { font: inherit; color: inherit; }
   animation-delay: calc(var(--i, 0) * 50ms);
 }
 @keyframes cardIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-.device-card:hover { border-color: var(--color-edge-highlight); }
+.device-card:hover { border-color: var(--edge-hover); }
 .device-card::before, .device-card::after { content: none; }
 .device-card.dragging { visibility: hidden; animation: none; }
 .device-card:focus-visible { outline: 2px solid var(--color-text-selected); outline-offset: 2px; }
@@ -250,7 +301,7 @@ button { font: inherit; color: inherit; }
 .name-edit {
   flex: 1; min-width: 0; font: 600 15px/20px var(--font-ui);
   padding: 2px 6px; border-radius: var(--radius-sm); color: var(--color-text);
-  border: 1px solid var(--color-edge-highlight); background: var(--color-control); outline: none;
+  border: 1px solid var(--edge-pop); background: var(--color-control); outline: none;
 }
 .device-sub, .device-estimate { font-size: 12px; line-height: 16px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 .device-estimate { margin-top: calc(2px - var(--space-md)); }
@@ -298,9 +349,9 @@ button { font: inherit; color: inherit; }
   position: absolute; right: 6px; top: 30px; z-index: 20;
   padding: var(--space-xs);
   background: var(--color-surface-strong);
-  border: 1px solid var(--color-edge-highlight);
+  border: 1px solid var(--edge-pop);
   border-radius: var(--radius-md);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow-pop);
 }
 .menu-dropdown { min-width: 148px; }
 .menu-dropdown button {
@@ -314,7 +365,7 @@ button { font: inherit; color: inherit; }
 .icon-picker { width: 176px; padding: var(--space-sm); z-index: 25; }
 .icon-picker-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-sm); }
 .icon-picker-head span { font-size: 12px; color: var(--color-text-muted); }
-.icon-picker-auto { border: 1px solid var(--color-edge-highlight); background: transparent; color: var(--color-text); font-size: 11px; font-weight: 600; padding: 2px 10px; border-radius: 999px; cursor: default; }
+.icon-picker-auto { border: 1px solid var(--edge-pop); background: transparent; color: var(--color-text); font-size: 11px; font-weight: 600; padding: 2px 10px; border-radius: 999px; cursor: default; }
 .icon-picker-auto.selected, .icon-picker-auto:hover { background: var(--color-control); }
 .icon-picker-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; }
 .icon-choice { border: none; background: transparent; cursor: default; color: var(--color-text-muted); width: 100%; aspect-ratio: 1; border-radius: var(--radius-sm); display: flex; align-items: center; justify-content: center; }
@@ -391,7 +442,7 @@ button { font: inherit; color: inherit; }
 .chart svg { display: block; animation: fadeIn 0.167s linear; }
 .chart-grid { stroke: var(--color-line); stroke-width: 1; }
 .chart-tick { fill: var(--color-text-muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
-.chart-charging { fill: rgba(137, 255, 180, 0.12); }
+.chart-charging { fill: var(--charge-tint); }
 .chart-area { fill: var(--color-placeholder); opacity: 0.6; stroke: none; }
 .chart-line { fill: none; stroke: var(--color-accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .chart-now, .chart-dot { fill: var(--color-accent); stroke: var(--color-surface); stroke-width: 2; }
@@ -399,13 +450,13 @@ button { font: inherit; color: inherit; }
 .chart-tooltip {
   position: absolute; top: 2px; pointer-events: none; white-space: nowrap;
   display: flex; flex-direction: column; padding: 6px 10px;
-  background: var(--color-surface-strong); border: 1px solid var(--color-edge-highlight); border-radius: var(--radius-sm);
+  background: var(--color-surface-strong); border: 1px solid var(--edge-pop); border-radius: var(--radius-sm);
   font-size: 11px; color: var(--color-text-muted);
 }
 .chart-tooltip strong { font-size: 13px; font-weight: 600; color: var(--color-text); font-variant-numeric: tabular-nums; }
 .chart-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 13px; color: var(--color-text-muted); }
 .chart-key { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; color: var(--color-text-muted); }
-.chart-key i { width: 12px; height: 10px; border-radius: 2px; background: rgba(137, 255, 180, 0.12); box-shadow: inset 0 0 0 1px var(--color-state-ok-plus); }
+.chart-key i { width: 12px; height: 10px; border-radius: 2px; background: var(--charge-tint); box-shadow: inset 0 0 0 1px var(--color-state-ok-plus); }
 .alert-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); padding-top: 10px; min-height: 44px; }
 .alert-hint { font-size: 13px; line-height: 18px; color: var(--color-text-muted); }
 
@@ -424,7 +475,7 @@ button { font: inherit; color: inherit; }
 .list-item-emoji svg { width: 16px; height: 16px; }
 .list-item:has(.badge) .list-item-emoji::after {
   content: ''; position: absolute; left: 7.5px; top: 5.5px; width: 15px; height: 15px;
-  background: url("design/supported.svg") center / 15px 15px no-repeat;
+  background: var(--img-supported) center / 15px 15px no-repeat;
 }
 .list-item-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .list-item-title { font-size: 13px; line-height: 18px; font-weight: 600; display: flex; align-items: center; gap: var(--space-sm); }
@@ -504,7 +555,7 @@ button { font: inherit; color: inherit; }
   appearance: none; min-width: 140px;
   padding: 8px 32px 8px var(--space-md);
   border-radius: var(--radius-sm); border: 1px solid var(--color-line);
-  background: var(--color-control) url("design/chevron.svg") right 12px center / 12px 12px no-repeat;
+  background: var(--color-control) var(--img-chevron) right 12px center / 12px 12px no-repeat;
   color: var(--color-text); font: 13px/18px var(--font-ui);
 }
 .select option { background: var(--color-control); color: var(--color-text); }

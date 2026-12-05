@@ -193,6 +193,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         // shadow, which would be square around the rounded corners.
         .shadow(false)
         .visible(false)
+        .theme(crate::theme_setting(app))
         .initialization_script(crate::BRIDGE)
         .initialization_script(crate::THEME)
         .on_page_load(|win, payload| {

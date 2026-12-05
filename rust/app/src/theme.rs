@@ -14,6 +14,8 @@ const STYLES: &str = include_str!("../ui/styles.css");
 const FLYOUT: &str = include_str!("../ui/flyout.css");
 const SUPPORTED: &str = include_str!("../ui/supported.svg");
 const CHEVRON: &str = include_str!("../ui/chevron.svg");
+const SUPPORTED_LIGHT: &str = include_str!("../ui/supported-light.svg");
+const CHEVRON_LIGHT: &str = include_str!("../ui/chevron-light.svg");
 /// The "Rust" tag and the maximize button in the title bar.
 pub const SCRIPT: &str = include_str!("theme.js");
 
@@ -27,6 +29,8 @@ impl<R: Runtime> Assets<R> for Bronze<R> {
             "/flyout.css" => Some(Cow::Borrowed(FLYOUT.as_bytes())),
             "/design/supported.svg" => Some(Cow::Borrowed(SUPPORTED.as_bytes())),
             "/design/chevron.svg" => Some(Cow::Borrowed(CHEVRON.as_bytes())),
+            "/design/supported-light.svg" => Some(Cow::Borrowed(SUPPORTED_LIGHT.as_bytes())),
+            "/design/chevron-light.svg" => Some(Cow::Borrowed(CHEVRON_LIGHT.as_bytes())),
             _ => self.0.get(key),
         }
     }
