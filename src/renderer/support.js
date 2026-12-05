@@ -221,7 +221,7 @@ async function sendDeviceReport(button, request, target) {
 }
 
 // A scan that caught nothing usually means the device was asleep, so say how to get a better one.
-const EMPTY_SCAN_TIPS = 'Before sending: make sure the device is on and awake, and turn it off and on while the scan runs. If it also has Bluetooth, try that: Battery Hub reads Bluetooth batteries.';
+const EMPTY_SCAN_TIPS = 'Before sending: make sure the device is on and awake, and turn it off and on while the scan runs.';
 
 function deviceReportCard(request) {
   const card = document.createElement('div');

@@ -566,6 +566,22 @@ pub(super) fn entries() -> Vec<Entry> {
             .with_via(Via::FeatureInput)],
             ..Entry::new("Lenovo Wireless VoIP Headset", "headset", 0x17ef, &[0xa07d])
         },
+        // Logitech G321 LIGHTSPEED receiver (G321 Studio LightspeedConnection.cs, MIT; Wireless Device
+        // Battery Monitor logitech_g321.rs, PR #107 tried on hardware): feature 24 2B 00 (67 bytes) on
+        // FF00:0212, answered as input 27 2B 00 0B <address x6> <version x4> <level>. No charging
+        // flag; no answer = headset off. Nothing goes to its FF0B collection. Not confirmed yet.
+        Entry {
+            channel: Some(vec![Rule::page(0xff00).usage(0x0212).interface(3)]),
+            steps: vec![Step::new(pad(&[0x24, 0x2b, 0x00], 67), |f, _, _| {
+                if f.len() < 15 || f[0] != 0x27 || f[1] != 0x2b || f[2] != 0x00 || f[3] != 0x0b {
+                    return None;
+                }
+                (1..=100).contains(&f[14]).then(|| Part::level(f[14]))
+            })
+            .with_via(Via::FeatureInput)
+            .with_timeout(800)],
+            ..Entry::new("Logitech G321", "headset", LOGITECH, &[0x0b39])
+        },
     ]);
     v
 }
@@ -619,7 +635,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 44);
+        assert_eq!(mine.len(), 45);
         for e in &mine {
             for &p in &e.product_ids {
                 let d = test_device(e.vendor_id, p, "", &[]);
@@ -646,6 +662,35 @@ mod tests {
         // The other frame from the scan is the link check (command 55), not a level; a refusal (0F) neither.
         assert_eq!(parse(step, &frame(&[0x06, 0x55, 0x00, 0x00, 0x00, 0x55, 0x00, 0x00, 0x01])), None);
         assert_eq!(parse(step, &frame(&[0x06, 0x1f, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x0f, 0x00])), None);
+    }
+
+    // test/check-1205.test.js 'Logitech G321: 24 2B 00 on FF00:0212 interface 3, level at byte 14 of
+    // the 27 2B 00 0B answer (issue #84)'
+    #[test]
+    fn logitech_g321_asks_24_2b_00_and_reads_byte_14() {
+        let g321 = entry(0x046d, 0x0b39);
+        assert_eq!(g321.name, "Logitech G321");
+        let rule = &g321.channel.as_ref().unwrap()[0];
+        assert_eq!((rule.usage_page, rule.usage, rule.interface), (Some(0xff00), crate::drivers::table::UsageRule::Is(0x0212), Some(3)));
+        let step = &g321.steps[0];
+        assert_eq!(step.via, Via::FeatureInput);
+        assert_eq!(step.timeout_ms, Some(800));
+        assert_eq!(request(step).len(), 67);
+        assert_eq!(request(step)[..4], [0x24, 0x2b, 0x00, 0x00]);
+        // The frame recorded at 77 % on hardware (address zeroed), padded to the 61-byte input report.
+        let mut answer = vec![0x27, 0x2b, 0x00, 0x0b, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x01, 0x00, 0x4d];
+        answer.resize(61, 0);
+        assert_eq!(parse(step, &answer), Some(Part::level(77)));
+        let mut other = answer.clone();
+        other[3] = 0x0a;
+        assert_eq!(parse(step, &other), None);
+        assert_eq!(parse(step, &[0x27, 0x2b, 0x00, 0x0b, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0xc8]), None);
+        // The owner's scan: the device is found on its FF00:0212 collection.
+        let mut d = crate::device::test_device(0x046d, 0x0b39, "G321 LIGHTSPEED", &[(0x0c, 1), (0xff00, 0x0212), (0xff0b, 0x0101)]);
+        for c in &mut d.channels {
+            c.interface = 3;
+        }
+        assert_eq!(crate::drivers::table::find(&d).unwrap().name, "Logitech G321");
     }
 
     #[test]
@@ -676,13 +721,14 @@ mod tests {
             "VGN (Keychron platform)",
         ]);
         assert_eq!(names[43], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[44], "Logitech G321");
         let wired: Vec<&str> = mine.iter().filter(|e| e.wired).map(|e| e.name.as_str()).collect();
         assert_eq!(wired, ["HECATE G5 Max (cable)", "AJAZZ AJ159 NearLink (cable)", "Corsair HS80 RGB, Virtuoso XT (cable)", "Corsair SABRE v3 PRO (cable)", "ASUS ROG Strix Go 2.4 (cable)"]);
         assert!(mine.iter().all(|e| e.wake.is_some() == e.name.starts_with("HECATE")));
         assert_eq!(entry(0x1b1c, 0x0a62).family.as_deref(), Some("Corsair HS80 RGB, Virtuoso XT"));
         assert_eq!(entry(0x35bb, 0xa211).family.as_deref(), Some("HECATE G5 Max"));
         let kinds = |k: &str| mine.iter().filter(|e| e.kind == k).count();
-        assert_eq!((kinds("mouse"), kinds("headset")), (9, 33));
+        assert_eq!((kinds("mouse"), kinds("headset")), (9, 34));
         // the step options the JS sets
         let s = &entry(0x1532, 0x0528).steps[0];
         assert_eq!((s.via, s.report_id, s.length, s.wait_ms, s.tries), (Via::Feature, 0xff, 64, Some(100), Some(5)));

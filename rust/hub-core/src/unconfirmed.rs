@@ -13,6 +13,7 @@ pub const IDS: &[&str] = &[
     "056d:c077", // EWEADN DK87/DK68/DK75/T75 receiver (README, CHANGELOG, table.js)
     "05ac:024f", // AJAZZ AF82 2.4G dongle (CHANGELOG, table.js)
     "03f0:0ac1", // HyperX Cloud Flight 2 Wireless (#150, table.js)
+    "046d:0b39", // Logitech G321 LIGHTSPEED receiver (#84, table.js)
     "0b05:1949", // ASUS ROG Strix Impact II Wireless (README, CHANGELOG, table.js)
     "0b05:1ad3", // ASUS ROG Cetra SpeedNova (README, CHANGELOG, ledger)
     "0b05:1afa", // ASUS ROG Delta II
@@ -145,6 +146,6 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 79);
+        assert_eq!(IDS.len(), 80);
     }
 }
