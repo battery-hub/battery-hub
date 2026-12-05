@@ -32,7 +32,6 @@
   --color-window-minimize-hover: #5cd98a;
   --color-window-maximize-hover: #fdb833;
   --color-window-close-hover: #eb5f5e;
-  --color-sidebar-overlay-edge: #393939; /* right edge of the open sidebar over the content */
 
   /* Wireframe / radius and space */
   --radius-sm: 4px;
@@ -107,7 +106,6 @@
     --color-window-minimize-hover: #1f9150;
     --color-window-maximize-hover: #a87300;
     --color-window-close-hover: #d43f3e;
-    --color-sidebar-overlay-edge: #dcdce1;
 
     --charge-tint: rgba(15, 155, 110, 0.12);
     --edge-pop: var(--color-line);
@@ -183,9 +181,9 @@ button { font: inherit; color: inherit; }
   display: flex; flex-direction: column;
   padding: var(--space-sm);
   background: var(--color-sidebar);
-  transition: width 0.15s ease-out, box-shadow 0.15s ease-out;
+  transition: width 0.15s ease-out;
 }
-.sidebar.open { width: var(--sidebar-open); box-shadow: 1px 0 0 var(--color-sidebar-overlay-edge); }
+.sidebar.open { width: var(--sidebar-open); } /* no edge line over the content (the user's choice) */
 .nav-items { flex: 1; display: flex; flex-direction: column; gap: var(--space-xs); }
 .nav-bottom { margin-top: auto; }
 .nav-item {
