@@ -366,17 +366,10 @@ button { font: inherit; color: inherit; }
   white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
 }
 
-/* The history line, 12 under the status area at the same height on every card: the card's own
-   battery history (2 px tall, as the design draws it), in its state color. Without one (offline,
-   or too few readings yet) its space stays. */
-.sparkline { width: 100%; max-width: 208px; height: 2px; }
-.sparkline[hidden] { display: block !important; visibility: hidden; } /* over the global [hidden] */
-.sparkline svg { width: 100%; height: 100%; display: block; overflow: visible; }
-.spark-line {
-  fill: none; stroke: var(--spark, var(--color-state-ok));
-  stroke-width: 2; stroke-linejoin: round; stroke-linecap: round;
-  vector-effect: non-scaling-stroke;
-}
+/* No history line on the cards (removed from the design, card 3:53): the card ends with its status
+   area, in every state and both densities, and leaves no space for it. The history is in the
+   details panel's chart. */
+.device-card .sparkline { display: none !important; }
 
 .charge-pill {
   display: none; flex-direction: row-reverse; align-items: center; gap: var(--space-xs);
@@ -394,12 +387,10 @@ button { font: inherit; color: inherit; }
 
 .device-card.charging { border-color: var(--color-state-ok-plus); }
 .device-card.charging .gauge-fill { stroke: var(--color-state-ok-plus) !important; }
-.device-card.charging .spark-line { stroke: var(--color-state-ok-plus); }
 .device-card.charging .charge-pill { display: inline-flex; }
 .device-card.charging .device-sub { display: none; }
 .device-card.offline .gauge-fill { stroke: var(--color-placeholder) !important; }
 .device-card.offline .gauge-pct { color: var(--color-text-muted); }
-.device-card.offline .spark-line { stroke: var(--color-placeholder); }
 .device-card.is-hidden-device { opacity: 0.45; }
 .device-card.is-hidden-device:hover { opacity: 0.8; }
 
@@ -733,7 +724,6 @@ body.density-compact .device-type-icon { display: none; }
 body.density-compact .device-name { font-size: 13px; line-height: 18px; }
 body.density-compact .card-title { height: 18px; }
 body.density-compact .device-sub { font-size: 11px; }
-body.density-compact .sparkline { display: none !important; } /* also a hidden one's kept space */
 body.density-compact .device-estimate { display: none; }
 
 .spinner { width: 16px; height: 16px; border: 2px solid var(--color-control); border-top-color: var(--color-text); border-radius: 50%; animation: spin 0.7s linear infinite; display: inline-block; vertical-align: middle; }
