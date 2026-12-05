@@ -12,6 +12,9 @@
 // 4. The card's ring is painted by styles.css (smooth on the GPU, unlike the page's dashed SVG
 //    stroke): this gives it the level (--ring-p) and color (--ring-color) of each reading, the same
 //    colors the page gives its SVG ring.
+// 5. The sidebar (Figma 12:79) starts closed; it opens after the pointer rests on it 120 ms or
+//    when keyboard focus moves into it, and closes 250 ms after the pointer leaves (or when
+//    keyboard focus leaves). Its look and slide are in styles.css (.sidebar.open).
 (() => {
   const SVG = 'http://www.w3.org/2000/svg';
   const LOW = 20;
@@ -181,6 +184,50 @@
     if (p && dot) dot.setAttribute('class', `chart-dot ${bandOf(p.c, p.ch)}`);
   }
 
+  // ---------- sidebar: closed, open while hovered or holding keyboard focus ----------
+
+  const OPEN_AFTER_MS = 120;
+  const CLOSE_AFTER_MS = 250;
+
+  function sidebarHover() {
+    const bar = document.querySelector('.sidebar');
+    if (!bar || bar.dataset.design) return;
+    bar.dataset.design = '1';
+    let hovered = false;
+    let keyboard = false;
+    let timer = 0;
+    const later = (open, ms) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => bar.classList.toggle('open', open), ms);
+    };
+    bar.addEventListener('pointerenter', () => {
+      hovered = true;
+      if (bar.classList.contains('open')) clearTimeout(timer);
+      else later(true, OPEN_AFTER_MS); // a quick pass never opens it
+    });
+    bar.addEventListener('pointerleave', () => {
+      hovered = false;
+      if (keyboard) return;
+      if (bar.classList.contains('open')) later(false, CLOSE_AFTER_MS);
+      else clearTimeout(timer);
+    });
+    // Keyboard focus only: a mouse click focuses the button too, and must not keep it open.
+    bar.addEventListener('focusin', (e) => {
+      if (!e.target.matches(':focus-visible')) return;
+      keyboard = true;
+      clearTimeout(timer);
+      bar.classList.add('open');
+    });
+    bar.addEventListener('focusout', (e) => {
+      if (bar.contains(e.relatedTarget)) return;
+      keyboard = false;
+      if (!hovered) {
+        clearTimeout(timer);
+        bar.classList.remove('open');
+      }
+    });
+  }
+
   // ---------- hooks ----------
 
   // Wraps a page function (a global function declaration, called by name, so the page's own
@@ -199,6 +246,7 @@
   };
 
   const install = () => {
+    sidebarHover();
     wrap('applyReading', ([card, dev]) => {
       markCard(card, dev);
       nameTooltip(card);

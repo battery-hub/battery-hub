@@ -167,28 +167,37 @@ button { font: inherit; color: inherit; }
 #detail-close:hover { background: var(--color-control); color: var(--color-text); }
 
 /* ---------- body: sidebar + content area ---------- */
+/* Figma "Sidebar" 12:79: Closed (56, icons only) at every size, the content laid out for that.
+   It opens to 176 over the content while hovered (after 120 ms) or holding keyboard focus, and
+   closes 250 ms after the pointer leaves (design.js); the content never moves. Slide 150 ms
+   ease-out (Reduce animations makes it instant). */
 .body {
   flex: 1; display: flex; min-height: 0; position: relative; z-index: 1;
-  padding: 10px 10px 10px 0;
+  padding: 10px 10px 10px var(--sidebar-closed);
 }
 .sidebar {
-  width: var(--sidebar-open); flex-shrink: 0;
+  position: absolute; top: 0; bottom: 0; left: 0; z-index: 3;
+  width: var(--sidebar-closed); overflow: hidden;
   display: flex; flex-direction: column;
   padding: var(--space-sm);
   background: var(--color-sidebar);
+  transition: width 0.15s ease-out, box-shadow 0.15s ease-out;
 }
+.sidebar.open { width: var(--sidebar-open); box-shadow: 1px 0 0 var(--color-line); }
 .nav-items { flex: 1; display: flex; flex-direction: column; gap: var(--space-xs); }
 .nav-bottom { margin-top: auto; }
 .nav-item {
   position: relative; overflow: hidden;
   display: flex; align-items: center; gap: var(--space-md);
-  height: 34px; padding: var(--space-sm) var(--space-md);
+  flex: none; width: 100%; height: 32px; padding: var(--space-sm) var(--space-md);
   border: none; border-radius: var(--radius-sm);
   background: transparent; color: var(--color-text);
   font-size: 13px; line-height: 18px; font-weight: 400;
   text-align: left; cursor: default; white-space: nowrap;
-  transition: background 0.12s ease;
+  transition: background 0.12s ease, height 0.15s ease-out;
 }
+.sidebar.open .nav-item { height: 34px; }
+/* Closed, the 40 px item clips its label (the icon stays where it is when open). */
 .nav-item:hover { background: var(--color-control); }
 .nav-item.active { background: var(--color-surface-strong); }
 .nav-icon { width: 16px; height: 16px; display: inline-flex; flex-shrink: 0; color: var(--color-text); }
@@ -211,12 +220,6 @@ button { font: inherit; color: inherit; }
 .content::-webkit-scrollbar-thumb { background: var(--color-control); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
 .content::-webkit-scrollbar-thumb:hover { background: var(--color-placeholder); background-clip: padding-box; }
 
-/* The sidebar closes to its icons (56 px) when the window is narrow. */
-@media (max-width: 760px) {
-  .sidebar { width: var(--sidebar-closed); }
-  .nav-item { justify-content: center; padding: var(--space-sm); gap: 0; }
-  .nav-item > span:not(.nav-icon) { display: none; }
-}
 
 .view { display: none; }
 .view.active { display: flex; flex-direction: column; gap: var(--space-lg); animation: viewIn 0.25s cubic-bezier(0.22, 1, 0.36, 1); }
