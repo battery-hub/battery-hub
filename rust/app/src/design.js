@@ -9,6 +9,9 @@
 //    it crosses 45% and 20%; each piece has its own path and an area down to 0% in the same color
 //    at 16%. The "now" dot (and the hover dot) take the color of their point.
 // 3. The card's name is one line ending in "…" when long (styles.css); its full name is the tooltip.
+// 4. The card's ring is painted by styles.css (smooth on the GPU, unlike the page's dashed SVG
+//    stroke): this gives it the level (--ring-p) and color (--ring-color) of each reading, the same
+//    colors the page gives its SVG ring.
 (() => {
   const SVG = 'http://www.w3.org/2000/svg';
   const LOW = 20;
@@ -79,6 +82,25 @@
   function nameTooltip(card) {
     const name = card && card.el && card.el.querySelector('.device-name');
     if (name && name.title !== name.textContent) name.title = name.textContent;
+  }
+
+  // The ring's level and color, as the page draws its own: offline grey, charging green+, else by
+  // level (the page's own color for it); nothing drawn without a level.
+  function paintRing(card, dev) {
+    const wrap = card && card.gaugeWrap;
+    if (!wrap) return;
+    const reading = dev && dev.lastReading;
+    const pct = reading && typeof reading.capacity === 'number' ? Math.max(0, Math.min(100, reading.capacity)) : 0;
+    const offline = !!dev && dev.online === false;
+    const charging = !!(reading && reading.charging) && !offline;
+    let color = 'var(--color-line-2)';
+    if (pct > 0) {
+      if (offline) color = 'var(--color-placeholder)';
+      else if (charging) color = 'var(--color-state-ok-plus)';
+      else color = (card.gaugeFill && card.gaugeFill.style.stroke) || (pct <= LOW ? 'var(--color-state-bad)' : pct <= MID ? 'var(--color-state-warn)' : 'var(--color-state-ok)');
+    }
+    wrap.style.setProperty('--ring-p', String(pct));
+    wrap.style.setProperty('--ring-color', color);
   }
 
   // ---------- chart colored by level ----------
@@ -179,6 +201,7 @@
     wrap('applyReading', ([card, dev]) => {
       markCard(card, dev);
       nameTooltip(card);
+      paintRing(card, dev);
     });
     wrap('renderDetail', () => {
       if (typeof detail !== 'undefined' && typeof state !== 'undefined') markDetail(state.saved[detail.id]);
@@ -190,6 +213,7 @@
       for (const [id, card] of state.cardEls) {
         markCard(card, state.saved[id]);
         nameTooltip(card);
+        paintRing(card, state.saved[id]);
       }
     }
   };

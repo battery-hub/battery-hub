@@ -103,7 +103,7 @@
     --color-state-ok-plus: #0f9b6e;
     --color-state-warn: #b97800;
     --color-state-bad: #cc3333;
-    --color-window-minimize-hover: #2f8a4f;
+    --color-window-minimize-hover: #1f9150;
     --color-window-maximize-hover: #a87300;
     --color-window-close-hover: #d43f3e;
 
@@ -307,6 +307,26 @@ button { font: inherit; color: inherit; }
   fill: none; stroke: var(--color-state-ok); stroke-width: 9.6; stroke-linecap: butt;
   stroke-dasharray: 326.7; stroke-dashoffset: 326.7;
   transition: stroke-dashoffset 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* The ring is painted here, not by the SVG circles above: a dashed SVG stroke drawn on the GPU gets
+   only a few shades of edge smoothing (and the track's edge shows through under the level), so its
+   curve looks stepped. A sweep of the level color cut to a ring with soft 0.8 px edges is smooth on
+   any renderer, and the track is only drawn where the level isn't. design.js sets --ring-p (0-100)
+   and --ring-color from each reading. 112 px across, band 9 (8% of it), starting at 12 o'clock. */
+@property --ring-p { syntax: '<number>'; inherits: true; initial-value: 0; }
+.gauge-track, .gauge-fill { display: none; }
+.gauge-wrap { transition: --ring-p 0.8s cubic-bezier(0.22, 1, 0.36, 1); }
+.gauge-wrap::before {
+  content: ''; position: absolute; inset: 3px; border-radius: 50%;
+  --ring-end: calc(var(--ring-p) * 3.6deg);
+  background: conic-gradient(
+    var(--ring-color, var(--color-line-2)) 0deg,
+    var(--ring-color, var(--color-line-2)) calc(var(--ring-end) - 0.4deg),
+    var(--color-line-2) calc(var(--ring-end) + 0.4deg),
+    var(--color-line-2) 359.2deg,
+    var(--ring-color, var(--color-line-2)) 360deg);
+  -webkit-mask: radial-gradient(closest-side, transparent calc(83.2% - 0.4px), #000 calc(83.2% + 0.4px), #000 calc(100% - 0.8px), transparent 100%);
+  mask: radial-gradient(closest-side, transparent calc(83.2% - 0.4px), #000 calc(83.2% + 0.4px), #000 calc(100% - 0.8px), transparent 100%);
 }
 .gauge-center { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .gauge-value { display: flex; align-items: center; justify-content: center; }
@@ -695,6 +715,7 @@ body.density-compact .device-card { padding: var(--space-lg) var(--space-md); ga
 body.density-compact .card-main { gap: var(--space-sm); }
 body.density-compact .card-info { grid-template-rows: 18px 32px; row-gap: var(--space-sm); }
 body.density-compact .gauge-wrap { width: 82px; height: 82px; margin: -2px; }
+body.density-compact .gauge-wrap::before { inset: 2px; }
 body.density-compact .gauge-pct { font-size: 19px; line-height: 24px; }
 body.density-compact .gauge-pct.small { font-size: 12px; }
 body.density-compact .device-type-icon { display: none; }
