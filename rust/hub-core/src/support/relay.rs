@@ -376,7 +376,7 @@ mod tests {
                     comment(json!("**From the person who sent this report**\n\nIt reads 60%"), Some("battery-hub-relay[bot]"), Some("battery-hub-relay")),
                     comment(json!("**From the person who sent this report**\n\nSend me money"), Some("someone"), None),
                     comment(json!("**From the person who sent this report** x"), Some("someone"), Some("another-app")),
-                    comment(json!("Thanks! Fixed in 2.0.11.  "), Some("doron"), None),
+                    comment(json!("Thanks! Fixed in 2.0.11.  "), Some("maintainer"), None),
                     comment(Value::Null, None, None),
                 ]),
             )
@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(replies[1]["mine"], false);
         assert_eq!(replies[1]["body"], "**From the person who sent this report**\n\nSend me money");
         assert_eq!(replies[2]["mine"], false);
-        assert_eq!(replies[3]["author"], "doron");
+        assert_eq!(replies[3]["author"], "maintainer");
         assert_eq!(replies[3]["body"], "Thanks! Fixed in 2.0.11.");
         assert_eq!(replies[4]["author"], "GitHub");
         assert_eq!(replies[4]["body"], "");
@@ -416,7 +416,7 @@ mod tests {
                 r.url,
                 json!([
                     comment(json!("**From the person who sent this report**\n\nhi"), Some("bot"), Some("battery-hub-relay")),
-                    comment(json!("Which receiver is it?"), Some("doron"), None),
+                    comment(json!("Which receiver is it?"), Some("maintainer"), None),
                 ]),
             )
         };

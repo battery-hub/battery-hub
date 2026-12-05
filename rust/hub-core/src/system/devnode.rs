@@ -132,7 +132,7 @@ mod tests {
         assert_eq!(text(None), None);
         assert_eq!(text(Some(Vec::new())), Some(String::new())); // present but empty is not absent
         assert_eq!(text(Some(utf16le("MX Master 4\0"))), Some("MX Master 4".into()));
-        assert_eq!(text(Some(utf16le("Doron\u{2019}s AirPods\0\0"))), Some("Doron\u{2019}s AirPods".into()));
+        assert_eq!(text(Some(utf16le("Alex\u{2019}s AirPods\0\0"))), Some("Alex\u{2019}s AirPods".into()));
         // only trailing NULs go
         assert_eq!(text(Some(utf16le("a\0b\0"))), Some("a\0b".into()));
         // a lone last byte and a broken surrogate decode as U+FFFD, as .NET's GetString does
