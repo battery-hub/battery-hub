@@ -73,6 +73,23 @@ fn eweadn_level(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> 
     (1..=100).contains(&level).then(|| Part::new(level, state == 1))
 }
 
+/// I-CHIP's readBattery reply (after an optional report id 6): 1F .. with the result byte 55 (ok) at
+/// 6, then <percent> <charging>. Full counts as not charging.
+fn ichip_level(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    let o = if f.first() == Some(&0x06) && f.get(1) == Some(&0x1f) {
+        1
+    } else if f.first() == Some(&0x1f) {
+        0
+    } else {
+        return None;
+    };
+    if f.len() < o + 9 || f[o + 6] != 0x55 {
+        return None;
+    }
+    let level = f[o + 7];
+    (1..=100).contains(&level).then(|| Part::new(level, f[o + 8] != 0 && level < 100))
+}
+
 /// The AJ159's class 05 info block (level at byte 13; an empty block is a sleeping mouse, no
 /// answer) or its pushed 06 fa 03 .. 03 <level> <charge> (charging believed on the cable only).
 fn aj159_level(f: &[u8], wired: bool) -> Option<Part> {
@@ -139,6 +156,17 @@ pub(super) fn entries() -> Vec<Entry> {
             steps: vec![Step::new(pad(&[0x06, 0x1f, 0x00, 0x00, 0x19, 0x38, 0x00, 0x00], 33), eweadn_level)],
             ..Entry::new("EWEADN DK87 / DK68 / DK75 / T75 (2.4 GHz receiver)", "keyboard", 0x056d, &[0xc077])
         },
+        // Icefall PRO G375 on I-CHIP's 379a:0921 (issue #297), read as I-CHIP's own SDK
+        // (@ichipcn/hid-sdk 1.0.11, readBattery) reads it: the same report 6 framing as EWEADN's
+        // above, command 1F, read 2 bytes: 1F 00 00 02 <16-bit sum 21 00> 00, on 0xFF87/0x0020. The
+        // answer's data is <percent> <charging>, after the result byte 55 (ok). The owner's scan
+        // already holds it: 06 1f 00 00 0a e3 00 55 64 01 at 100 %. Full counts as not charging, as
+        // elsewhere. Not confirmed on hardware below 100 % yet.
+        Entry {
+            channel: Some(vec![Rule::page(0xff87).usage(0x20)]),
+            steps: vec![Step::new(pad(&[0x06, 0x1f, 0x00, 0x00, 0x02, 0x21, 0x00, 0x00], 64), ichip_level)],
+            ..Entry::new("Icefall PRO G375 (I-CHIP)", "keyboard", 0x379a, &[0x0921])
+        },
     ];
     // AJAZZ NearLink mice: the AJ159 NL P (dongle 6425, cable 6d25) and AJ159 NL (dongle 6426, cable
     // 6d26, issue #345). Ids from AJAZZ's own driver config; frames from alfaisaldev's AJ159 NL P
@@ -147,8 +175,10 @@ pub(super) fn entries() -> Vec<Entry> {
     // reply's value starts at byte 6, with the product id at bytes 7-8 (zero while the mouse sleeps)
     // and the level at 13. The mouse also pushes 06 fa 03 00 00 03 <level> <charge> every ~30 s
     // (#345's scan: 32 = 50 %); charge 1 means charging, but only the mouse's cable says it truly.
-    // Other classes change settings: never sent. Not confirmed on hardware.
-    for (product_ids, wired) in [(&[0x6425u16, 0x6426][..], false), (&[0x6d25, 0x6d26][..], true)] {
+    // Other classes change settings: never sent. The AJ179 NL P (dongle 642e, cable 6d2e, issue #62)
+    // is listed in the same AJAZZ driver config on the same interface, with only its pictures and
+    // buttons different, so it is read the same way. Not confirmed on hardware.
+    for (product_ids, wired) in [(&[0x6425u16, 0x6426, 0x642e][..], false), (&[0x6d25, 0x6d26, 0x6d2e][..], true)] {
         v.push(Entry {
             family: Some("AJAZZ AJ159 NearLink".into()),
             wired,
@@ -589,7 +619,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 43);
+        assert_eq!(mine.len(), 44);
         for e in &mine {
             for &p in &e.product_ids {
                 let d = test_device(e.vendor_id, p, "", &[]);
@@ -600,11 +630,37 @@ mod tests {
         }
     }
 
+    // test/check-1205.test.js on upgrade-electron.
+    #[test]
+    fn icefall_pro_g375_i_chip_battery_command_1f_on_ff87_0020() {
+        let g375 = entry(0x379a, 0x0921);
+        assert_eq!(g375.name, "Icefall PRO G375 (I-CHIP)");
+        let rule = &g375.channel.as_ref().unwrap()[0];
+        assert_eq!((rule.usage_page, rule.usage), (Some(0xff87), crate::drivers::table::UsageRule::Is(0x20)));
+        let step = &g375.steps[0];
+        assert_eq!(request(step)[..8], [0x06, 0x1f, 0x00, 0x00, 0x02, 0x21, 0x00, 0x00]);
+        assert_eq!(request(step).len(), 64);
+        // The scan's answer is 100 %, which counts as not charging.
+        assert_eq!(parse(step, &frame(&[0x06, 0x1f, 0x00, 0x00, 0x0a, 0xe3, 0x00, 0x55, 0x64, 0x01])), Some(Part::new(100, false)));
+        assert_eq!(parse(step, &frame(&[0x06, 0x1f, 0x00, 0x00, 0x0a, 0xb1, 0x00, 0x55, 0x32, 0x01])), Some(Part::new(50, true)));
+        // The other frame from the scan is the link check (command 55), not a level; a refusal (0F) neither.
+        assert_eq!(parse(step, &frame(&[0x06, 0x55, 0x00, 0x00, 0x00, 0x55, 0x00, 0x00, 0x01])), None);
+        assert_eq!(parse(step, &frame(&[0x06, 0x1f, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x0f, 0x00])), None);
+    }
+
+    #[test]
+    fn ajazz_aj179_nl_p_dongle_642e_and_cable_6d2e_read_like_the_aj159_nl_p() {
+        let dongle = entry(0x7768, 0x642e);
+        assert_eq!(dongle.family.as_deref(), Some("AJAZZ AJ159 NearLink"));
+        assert!(!dongle.wired);
+        assert!(entry(0x7768, 0x6d2e).wired);
+    }
+
     #[test]
     fn entries_keep_the_js_order_and_fields() {
         let mine = entries();
         let names: Vec<&str> = mine.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(&names[..12], &[
+        assert_eq!(&names[..13], &[
             "HECATE G5 Max",
             "HECATE G5 Max (dock base)",
             "HECATE G5 MAX v2",
@@ -612,13 +668,14 @@ mod tests {
             "ATK X1 NearLink",
             "ATK X1 NearLink",
             "EWEADN DK87 / DK68 / DK75 / T75 (2.4 GHz receiver)",
+            "Icefall PRO G375 (I-CHIP)",
             "AJAZZ AJ159 NearLink",
             "AJAZZ AJ159 NearLink (cable)",
             "Keychron Ultra-Link 8K",
             "SKN Ultra-Link 8K",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[42], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[43], "Lenovo Wireless VoIP Headset");
         let wired: Vec<&str> = mine.iter().filter(|e| e.wired).map(|e| e.name.as_str()).collect();
         assert_eq!(wired, ["HECATE G5 Max (cable)", "AJAZZ AJ159 NearLink (cable)", "Corsair HS80 RGB, Virtuoso XT (cable)", "Corsair SABRE v3 PRO (cable)", "ASUS ROG Strix Go 2.4 (cable)"]);
         assert!(mine.iter().all(|e| e.wake.is_some() == e.name.starts_with("HECATE")));

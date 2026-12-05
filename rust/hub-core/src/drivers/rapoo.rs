@@ -18,8 +18,11 @@ use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
 const VENDOR: u16 = 0x24ae;
 /// 14a9 (VT9 Pro V2) and 4613 (the VT7 on its cable) push the same report 7 (HaloBattery
-/// rapoo.py, #193 and #235 on a VT7).
-const PRODUCTS: [u16; 4] = [0x1413, 0x1417, 0x14a9, 0x4613];
+/// rapoo.py, #193 and #235 on a VT7). 14a1 is the VT0 Air MAX's dongle and 46a1 the mouse on its
+/// cable (issue #388): Rapoo's own web driver (hub.rapoo.cn, driver "VT_nrf54L") reads its report 7
+/// the same way, percent at f[8], and pedro3z0/rapoo-software-linux saw it every ~3 s on a 14a1.
+/// Not confirmed on hardware.
+const PRODUCTS: [u16; 6] = [0x1413, 0x1417, 0x14a1, 0x14a9, 0x4613, 0x46a1];
 pub const UNLOCK: [u8; 33] = {
     let mut u = [0u8; 33];
     u[0] = 0x06;
@@ -142,6 +145,16 @@ mod tests {
     fn vt9_pro_v2_and_the_vt7_cable() {
         assert!(Rapoo.matches(&test_device(0x24ae, 0x14a9, "", &[(0xff00, 0x02)])));
         assert!(Rapoo.matches(&test_device(0x24ae, 0x4613, "", &[(0xff00, 0x02)])));
+    }
+
+    // test/check-1205.test.js on upgrade-electron.
+    #[test]
+    fn vt0_air_max_dongle_14a1_and_cable_46a1_are_read_like_the_other_vt_mice() {
+        // The collections from the owner's scan (issue #388).
+        let channels = [(1, 6), (0x0c, 1), (0xff00, 0x12), (0xff00, 2), (0xff00, 1), (1, 0x80), (0xff00, 0x0e), (0xff00, 0x0f), (0xff00, 0x10), (1, 2), (0xff00, 0x11)];
+        assert_eq!(crate::drivers::detect(&test_device(0x24ae, 0x14a1, "", &channels)).map(|d| d.id()), Some("rapoo"));
+        assert_eq!(crate::drivers::detect(&test_device(0x24ae, 0x46a1, "", &channels)).map(|d| d.id()), Some("rapoo"));
+        assert_eq!(parse_status(&[0x07, 0x20, 1, 0x20, 0x03, 0x20, 0x03, 0x00, 64]), Some(Reading::new(64, false)));
     }
 
     // test/scan-1129.test.js on upgrade-electron.

@@ -14,8 +14,16 @@
 //!
 //! The receiver keeps returning its last battery reading after the mouse switches off, so a G3 A
 //! is first asked whether its mouse is online (`55 ed`).
+//!
+//! NACODEX receivers (a8a4/a8a5:2167 and their siblings; issues #296, #298, #299, #225) number this
+//! collection's reports 0xF0, so Windows refuses the unnumbered request with "Cannot write".
+//! NACODEX's own web driver (nacodex.yjx2012.com, getBatteryInfo) sends `F0 30 01` in 64 bytes and
+//! reads the level and the charge flag from the 30 answer at the same places. A collection that took
+//! this form is asked this way from then on. Not confirmed on hardware.
 
-use std::sync::LazyLock;
+use std::collections::HashSet;
+use std::ffi::{CStr, CString};
+use std::sync::{LazyLock, Mutex};
 
 use regex::Regex;
 
@@ -42,8 +50,8 @@ const FRAME: usize = 65;
 const EXCHANGE_TIMEOUT_MS: u64 = 1500;
 const OFF: &str = "mouse is off";
 
-const fn padded(head: &[u8]) -> [u8; FRAME] {
-    let mut out = [0u8; FRAME];
+const fn padded<const N: usize>(head: &[u8]) -> [u8; N] {
+    let mut out = [0u8; N];
     let mut i = 0;
     while i < head.len() {
         out[i] = head[i];
@@ -58,6 +66,19 @@ pub const REQUEST: [u8; FRAME] = padded(&[0x00, 0x55, 0x30, 0xa5, 0x0b, 0x2e, 0x
 pub const VGN_REQUEST: [u8; FRAME] = padded(&[0x00, 0x55, 0x30]);
 /// "Is the mouse online?", asked of a G3 A first.
 pub const STATUS_REQUEST: [u8; FRAME] = padded(&[0x00, 0x55, 0xed]);
+/// NACODEX's form: report F0, command 30 01, 64 bytes in all.
+pub const F0_REQUEST: [u8; 64] = padded(&[0xf0, 0x30, 0x01]);
+
+/// Collections (by path) that took the F0 form and are asked that way from then on.
+static F0_PATHS: LazyLock<Mutex<HashSet<CString>>> = LazyLock::new(Default::default);
+
+fn takes_f0(path: &CStr) -> bool {
+    F0_PATHS.lock().unwrap_or_else(|e| e.into_inner()).contains(path)
+}
+
+fn remember_f0(path: &CStr) {
+    F0_PATHS.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_owned());
+}
 
 /// JS `\s`, which differs from the regex crate's Unicode `\s` in U+FEFF (JS only) and U+0085 (Rust
 /// only).
@@ -99,10 +120,10 @@ pub enum Reply {
     Offline,
 }
 
-/// `aa 30 .. <level> <charging>`: a reading, `Offline` for a level of 0 or above 100, or `None` for
+/// `aa 30 .. <level> <charging>` (or `f0 30 ..`, NACODEX's numbered report): a reading, `Offline` for a level of 0 or above 100, or `None` for
 /// any other frame. Only a charging byte of 1 means charging.
 pub fn parse_reply(f: &[u8]) -> Option<Reply> {
-    if f.len() < 10 || f[0] != 0xaa || f[1] != 0x30 {
+    if f.len() < 10 || (f[0] != 0xaa && f[0] != 0xf0) || f[1] != 0x30 {
         return None;
     }
     if f[8] == 0 || f[8] > 100 {
@@ -111,9 +132,9 @@ pub fn parse_reply(f: &[u8]) -> Option<Reply> {
     Some(Reply::Level(Reading::new(f[8], f[9] == 1)))
 }
 
-/// The request without its trailing zeros. Some receivers take a shorter output report on this
-/// collection (NACODEX a8a4/a8a5:2167, issues #296, #298, #299), and Windows refuses a longer one
-/// with "Cannot write". A shorter one is padded to the collection's own length by hidapi.
+/// The request without its trailing zeros. Other receivers take a shorter output report on this
+/// collection, and Windows refuses a longer one with "Cannot write" too. A shorter one is padded to
+/// the collection's own length by hidapi.
 pub fn trimmed(request: &[u8]) -> Vec<u8> {
     let end = request.iter().rposition(|b| *b != 0).map_or(request.len(), |i| i + 1);
     request[..end].to_vec()
@@ -136,10 +157,28 @@ impl Link for HidLink<'_> {
     }
 }
 
-/// Ask for the battery; a refused write is sent again in its short form.
-fn ask(link: &mut impl Link, request: &[u8]) -> Res<Reply> {
+fn refused(e: &str) -> bool {
+    e.to_ascii_lowercase().contains("cannot write")
+}
+
+/// Ask for the battery. A refused write is sent again as NACODEX's F0 report (remembered for the
+/// collection once it is taken), and only if that is refused too, in its short form.
+fn ask(link: &mut impl Link, request: &[u8], path: &CStr) -> Res<Reply> {
+    if takes_f0(path) {
+        return link.exchange(&F0_REQUEST, parse_reply);
+    }
     match link.exchange(request, parse_reply) {
-        Err(e) if e.to_ascii_lowercase().contains("cannot write") => link.exchange(&trimmed(request), parse_reply),
+        Err(e) if refused(&e) => match link.exchange(&F0_REQUEST, parse_reply) {
+            Ok(reply) => {
+                remember_f0(path);
+                Ok(reply)
+            }
+            Err(f0) if refused(&f0) => link.exchange(&trimmed(request), parse_reply),
+            Err(f0) => {
+                remember_f0(path);
+                Err(f0)
+            }
+        },
         other => other,
     }
 }
@@ -168,8 +207,9 @@ fn ask_battery(link: &mut impl Link, d: &LogicalDevice) -> Res<Reply> {
             return Err(OFF.into());
         }
     }
-    match ask(link, &REQUEST) {
-        Err(e) if e.starts_with("timeout") && is_vgn_yjx(d) => ask(link, &VGN_REQUEST),
+    let path = channel_of(d).map_or(c"", |c| c.path.as_c_str());
+    match ask(link, &REQUEST, path) {
+        Err(e) if e.starts_with("timeout") && is_vgn_yjx(d) => ask(link, &VGN_REQUEST, path),
         other => other,
     }
 }
@@ -399,41 +439,82 @@ mod tests {
         assert_eq!(fake.commands, [0x30]);
     }
 
-    fn receiver(vendor_id: u16, product_id: u16) -> LogicalDevice {
-        test_device(vendor_id, product_id, "Wireless Receiver", &[(0xff01, 0x10)])
+    /// A receiver whose collection has its own path, since the F0 form is remembered by path.
+    fn receiver(vendor_id: u16, product_id: u16, path: &str) -> LogicalDevice {
+        let mut d = test_device(vendor_id, product_id, "Wireless Receiver", &[(0xff01, 0x10)]);
+        d.channels[0].path = CString::new(path).unwrap();
+        d
     }
 
     #[test]
-    fn a_write_windows_refuses_is_retried_short() {
+    fn a_write_windows_refuses_is_retried_as_f0_then_short() {
+        // F0 refused too: the short form answers, and F0 is not remembered.
         let mut fake = Fake::new(None);
         fake.battery = |req| if req.len() > 9 { Err(ERR_WRITE.into()) } else { Ok(vec![0xaa, 0x30, 0, 0, 0, 0, 0, 0, 55, 1]) };
-        assert_eq!(read(&mut fake, &receiver(0xa8a5, 0x2167)), Ok(Reading::new(55, true)));
-        assert_eq!(fake.requests, [REQUEST.to_vec(), trimmed(&REQUEST)]);
+        let short = receiver(0xa8a5, 0x2167, "short");
+        assert_eq!(read(&mut fake, &short), Ok(Reading::new(55, true)));
+        assert_eq!(fake.requests, [REQUEST.to_vec(), F0_REQUEST.to_vec(), trimmed(&REQUEST)]);
+        let mut fake = Fake::new(None);
+        fake.battery = |req| if req.len() > 9 { Err(ERR_WRITE.into()) } else { Ok(vec![0xaa, 0x30, 0, 0, 0, 0, 0, 0, 55, 1]) };
+        assert_eq!(read(&mut fake, &short), Ok(Reading::new(55, true)));
+        assert_eq!(fake.requests.len(), 3, "the F0 form is not remembered when it was refused");
 
-        // Refused both ways: the write error is what's reported.
+        // Refused every way: the write error is what's reported.
         let mut fake = Fake::new(None);
         fake.battery = |_| Err(ERR_WRITE.into());
-        assert_eq!(read(&mut fake, &receiver(0xa8a5, 0x2167)), Err(ERR_WRITE.to_string()));
+        assert_eq!(read(&mut fake, &receiver(0xa8a5, 0x2167, "refused")), Err(ERR_WRITE.to_string()));
+        assert_eq!(fake.requests.len(), 3);
+    }
+
+    #[test]
+    fn nacodex_a_refused_unnumbered_request_is_sent_again_as_report_f0_30_01() {
+        // check-1205.test.js (issue #299): NACODEX's own driver asks F0 30 01 in 64 bytes.
+        assert_eq!(F0_REQUEST.len(), 64);
+        assert_eq!(F0_REQUEST[..4], [0xf0, 0x30, 0x01, 0x00]);
+        assert!(F0_REQUEST[3..].iter().all(|b| *b == 0));
+        let refuse_unnumbered = |req: &[u8]| if req[0] != 0xf0 { Err(ERR_WRITE.into()) } else { Ok(vec![0xf0, 0x30, 0, 0, 0, 0, 0, 0, 57, 0]) };
+        let nacodex = {
+            let mut d = receiver(0xa8a5, 0x2167, "nx");
+            d.product = "NACODEX 2.4G".into();
+            d
+        };
+        let mut fake = Fake::new(None);
+        fake.battery = refuse_unnumbered;
+        assert_eq!(read(&mut fake, &nacodex), Ok(Reading::new(57, false)));
+        assert_eq!(fake.requests, [REQUEST.to_vec(), F0_REQUEST.to_vec()]);
+        let mut fake = Fake::new(None);
+        fake.battery = refuse_unnumbered;
+        assert_eq!(read(&mut fake, &nacodex), Ok(Reading::new(57, false)));
+        assert_eq!(fake.requests, [F0_REQUEST.to_vec()], "the F0 form is remembered for that collection");
+        assert_eq!(parse_reply(&[0xf0, 0x30, 0, 0, 0, 0, 0, 0, 90, 1]), level(90, true));
+        assert_eq!(parse_reply(&[0xf0, 0xfa, 0, 0, 0, 0, 0, 0, 90, 1]), None);
+
+        // F0 not refused but silent: still remembered (as the JS does), and the error passes on.
+        let mut fake = Fake::new(None);
+        fake.battery = |req| if req[0] != 0xf0 { Err(ERR_WRITE.into()) } else { Err(TIMEOUT.into()) };
+        let silent = receiver(0xa8a5, 0x2167, "nx-silent");
+        assert_eq!(read(&mut fake, &silent), Err("mouse is not answering".to_string()));
         assert_eq!(fake.requests.len(), 2);
+        assert!(takes_f0(&CString::new("nx-silent").unwrap()));
     }
 
     #[test]
     fn vgn_mice_get_vgn_s_request_when_gmouse_s_gets_no_answer() {
         let mut fake = Fake::new(None);
         fake.battery = |req| if req[3] == 0xa5 { Err(TIMEOUT.into()) } else { Ok(vec![0xaa, 0x30, 0, 0, 0, 0, 0, 0, 81, 0]) };
-        assert_eq!(read(&mut fake, &receiver(0x391d, 0x1a01)), Ok(Reading::new(81, false)));
+        assert_eq!(read(&mut fake, &receiver(0x391d, 0x1a01, "vgn")), Ok(Reading::new(81, false)));
         assert_eq!(fake.requests, [REQUEST.to_vec(), VGN_REQUEST.to_vec()]);
 
         // Others don't, and silence means the mouse is not answering.
         let mut fake = Fake::new(None);
         fake.battery = |req| if req[3] == 0xa5 { Err(TIMEOUT.into()) } else { Ok(vec![0xaa, 0x30, 0, 0, 0, 0, 0, 0, 81, 0]) };
-        assert_eq!(read(&mut fake, &receiver(0xa8a5, 0x2255)), Err("mouse is not answering".to_string()));
+        assert_eq!(read(&mut fake, &receiver(0xa8a5, 0x2255, "a8a5")), Err("mouse is not answering".to_string()));
         assert_eq!(fake.requests.len(), 1);
 
         // A VGN mouse that answers neither form.
         let mut fake = Fake::new(None);
         fake.battery = |_| Err(TIMEOUT.into());
-        assert_eq!(read(&mut fake, &receiver(0x391d, 0x1a01)), Err("mouse is not answering".to_string()));
+        assert_eq!(read(&mut fake, &receiver(0x391d, 0x1a01, "vgn")), Err("mouse is not answering".to_string()));
         assert_eq!(fake.requests.len(), 2);
     }
 
@@ -441,7 +522,7 @@ mod tests {
     fn an_offline_answer_or_a_failed_status_question() {
         let mut fake = Fake::new(None);
         fake.battery = |_| Ok(vec![0xaa, 0x30, 0, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(read(&mut fake, &receiver(0xa8a5, 0x2255)), Err("mouse is off".to_string()));
+        assert_eq!(read(&mut fake, &receiver(0xa8a5, 0x2255, "a8a5")), Err("mouse is off".to_string()));
 
         // The status question has no short-form retry: its refusal is the error.
         struct Refusing;

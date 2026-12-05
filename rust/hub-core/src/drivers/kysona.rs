@@ -76,9 +76,13 @@ const VGN_COMPX_PIDS: [u16; 16] = [
 /// - Endgame Gear XM2we 3367:1961 and iRocks M31R 14a5:c009 / c010: the Redragon split, feature 8
 ///   in and report 9 on 0xFF01 out (okms/xm2we-linux PROTOCOL.md; HaloBattery: 90 % = the official
 ///   tool, #309)
-const OTHER_BRANDS: [&str; 10] = [
+/// - HECATE G3M PRO (upgraded) receiver 35bb:d3fb (issue #391): HECATE's own HIDUsb.dll asks 08 04
+///   on 0xFF02/0x0002 (956zs/hecatectl, 90 % on hardware; evren-oct/vigil-watt, 50 % from HECATE
+///   Connect's config). By exact id: HECATE's G5 Max headsets under 0x35bb have that collection too.
+///   Not confirmed on hardware.
+const OTHER_BRANDS: [&str; 11] = [
     "3710:5406", "3710:3414", "3710:3510", "3710:3527", "3710:5504", "3710:7507", "33e4:3854", "3367:1961", "14a5:c009",
-    "14a5:c010",
+    "14a5:c010", "35bb:d3fb",
 ];
 
 /// Receivers whose report 9 level is 0-10 without saying so: VSG Aquila Fly 25a7:fa3f (issue #224,
@@ -756,6 +760,23 @@ mod tests {
 
     fn detected(d: &LogicalDevice) -> Option<&'static str> {
         detect(d).map(|x| x.id())
+    }
+
+    // test/check-1205.test.js on upgrade-electron.
+    #[test]
+    fn hecate_g3m_pro_receiver_35bb_d3fb_is_read_with_the_08_04_request() {
+        // The collections from the owner's scan (issue #391).
+        let channels = [(1, 6), (1, 2), (0xff03, 0), (0x0c, 1), (1, 0x80), (0xff02, 2), (0xff04, 2)];
+        assert_eq!(detected(&test_device(0x35bb, 0xd3fb, "", &channels)), Some("kysona"));
+        assert!(!Kysona.matches(&test_device(0x35bb, 0xa228, "", &channels)), "other HECATE ids are not claimed");
+    }
+
+    #[test]
+    fn dareu_a950_air_and_its_receiver_are_claimed_by_the_compx_chip_reader() {
+        // issue #392
+        let channels = [(1, 2), (0xff05, 0), (0xff03, 0), (0x0c, 1), (1, 0x80), (0xff02, 2), (0xff04, 2), (1, 6)];
+        assert_eq!(detected(&test_device(0x260d, 0x1174, "", &channels)), Some("kysona"));
+        assert_eq!(detected(&test_device(0x260d, 0x1175, "", &channels)), Some("kysona"));
     }
 
     #[test]

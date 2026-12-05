@@ -243,6 +243,26 @@ pub(super) fn entries() -> Vec<Entry> {
             ],
             ..Entry::new("HyperX Cloud II Wireless (HP)", "headset", HP, &[0x018b])
         },
+        // HyperX Cloud Flight 2 Wireless 03f0:0ac1 (issue #150). NGENUITY can't be read, so this
+        // follows two projects that read it on the headset: HyperBatteryMonitor (CloudFlight2Device.cs)
+        // asks 50 02 on 0xFF90/0xFF00 and gets 51 02 <percent> <1 = on its cable>; vigil-watt
+        // (hyperx-cf2.md, measured against NGENUITY 3.1.0) saw the same 51 02 answer and FB 13 00
+        // <percent> pushed at every 1 % step. The owner's scan caught the FB 0A link pushes on that
+        // collection. The two disagree on what FB 0A 00 means, so it isn't used. The request is sent
+        // short: Windows pads it to the collection's length. Not confirmed yet.
+        Entry {
+            channel: Some(vec![Rule::page(0xff90).usage(0xff00)]),
+            steps: vec![Step::new(vec![0x50, 0x02], |f: &[u8], _: u16, _: &Partial| {
+                if f.len() >= 4 && f[0] == 0x51 && f[1] == 0x02 && (1..=100).contains(&f[2]) {
+                    Some(Part::new(f[2], f[3] == 1))
+                } else if f.len() >= 4 && f[0] == 0xfb && f[1] == 0x13 && (1..=100).contains(&f[3]) {
+                    Some(Part::level(f[3]))
+                } else {
+                    None
+                }
+            })],
+            ..Entry::new("HyperX Cloud Flight 2 Wireless", "headset", HP, &[0x0ac1])
+        },
         // Read like the Cloud II Wireless (auto94's HyperX-Cloud-2-Battery-Monitor, HyperHeadset), but
         // its 0xFF90/0x0303 collection is not on interface 0, so the Cloud II entry never matched it
         // (issue #206). HyperHeadset probes every interface on Windows for the same reason. Its reports
@@ -539,9 +559,9 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_of_its_ids() {
         let mine = entries();
-        assert_eq!(mine.len(), 32);
+        assert_eq!(mine.len(), 33);
         assert_eq!(mine[0].name, "SteelSeries Arctis 1");
-        assert_eq!(mine[31].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
+        assert_eq!(mine[32].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
         for e in &mine {
             assert!(!e.steps.is_empty() && !e.kind.is_empty(), "{}", e.name);
             for s in e.steps.iter().chain(e.fallback_steps.iter().flatten()) {
@@ -717,6 +737,18 @@ mod tests {
         assert_eq!(parse(&stinger.steps[0], &reply), Some(Part::level(87)));
         assert_eq!(entry(0x03f0, 0x0696).channel.as_ref().unwrap()[0].interface, Some(0));
         assert_eq!(entry(0x03f0, 0x018b).channel.as_ref().unwrap()[0].interface, None, "#87: the HP-era dongle is not on interface 0 either");
+        // check-1205.test.js (#150): the Cloud Flight 2 asks 50 02 on ff90:ff00
+        let cf2 = entry(0x03f0, 0x0ac1);
+        assert_eq!(cf2.name, "HyperX Cloud Flight 2 Wireless");
+        let rule = &cf2.channel.as_ref().unwrap()[0];
+        assert_eq!((rule.usage_page, rule.usage), (Some(0xff90), crate::drivers::table::UsageRule::Is(0xff00)));
+        assert_eq!(req(&cf2.steps[0]), [0x50, 0x02]);
+        assert_eq!(parse(&cf2.steps[0], &frame(&[0x51, 0x02, 59, 0x00])), Some(Part::new(59, false)));
+        assert_eq!(parse(&cf2.steps[0], &frame(&[0x51, 0x02, 80, 0x01])), Some(Part::new(80, true)));
+        assert_eq!(parse(&cf2.steps[0], &frame(&[0xfb, 0x13, 0x00, 42])), Some(Part::level(42)));
+        // The link pushes from the owner's scan carry no level.
+        assert_eq!(parse(&cf2.steps[0], &frame(&[0xfb, 0x0a, 0x01])), None);
+        assert_eq!(parse(&cf2.steps[0], &frame(&[0xfb, 0x0a, 0x00])), None);
         let cloud2 = &entry(0x03f0, 0x0696).steps;
         assert_eq!(req(&cloud2[0]), pad(&[0x06, 0xff, 0xbb, 0x02, 0x00], 52));
         assert_eq!(parse(&cloud2[1], &frame(&[0x06, 0xff, 0xbb, 0x03, 1])), Some(Part::charging(true)));

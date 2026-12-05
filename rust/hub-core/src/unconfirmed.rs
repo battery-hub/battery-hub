@@ -12,6 +12,7 @@ pub const IDS: &[&str] = &[
     "04a5:800d", // BenQ ZOWIE EC-DW cable (README, CHANGELOG, zowie.js)
     "056d:c077", // EWEADN DK87/DK68/DK75/T75 receiver (README, CHANGELOG, table.js)
     "05ac:024f", // AJAZZ AF82 2.4G dongle (CHANGELOG, table.js)
+    "03f0:0ac1", // HyperX Cloud Flight 2 Wireless (#150, table.js)
     "0b05:1949", // ASUS ROG Strix Impact II Wireless (README, CHANGELOG, table.js)
     "0b05:1ad3", // ASUS ROG Cetra SpeedNova (README, CHANGELOG, ledger)
     "0b05:1afa", // ASUS ROG Delta II
@@ -47,6 +48,10 @@ pub const IDS: &[&str] = &[
     "19f5:2620", // NuPhy Node series U1 dongle (README, CHANGELOG, table.js)
     "19f5:8f01", // NuPhy WH80 dongle (README, CHANGELOG, table.js)
     "1b1c:1b50", // CORSAIR K63 Wireless receiver (README, CHANGELOG, corsair-nxp.js)
+    "24ae:14a1", // Rapoo VT0 Air MAX dongle (#388, rapoo.js)
+    "24ae:46a1", // Rapoo VT0 Air MAX on its cable (#388, rapoo.js)
+    "260d:1174", // DAREU A950 Air (#392, kysona.js since 2.0.10)
+    "260d:1175", // DAREU A950 Air receiver (#392, kysona.js)
     "25a7:fa07", // Redragon M901P-KS receiver/cable (CHANGELOG 2.0.11 'not confirmed yet', ledger; README no longer marks it; unsure)
     "25a7:fa08", // Redragon M901P-KS receiver/cable (CHANGELOG 2.0.11 'not confirmed yet', ledger; README no longer marks it; unsure)
     "33e4:3908", // G-Wolves VUK cable (README, CHANGELOG, table.js)
@@ -54,6 +59,7 @@ pub const IDS: &[&str] = &[
     "3537:100f", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
     "3537:1040", // GameSir Nova Lite 2 (said by other projects; README, table.js)
     "3537:1098", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
+    "35bb:d3fb", // HECATE G3M PRO receiver (#391, kysona.js)
     "35bb:a00b", // HECATE G5 Max receiver
     "35bb:a211", // HECATE G5 Max
     "35bb:a228", // HECATE G5 Max dock edition base (README, CHANGELOG, table.js)
@@ -65,6 +71,7 @@ pub const IDS: &[&str] = &[
     "373b:1156", // ATK NearLink mice/dongles (CHANGELOG, table.js 'Not confirmed on hardware'; unsure, README lists plain)
     "373b:1179", // ATK NearLink mice/dongles (CHANGELOG, table.js 'Not confirmed on hardware'; unsure, README lists plain)
     "373b:11b5", // ATK NearLink mice/dongles (CHANGELOG, table.js 'Not confirmed on hardware'; unsure, README lists plain)
+    "379a:0921", // Icefall PRO G375, I-CHIP (#297, table.js)
     "379a:a006", // HATOR HELLYBERRY HK75WL dongle (README, CHANGELOG, compx.js)
     "3837:3033", // MCHOSE G75 V2/G87 V2/K87S/K99 V3 2.4G receiver, command 5 (CHANGELOG, table.js; unsure, README lists it plain)
     "3837:6013", // MCHOSE R9 headset (README, CHANGELOG, table.js)
@@ -73,8 +80,10 @@ pub const IDS: &[&str] = &[
     "391d:2a0a", // VGN V98Pro V4 2.4G dongles (README, CHANGELOG, table.js)
     "7768:6425", // AJAZZ AJ159 NL P / AJ159 NL NearLink dongles (README, CHANGELOG, table.js)
     "7768:6426", // AJAZZ AJ159 NL P / AJ159 NL NearLink dongles (README, CHANGELOG, table.js)
+    "7768:642e", // AJAZZ AJ179 NL P NearLink dongle (#62, table.js)
     "7768:6d25", // AJAZZ AJ159 NL P / AJ159 NL cables (README, CHANGELOG, table.js)
     "7768:6d26", // AJAZZ AJ159 NL P / AJ159 NL cables (README, CHANGELOG, table.js)
+    "7768:6d2e", // AJAZZ AJ179 NL P cable (#62, table.js)
     "9886:0062", // ASTRO A30 (README, CHANGELOG, logitech-f2.js, ledger)
 ];
 
@@ -114,6 +123,14 @@ mod tests {
         assert_eq!(hardware_of("6940:6992x"), None);
     }
 
+    // upgrade-electron b76fcf1 (the 2026-12-05 to-check sweep).
+    #[test]
+    fn the_devices_added_on_2026_12_05_are_asked_about() {
+        for id in ["03f0:0ac1", "24ae:14a1", "24ae:46a1", "260d:1174", "260d:1175", "35bb:d3fb", "379a:0921", "7768:642e", "7768:6d2e"] {
+            assert!(IDS.contains(&id), "{id}");
+        }
+    }
+
     #[test]
     fn the_r9_and_the_k63_wireless_are_asked_about_a_confirmed_v9_turbo_plus_is_not() {
         assert!(is_unconfirmed("14391:24595:"));
@@ -127,6 +144,6 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 69);
+        assert_eq!(IDS.len(), 78);
     }
 }
