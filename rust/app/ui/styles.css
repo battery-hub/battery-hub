@@ -158,10 +158,11 @@ button { font: inherit; color: inherit; }
   -webkit-app-region: no-drag;
 }
 .wc-btn svg { fill: none; stroke: currentColor; pointer-events: none; }
-/* "Title bar - Hovering" (21:2331, light 82:77): no box; all three icons take their colors at once. */
-.window-controls:hover .wc-min { color: var(--color-window-minimize-hover); }
-.window-controls:hover .wc-max { color: var(--color-window-maximize-hover); }
-.window-controls:hover .wc-close { color: var(--color-window-close-hover); }
+/* Hover (colors from "Title bar - Hovering" 21:2331, light 82:77): only the hovered icon takes its
+   color, the others stay muted; no box. */
+.wc-min:hover { color: var(--color-window-minimize-hover); }
+.wc-max:hover { color: var(--color-window-maximize-hover); }
+.wc-close:hover { color: var(--color-window-close-hover); }
 /* The details panel's close button (not a window button) keeps a hover box. */
 #detail-close:hover { background: var(--color-control); color: var(--color-text); }
 
