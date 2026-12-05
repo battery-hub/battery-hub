@@ -601,6 +601,9 @@ button { font: inherit; color: inherit; }
 .scan-remaining { font-size: 12px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 
 /* ---------- settings ---------- */
+/* One centered column at most 800 wide, so the rows don't stretch across a wide or maximized window
+   (the title, groups, panels and footer line up in it). */
+#view-settings > * { width: 100%; max-width: 800px; margin-inline: auto; }
 .settings-group-title {
   font-size: 11px; line-height: 14px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;
   color: var(--color-text-muted);
