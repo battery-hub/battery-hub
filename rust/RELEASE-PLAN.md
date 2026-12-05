@@ -6,6 +6,9 @@ Decisions (the user, 2026-12-05):
   release (2.x), whenever the user says it's release time.
 - The Rust app goes out as a **beta first**, then **one switch-over release** moves everyone.
 - The Rust release is **3.0.0**.
+- **Logo and badge:** the bronze logo and the "Rust" tag stay only while the Rust app is a preview or
+  beta (so it can't be mixed up with the Electron app next to it). The 3.0.0 release goes back to the
+  original logo, with no "Rust" badge.
 
 Nothing is pushed, tagged or published at any stage without the user's explicit OK.
 
@@ -58,12 +61,12 @@ publishes it, website download link commit, issue replies after it's out, winget
 ## Stage 3: beta (GitHub pre-release)
 
 A pre-release with its own file name (e.g. `Battery-Hub-3.0.0-beta.1.exe`), installed side by side
-(preview identity), so nobody is moved by accident. Volunteers from the issues try it on their
+(preview identity), so nobody is moved by accident. The beta keeps the bronze logo and the "Rust" tag. Volunteers from the issues try it on their
 devices for 1-2 weeks; fixes go into further betas.
 
 ## Stage 4: switch-over release 3.0.0
 
-Release with the final identity: `latest.yml` points the Electron updater at the Rust installer,
+Release with the final identity (the original logo again, no "Rust" badge): `latest.yml` points the Electron updater at the Rust installer,
 `latest.json` serves Rust-to-Rust updates. Website, winget PR (with OK), README, issue replies after
 it's out, optional TikTok video (with OK). Rollback: the last Electron installer stays downloadable,
 and the Electron data folder is untouched.
