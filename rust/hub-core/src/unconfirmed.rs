@@ -56,6 +56,7 @@ pub const IDS: &[&str] = &[
     "25a7:fa08", // Redragon M901P-KS receiver/cable (CHANGELOG 2.0.11 'not confirmed yet', ledger; README no longer marks it; unsure)
     "33e4:3908", // G-Wolves VUK cable (README, CHANGELOG, table.js)
     "33e4:3917", // G-Wolves VUK 8K Receiver-N (README, CHANGELOG, table.js)
+    "3554:fc0a", // Zebronics receiver: level only ever seen at 100 % (table.js, TaskbarVitals)
     "3537:100f", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
     "3537:1040", // GameSir Nova Lite 2 (said by other projects; README, table.js)
     "3537:1098", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
@@ -144,6 +145,6 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 78);
+        assert_eq!(IDS.len(), 79);
     }
 }

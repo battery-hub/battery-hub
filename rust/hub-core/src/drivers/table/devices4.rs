@@ -3,7 +3,7 @@
 //! of `...asusMice()` sit where the JS spreads them).
 
 use super::helpers::*;
-use super::{Entry, Part, Partial, Request, Rule, Step, Via};
+use super::{re, Entry, Part, Partial, Request, Rule, Step, Via};
 
 /// JBL Quantum's read-only feature report 0x68: 1 = headset on, else off.
 fn jbl_link() -> Step {
@@ -26,6 +26,21 @@ fn jbl_level() -> Step {
     })
     .with_wait(0)
     .with_tries(1)
+}
+
+/// Redragon's SinoWealth mice answer 05 90 <state> <percent> on feature report 5: state 11 on
+/// battery, 10 with the USB cable in (Redragon's own software, ReadPower: nUsbConnect). Full on the
+/// cable isn't charging. JS `redragonPower`: a frame cut right before the percent reads undefined
+/// there, which passes every check and gives `{ capacity: undefined, charging: false }`.
+fn redragon_power(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    if f.len() < 3 || f[0] != 0x05 || f[1] != 0x90 || (f[2] != 0x10 && f[2] != 0x11) {
+        return None;
+    }
+    match f.get(3) {
+        Some(&v) if (1..=100).contains(&v) => Some(Part::new(v, f[2] == 0x10 && v < 100)),
+        Some(_) => None,
+        None => Some(Part::charging(false)),
+    }
 }
 
 /// The Redragon M690 PRO's feature report 5 (8 bytes), sent then read back.
@@ -256,6 +271,8 @@ pub(super) fn entries() -> Vec<Entry> {
         },
         // Zebronics' Compx receiver 3554:fc0a doesn't speak the VXE frame: it keeps the level in feature
         // report 6, 06 00 02 00 <counter> <percent> 14 80 (TaskbarVitals zebronics.cpp, a local capture).
+        // That capture only ever saw 64 (100 %), and a similar feature report 6 on other Compx receivers
+        // turned out to stay at 100 % (issue #6), so it is on the not-confirmed list until an owner checks it.
         Entry {
             channel: Some(vec![Rule::page(0xff02).usage(0x02)]),
             steps: vec![Step::feature(0x06, 8, |f, _, _| {
@@ -486,8 +503,10 @@ pub(super) fn entries() -> Vec<Entry> {
         },
         // Redragon M690 PRO receiver (OpenMouse redragon, verified on firmware 2.95/2.97; BrimDeck):
         // feature report 5, 8 bytes. 05 80 asks if the mouse is linked, 05 90 for the status:
-        // 05 90 11 <percent>.
+        // 05 90 11 <percent>. Its receiver calls itself "M690-PRO" (OpenMouse); other mice share its
+        // id (the entry below).
         Entry {
+            product: Some(re("(?i)M690")),
             channel: Some(vec![Rule::page(0xff00).usage(0x01).interface(1)]),
             steps: vec![
                 m690_step(pad(&[0x05, 0x80], 8), |f, _, _| {
@@ -499,20 +518,18 @@ pub(super) fn entries() -> Vec<Entry> {
                         Some(OFFLINE)
                     }
                 }),
-                m690_step(pad(&[0x05, 0x90], 8), |f, _, _| {
-                    if f.len() < 3 || f[0] != 0x05 || f[1] != 0x90 || f[2] != 0x11 {
-                        return None;
-                    }
-                    match f.get(3) {
-                        Some(&v) if (1..=100).contains(&v) => Some(Part::level(v)),
-                        Some(_) => None,
-                        // JS: 05 90 11 with nothing after reads past the end and accepts
-                        // `{ capacity: undefined }`, which adds nothing.
-                        None => Some(Part::empty()),
-                    }
-                }),
+                m690_step(pad(&[0x05, 0x90], 8), redragon_power),
             ],
             ..Entry::new("Redragon M690 PRO", "mouse", 0x258a, &[0x002f])
+        },
+        // Redragon M602-KS and other mice on the same SinoWealth receiver id (258a:002f, issue #271).
+        // Redragon's own M602-KS software (Redragon_M602KS_Software.exe, Cfg.ini PID 002E / PID2 002F;
+        // read 2026-12-05) asks only the status: SetFeature 05 90 00.. (8 bytes), 20 ms, GetFeature
+        // report 5. It never asks 05 80. Not confirmed on hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0xff00).usage(0x01).interface(1)]),
+            steps: vec![m690_step(pad(&[0x05, 0x90], 8), redragon_power)],
+            ..Entry::new("Redragon M602-KS", "mouse", 0x258a, &[0x002f])
         },
         Entry {
             channel: Some(vec![Rule::any().interface(3)]),
@@ -559,7 +576,12 @@ mod tests {
     use crate::device::test_device;
 
     fn find<'a>(all: &'a [Entry], vendor_id: u16, product_id: u16) -> &'a Entry {
-        find_in(all, &test_device(vendor_id, product_id, "", &[]))
+        find_named(all, vendor_id, product_id, "")
+    }
+
+    /// `find` for a device whose product string picks the entry (the M690 PRO's "M690-PRO").
+    fn find_named<'a>(all: &'a [Entry], vendor_id: u16, product_id: u16, product: &str) -> &'a Entry {
+        find_in(all, &test_device(vendor_id, product_id, product, &[]))
             .unwrap_or_else(|| panic!("no entry for {vendor_id:04x}:{product_id:04x}"))
     }
 
@@ -599,7 +621,7 @@ mod tests {
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 65] = [
+    const NAMES: [&str; 66] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
@@ -662,6 +684,7 @@ mod tests {
         "G-Wolves VUK (cable)",
         "Delux M800 Pro",
         "Redragon M690 PRO",
+        "Redragon M602-KS",
         "SteelSeries Rival 3 Wireless",
         "SteelSeries Aerox and Prime Wireless",
         "SteelSeries Aerox and Prime Wireless (cable)",
@@ -677,17 +700,19 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_of_its_ids() {
         // In table.js no entry of this run is shadowed by an earlier one (checked with node over the
-        // whole DEVICES), so every id finds its own entry, here and in the full table.
+        // whole DEVICES), so every id finds its own entry, here and in the full table. The M690 PRO
+        // is the one picked by its product string ("M690-PRO"); the M602-KS after it takes the rest.
         let all = entries();
         for (i, e) in all.iter().enumerate() {
+            let product = if e.name == "Redragon M690 PRO" { "M690-PRO" } else { "" };
+            assert_eq!(e.product.is_some(), !product.is_empty(), "{}", e.name);
             for &pid in &e.product_ids {
-                let mine = find_in(&all, &test_device(e.vendor_id, pid, "", &[])).unwrap();
+                let mine = find_in(&all, &test_device(e.vendor_id, pid, product, &[])).unwrap();
                 assert!(std::ptr::eq(mine, e), "{} {pid:04x} found {}", e.name, mine.name);
-                let global = super::super::find(&test_device(e.vendor_id, pid, "", &[])).unwrap();
+                let global = super::super::find(&test_device(e.vendor_id, pid, product, &[])).unwrap();
                 assert_eq!((global.name.as_str(), global.vendor_id), (e.name.as_str(), e.vendor_id), "entry {i}");
                 assert_eq!(global.product_ids, e.product_ids);
             }
-            assert!(e.product.is_none());
             assert!(e.fallback_steps.is_none() && !e.fallback_on_refusal && e.wake.is_none());
             assert!(!e.steps.is_empty());
         }
@@ -978,10 +1003,10 @@ mod tests {
         assert_eq!(p(delux, &d_reply), Some(Part::new(70, true)));
         d_reply[2] = 0x21; // fuyue521 PollDeluxM800 checks the 0x20 echo
         assert_eq!(p(delux, &d_reply), None);
-        let m690 = &find(&all, 0x258a, 0x002f).steps;
+        let m690 = &find_named(&all, 0x258a, 0x002f, "M690-PRO").steps;
         assert_eq!(p(&m690[0], &[0x05, 0x80, 0x00, 0, 0, 0, 0, 0]), Some(OFFLINE));
         assert_eq!(p(&m690[0], &[0x05, 0x80, 0x01, 0, 0, 0, 0, 0]), Some(Part::empty()));
-        assert_eq!(p(&m690[1], &[0x05, 0x90, 0x11, 58, 0, 0, 0, 0]), Some(Part::level(58)));
+        assert_eq!(p(&m690[1], &[0x05, 0x90, 0x11, 58, 0, 0, 0, 0]), Some(Part::new(58, false)));
         assert_eq!(req(&m690[0]), pad(&[0x05, 0x80], 8));
         assert_eq!((m690[1].via, m690[1].report_id, m690[1].length, m690[1].wait_ms, m690[1].tries), (Via::Feature, 0x05, 8, Some(30), Some(3)));
     }
@@ -1005,6 +1030,30 @@ mod tests {
         assert_eq!(p(&cable.steps[0], &[0x92, 0x80 | 21]), Some(Part::Fields(Fields::new(100, true))));
     }
 
+    // test/check-1205.test.js 'Redragon M602-KS on 258a:002f: only 05 90, as Redragon's own M602-KS
+    // software asks; the M690 PRO keeps its link check (issue #271)'
+    #[test]
+    fn redragon_m602_ks_asks_only_05_90_and_the_m690_pro_keeps_its_link_check() {
+        let channels = [(0xff00, 1), (1, 2)];
+        let device = |product: &str| {
+            let mut d = test_device(0x258a, 0x002f, product, &channels);
+            d.channels[0].interface = 1;
+            d.channels[1].interface = 0;
+            d
+        };
+        let m602 = crate::drivers::table::find(&device("2.4G Wireless Mouse")).unwrap();
+        assert_eq!(m602.name, "Redragon M602-KS");
+        assert_eq!(m602.steps.len(), 1);
+        let status = &m602.steps[0];
+        assert_eq!(req(status), [0x05, 0x90, 0, 0, 0, 0, 0, 0]);
+        assert_eq!((status.via, status.report_id, status.length, status.wait_ms, status.tries), (Via::Feature, 0x05, 8, Some(30), Some(3)));
+        assert_eq!(p(status, &[0x05, 0x90, 0x11, 60, 0, 0, 0, 0]), Some(Part::new(60, false)));
+        assert_eq!(p(status, &[0x05, 0x90, 0x10, 60, 0, 0, 0, 0]), Some(Part::new(60, true)), "10 = its USB cable is in");
+        assert_eq!(p(status, &[0x05, 0x90, 0x10, 100, 0, 0, 0, 0]), Some(Part::new(100, false)));
+        assert_eq!(p(status, &[0x05, 0x90, 0x12, 60, 0, 0, 0, 0]), None);
+        assert_eq!(crate::drivers::table::find(&device("M690-PRO")).unwrap().name, "Redragon M690 PRO");
+    }
+
     // A frame that stops right before the level: JS reads undefined there, every comparison with it
     // is false, so the parse accepts `{ capacity: undefined }` (adds nothing; tabled.js then says
     // "waiting for device to report") instead of waiting for another frame.
@@ -1018,12 +1067,12 @@ mod tests {
             assert_eq!(p(level49, &[0x49, 101]), None);
             assert_eq!(p(level49, &[0x48]), None);
         }
-        let status = &find(&all, 0x258a, 0x002f).steps[1];
-        assert_eq!(p(status, &[0x05, 0x90, 0x11]), Some(Part::empty()));
+        let status = &find_named(&all, 0x258a, 0x002f, "M690-PRO").steps[1];
+        assert_eq!(p(status, &[0x05, 0x90, 0x11]), Some(Part::charging(false)));
         assert_eq!(p(status, &[0x05, 0x90]), None);
         assert_eq!(p(status, &[0x05, 0x90, 0x11, 0]), None);
-        assert_eq!(p(status, &[0x05, 0x90, 0x11, 100]), Some(Part::level(100)));
-        let link = &find(&all, 0x258a, 0x002f).steps[0];
+        assert_eq!(p(status, &[0x05, 0x90, 0x11, 100]), Some(Part::new(100, false)));
+        let link = &find_named(&all, 0x258a, 0x002f, "M690-PRO").steps[0];
         assert_eq!(p(link, &[0x05, 0x80]), Some(OFFLINE));
         assert_eq!(p(link, &[0x05]), None);
     }
@@ -1036,8 +1085,11 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for e in &all {
             assert!(!e.kind.is_empty(), "{}", e.name);
+            // Keyed with the product pattern, as protocols.test.js does: entries that share an id
+            // are told apart by the product string.
+            let product = e.product.as_ref().map_or("", |re| re.as_str());
             for &pid in &e.product_ids {
-                assert!(seen.insert((e.vendor_id, pid)), "{} {pid:04x}", e.name);
+                assert!(seen.insert((e.vendor_id, pid, product)), "{} {pid:04x}", e.name);
             }
             for s in &e.steps {
                 let sends = s.request.build(&Partial::default()).is_some_and(|r| !r.is_empty());
