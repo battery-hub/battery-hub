@@ -381,7 +381,13 @@ button { font: inherit; color: inherit; }
   background: var(--color-surface-strong); color: var(--color-text);
   font-size: 12px; line-height: 16px; font-weight: 400;
 }
-.charge-pill svg { width: 8.5px; height: 12px; fill: var(--color-state-ok-plus); }
+/* The design's filled bolt (Figma 54:952, 8.5 x 12) in place of the page's own picture, which drew
+   only about 5 x 7 inside this box. */
+.charge-pill svg {
+  flex: none; width: 8.5px; height: 12px; background: var(--color-state-ok-plus);
+  -webkit-mask: url(design/bolt.svg) center / 100% 100% no-repeat; mask: url(design/bolt.svg) center / 100% 100% no-repeat;
+}
+.charge-pill svg > * { display: none; }
 
 .device-card.charging { border-color: var(--color-state-ok-plus); }
 .device-card.charging .gauge-fill { stroke: var(--color-state-ok-plus) !important; }

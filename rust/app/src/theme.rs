@@ -16,6 +16,8 @@ const SUPPORTED: &str = include_str!("../ui/supported.svg");
 const CHEVRON: &str = include_str!("../ui/chevron.svg");
 const SUPPORTED_LIGHT: &str = include_str!("../ui/supported-light.svg");
 const CHEVRON_LIGHT: &str = include_str!("../ui/chevron-light.svg");
+/// The design's charging bolt (Figma "Bolt" 54:952), drawn by the card badge and the tray rows.
+const BOLT: &str = include_str!("../ui/bolt.svg");
 /// The "Rust" tag and the maximize button in the title bar.
 pub const SCRIPT: &str = include_str!("theme.js");
 
@@ -31,6 +33,7 @@ impl<R: Runtime> Assets<R> for Bronze<R> {
             "/design/chevron.svg" => Some(Cow::Borrowed(CHEVRON.as_bytes())),
             "/design/supported-light.svg" => Some(Cow::Borrowed(SUPPORTED_LIGHT.as_bytes())),
             "/design/chevron-light.svg" => Some(Cow::Borrowed(CHEVRON_LIGHT.as_bytes())),
+            "/design/bolt.svg" => Some(Cow::Borrowed(BOLT.as_bytes())),
             _ => self.0.get(key),
         }
     }

@@ -85,7 +85,13 @@ button svg { fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap
 .icon svg { width: 16px; height: 16px; }
 .name { grid-area: name; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .name span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.name svg { flex: none; width: 8.5px; height: 12px; color: var(--color-state-ok-plus); fill: currentColor; }
+/* The charging bolt: the design's filled bolt (Figma 54:952, 8.5 x 12) in place of the page's
+   outlined icon, which came out small and hollow. */
+.name svg {
+  flex: none; width: 8.5px; height: 12px; background: var(--color-state-ok-plus);
+  -webkit-mask: url(design/bolt.svg) center / 100% 100% no-repeat; mask: url(design/bolt.svg) center / 100% 100% no-repeat;
+}
+.name svg > * { display: none; }
 .name .ago { flex: none; font-size: 11px; line-height: normal; opacity: 0.8; }
 .pct { grid-area: pct; white-space: nowrap; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
 .track { grid-area: bar; height: 4px; border-radius: 2px; background: var(--color-line); overflow: hidden; }
