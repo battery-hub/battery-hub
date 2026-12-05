@@ -29,6 +29,7 @@
   --color-state-warn: #ffc046;
   --color-state-bad: #ff7372;
   --color-dim: rgba(0, 0, 0, 0.3);
+  --color-dim-popup: rgba(0, 0, 0, 0.55); /* not in the design: the pop-up's scrim (see pop-up) */
   --color-window-minimize-hover: #5cd98a;
   --color-window-maximize-hover: #fdb833;
   --color-window-close-hover: #eb5f5e;
@@ -46,8 +47,6 @@
 
   /* Sizes */
   --titlebar-height: 38px;
-  --sidebar-open: 176px;
-  --sidebar-closed: 56px;
   --sheet-width: 400px;
 
   /* Text: Figma uses Inter as a stand-in; the app uses Segoe UI Variable. */
@@ -99,6 +98,7 @@
     --color-accent: #1c1c1f;
     --color-on-accent: #ffffff;
     --color-control: #ffffff;
+    --color-dim-popup: var(--color-dim);
     --color-state-ok: #1e9a50;
     --color-state-ok-plus: #0f9b6e;
     --color-state-warn: #b97800;
@@ -163,46 +163,19 @@ button { font: inherit; color: inherit; }
 .wc-min:hover { color: var(--color-window-minimize-hover); }
 .wc-max:hover { color: var(--color-window-maximize-hover); }
 .wc-close:hover { color: var(--color-window-close-hover); }
-/* The details panel's close button (not a window button) keeps a hover box. */
+/* The details panel's close button (not a window button) keeps a hover box (the pop-up's: below). */
 #detail-close:hover { background: var(--color-control); color: var(--color-text); }
 
-/* ---------- body: sidebar + content area ---------- */
-/* Figma "Sidebar" 12:79: Closed (56, icons only) at every size, the content laid out for that.
-   It opens to 176 over the content while hovered (after 120 ms) or holding keyboard focus, and
-   closes 250 ms after the pointer leaves (design.js); the content never moves. Slide 150 ms
-   ease-out (Reduce animations makes it instant). */
+/* ---------- body: the content area ---------- */
+/* No sidebar (the user's choice, 2026-12-05): Devices is the one page, with Add device and the
+   Settings gear in its header, opening the pop-up (design.js). The page's sidebar stays in the
+   shared index.html for the Electron app; here it is hidden, and the content area has the same
+   10 px all round. */
 .body {
   flex: 1; display: flex; min-height: 0; position: relative; z-index: 1;
-  padding: 10px 10px 10px var(--sidebar-closed);
+  padding: 10px;
 }
-.sidebar {
-  position: absolute; top: 0; bottom: 0; left: 0; z-index: 3;
-  width: var(--sidebar-closed); overflow: hidden;
-  display: flex; flex-direction: column;
-  padding: var(--space-sm);
-  background: var(--color-sidebar);
-  transition: width 0.15s ease-out;
-}
-.sidebar.open { width: var(--sidebar-open); } /* no edge line over the content (the user's choice) */
-.nav-items { flex: 1; display: flex; flex-direction: column; gap: var(--space-xs); }
-.nav-bottom { margin-top: auto; }
-.nav-item {
-  position: relative; overflow: hidden;
-  display: flex; align-items: center; gap: var(--space-md);
-  flex: none; width: 100%; height: 34px; padding: var(--space-sm) var(--space-md);
-  border: none; border-radius: var(--radius-sm);
-  background: transparent; color: var(--color-text);
-  font-size: 13px; line-height: 18px; font-weight: 400;
-  text-align: left; cursor: default; white-space: nowrap;
-  transition: background 0.12s ease;
-}
-/* Items are 34 tall in both states; closed, the 40 px item clips its label (icon and label
-   don't move when it opens). */
-.nav-item:hover { background: var(--color-control); }
-.nav-item.active { background: var(--color-surface-strong); }
-.nav-icon { width: 16px; height: 16px; display: inline-flex; flex-shrink: 0; color: var(--color-text); }
-.nav-icon svg { width: 16px; height: 16px; }
-.nav-ripple { display: none; }
+.sidebar { display: none !important; }
 
 .content {
   flex: 1; min-width: 0; overflow-y: auto;
@@ -231,6 +204,10 @@ button { font: inherit; color: inherit; }
 .view-sub { font-size: 13px; line-height: 18px; color: var(--color-text-muted); }
 /* The back arrow sits left of the title (the column rule above used to stretch it over the title). */
 .header-with-back { display: flex; align-items: center; gap: var(--space-md); }
+/* Devices: [+ Add device] [Refresh] [gear] together at the header's end (design.js). The two added
+   icons are filled (the app's icon set), not stroked like Refresh's. */
+.header-actions { display: flex; align-items: center; gap: var(--space-xs); flex-shrink: 0; }
+.header-actions [data-opens] svg { fill: currentColor; stroke: none; }
 
 /* ---------- buttons ---------- */
 .btn {
@@ -601,10 +578,83 @@ button { font: inherit; color: inherit; }
 .scan-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); margin-top: var(--space-sm); }
 .scan-remaining { font-size: 12px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 
+/* ---------- pop-up: Add device, Set up and Settings (design.js) ---------- */
+/* Used now and then, so they open over the Devices page instead of replacing it. A scrim dims the
+   content area, never the title bar, which stays draggable with working window
+   buttons. The dim is --color-dim-popup: the details panel's 30% black in light mode, 55% in dark
+   mode, where 30% left the page behind (17,17,18) as light as the panel (25,25,26) and barely
+   dimmed the rings; at 55% everything behind sits clearly under the panel. On it, a panel
+   centered on the content area, at most 800 wide and as tall as its page (design.js eases a change
+   of height), up to the content area less 24 all round; the page scrolls inside it under its own
+   header, which stays at the top (a line under it once scrolled). The
+   panel is the content area's color with its radius-lg, so the rows inside look as they did on the
+   page, and the menus' edge line and shadow (the content's angular stroke vanished against the
+   dimmed cards in dark mode: both 25,25,26). The X is the details panel's close button, at the
+   panel's top end, level with the title.
+   In: the scrim fades in and the panel fades in rising 8 px from 98% (180 ms, ease-out); out: the
+   reverse, 150 ms (design.js hides it after 160). Reduce animations or the system's reduced motion:
+   none (body.reduce-motion below, and the media rule here; design.js then closes at once). */
+.popup-layer {
+  position: absolute; inset: 0; z-index: 6; /* over the details panel (5) */
+  display: flex; align-items: center; justify-content: center;
+  /* The content area (the body's padding) less 24 all round. */
+  padding: calc(10px + var(--space-xl));
+}
+.popup-scrim { position: absolute; inset: 0; background: var(--color-dim-popup); animation: fadeIn 0.18s linear; }
+.popup-panel {
+  position: relative; display: flex; flex-direction: column;
+  width: 100%; max-width: 800px; max-height: 100%; min-height: 0;
+  overflow: hidden; outline: none;
+  background: var(--color-window);
+  border: 1px solid var(--edge-pop);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  animation: popupIn 0.18s cubic-bezier(0, 0, 0, 1);
+}
+@keyframes popupIn { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
+.popup-layer.closing { pointer-events: none; }
+.popup-layer.closing .popup-scrim { opacity: 0; animation: none; transition: opacity 0.15s linear; }
+.popup-layer.closing .popup-panel {
+  opacity: 0; transform: translateY(4px) scale(0.98); animation: none;
+  transition: opacity 0.15s linear, transform 0.15s cubic-bezier(0.4, 0, 1, 1);
+}
+/* The page scrolls here; scroll-padding keeps a focused or scrolled-to row clear of the header. */
+.popup-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  padding: 0 var(--space-xl) var(--space-xl);
+  scroll-padding-top: 104px;
+}
+.popup-body::-webkit-scrollbar { width: 10px; }
+.popup-body::-webkit-scrollbar-thumb { background: var(--color-control); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
+.popup-body::-webkit-scrollbar-thumb:hover { background: var(--color-placeholder); background-clip: padding-box; }
+/* The page opens with the panel: no second slide inside it (a page changed inside the open panel,
+   Add device -> Set up and back, keeps its own). */
+.popup-layer.fresh .view.active { animation: none; }
+/* The page's header (title, Rescan, back arrow) stays at the top across the panel's width, clear of
+   the X; at rest the first row is still 16 below it, as on the page. */
+.popup-body .view-header {
+  position: sticky; top: 0; z-index: 2;
+  margin: 0 calc(-1 * var(--space-xl)) calc(-1 * var(--space-md));
+  padding-block: var(--space-xl) var(--space-md);
+  padding-inline: var(--space-xl) calc(var(--space-xl) + 40px);
+  background: var(--color-window);
+  border-bottom: 1px solid transparent;
+  transition: border-color 0.15s ease;
+}
+.popup-panel.scrolled .view-header { border-bottom-color: var(--edge-pop); }
+/* 28 px box, its center level with the title's (24 + 32 / 2 from the top). Its hover box is the
+   text color at 10%: --color-control, the details panel's, is the panel's own color in both themes
+   here (#202020 on #19191a, #ffffff on #f6f6f8) and did not show. */
+.popup-close { position: absolute; top: 26px; inset-inline-end: 20px; z-index: 3; }
+.popup-close:hover { background: color-mix(in srgb, var(--color-text) 10%, transparent); color: var(--color-text); }
+/* design.js focuses the page's title after a page change inside the panel (for screen readers);
+   a title is not a control, so no focus ring on it. */
+.popup-body .view-header h1:focus { outline: none; }
+@media (prefers-reduced-motion: reduce) {
+  .popup-scrim, .popup-panel, .popup-body .view.active, .popup-body .view-header { animation: none !important; transition: none !important; }
+}
+
 /* ---------- settings ---------- */
-/* Settings, Add device and its Set up page: one centered column at most 800 wide, so the rows don't
-   stretch across a wide or maximized window (the title, lists, panels and footer line up in it). */
-#view-settings > *, #view-discover > *, #view-calibrate > * { width: 100%; max-width: 800px; margin-inline: auto; }
 .settings-group-title {
   font-size: 11px; line-height: 14px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;
   color: var(--color-text-muted);
