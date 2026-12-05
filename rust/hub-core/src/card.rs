@@ -76,6 +76,11 @@ pub struct Card {
     pub last_reading: Option<Reading>,
     #[serde(default, deserialize_with = "de_opt_f64", skip_serializing_if = "Option::is_none")]
     pub last_reading_at: Option<f64>,
+    /// The last reading came over Bluetooth: a HID path with a Bluetooth HID service, or a Windows
+    /// or Bluetooth LE battery of kind "bluetooth". Rust only (the new design's Bluetooth mark);
+    /// absent means not.
+    #[serde(default, deserialize_with = "de_bool", skip_serializing_if = "std::ops::Not::not")]
+    pub bluetooth: bool,
     #[serde(default, deserialize_with = "de_opt_string")]
     pub last_error: Option<String>,
     /// JS `online`: `false` means shown away; absent/true means not.
@@ -202,6 +207,19 @@ fn ignore<'de, D: Deserializer<'de>>(d: D) -> Result<(), D::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bluetooth_flag_is_kept_only_when_true() {
+        let card = Card::from_value(&serde_json::json!({"id": "bt:A"})).unwrap();
+        assert!(!card.bluetooth);
+        assert!(card.to_value().get("bluetooth").is_none());
+        let card = Card::from_value(&serde_json::json!({"id": "bt:A", "bluetooth": "yes"})).unwrap();
+        assert!(!card.bluetooth); // only a real true
+        let card = Card::from_value(&serde_json::json!({"id": "bt:A", "bluetooth": true})).unwrap();
+        assert!(card.bluetooth);
+        assert_eq!(card.to_value()["bluetooth"], true);
+        assert!(card.extra.get("bluetooth").is_none());
+    }
 
     #[test]
     fn reads_what_the_electron_app_wrote() {

@@ -29,6 +29,9 @@
   --color-state-warn: #ffc046;
   --color-state-bad: #ff7372;
   --color-dim: rgba(0, 0, 0, 0.3);
+  --color-window-minimize-hover: #3d9e60;
+  --color-window-maximize-hover: #fdb833;
+  --color-window-close-hover: #eb5f5e;
 
   /* Wireframe / radius and space */
   --radius-sm: 4px;
@@ -100,6 +103,9 @@
     --color-state-ok-plus: #0f9b6e;
     --color-state-warn: #b97800;
     --color-state-bad: #cc3333;
+    --color-window-minimize-hover: #2f8a4f;
+    --color-window-maximize-hover: #a87300;
+    --color-window-close-hover: #d43f3e;
 
     --charge-tint: rgba(15, 155, 110, 0.12);
     --edge-pop: var(--color-line);
@@ -135,13 +141,15 @@ button { font: inherit; color: inherit; }
   position: relative; z-index: 2;
   height: var(--titlebar-height); flex-shrink: 0;
   display: flex; align-items: center; justify-content: space-between;
-  padding: 0 10px 0 18px;
+  padding: 0 12px 0 18px;
   background: var(--color-sidebar);
   -webkit-app-region: drag;
 }
 .titlebar-title { display: flex; align-items: center; gap: var(--space-sm); font-size: 12px; line-height: 16px; color: var(--color-text); }
 .titlebar-title img { display: block; width: 16px; height: 16px; }
-.window-controls { display: flex; gap: 4px; -webkit-app-region: no-drag; }
+/* Figma "Title bar" 3:93: three 16 px icons 44 px apart (centers 886 / 930 / 974 in a 1000 px
+   window), drawn in theme.js. 28 px hit boxes with 16 px between them. */
+.window-controls { display: flex; gap: 16px; -webkit-app-region: no-drag; }
 .wc-btn {
   width: 28px; height: 28px;
   display: flex; align-items: center; justify-content: center;
@@ -149,9 +157,13 @@ button { font: inherit; color: inherit; }
   color: var(--color-text-muted); cursor: default;
   -webkit-app-region: no-drag;
 }
-.wc-btn svg { fill: currentColor; stroke: currentColor; pointer-events: none; }
-.wc-btn:hover { background: var(--color-control); color: var(--color-text); }
-.wc-close:hover { background: var(--color-state-bad); color: var(--color-window); }
+.wc-btn svg { fill: none; stroke: currentColor; pointer-events: none; }
+/* "Title bar - Hovering" (21:2331, light 82:77): no box; all three icons take their colors at once. */
+.window-controls:hover .wc-min { color: var(--color-window-minimize-hover); }
+.window-controls:hover .wc-max { color: var(--color-window-maximize-hover); }
+.window-controls:hover .wc-close { color: var(--color-window-close-hover); }
+/* The details panel's close button (not a window button) keeps a hover box. */
+#detail-close:hover { background: var(--color-control); color: var(--color-text); }
 
 /* ---------- body: sidebar + content area ---------- */
 .body {
@@ -248,7 +260,9 @@ button { font: inherit; color: inherit; }
 .update-banner-hint { font-size: 13px; line-height: 18px; color: var(--color-text); }
 
 /* ---------- device grid and cards ---------- */
-.device-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: var(--space-lg); }
+/* Every card is one height (Figma "Device card" 3:53: 24 + ring 112 + 12 + name 20 + 12 + status 34
+   + 12 + line 2 + 24), so a row never stretches; start-aligned in case one ever differs. */
+.device-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); align-items: start; gap: var(--space-lg); }
 .device-card {
   position: relative;
   display: flex; flex-direction: column; align-items: center; gap: var(--space-md);
@@ -269,8 +283,20 @@ button { font: inherit; color: inherit; }
 .device-card:has(.menu-dropdown:not([hidden])), .device-card:has(.icon-picker) { z-index: 30; }
 
 .card-main { display: flex; flex-direction: column; align-items: center; gap: var(--space-md); width: 100%; }
-.card-info { width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: var(--space-md); text-align: center; }
-.card-title { display: flex; align-items: center; justify-content: center; gap: var(--space-sm); max-width: 100%; }
+/* Name row (20) and status area (34, top-aligned) in fixed rows, 12 apart. The status lines and the
+   Charging badge share the status row: "Updated…" and the badge at its top, "~time left" 18 below. */
+.card-info {
+  width: 100%; min-width: 0; text-align: center;
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 20px 34px; row-gap: var(--space-md);
+  justify-items: center;
+}
+/* [16 icon] 8 [name] (8 [14 Bluetooth]), centered, at most the card's inner width (208). */
+.card-title {
+  grid-row: 1; grid-column: 1;
+  display: flex; align-items: center; justify-content: center; gap: var(--space-sm);
+  min-width: 0; max-width: min(100%, 208px); height: 20px;
+}
+.card-info > .device-sub, .card-info > .device-estimate, .card-info > .charge-pill { grid-row: 2; grid-column: 1; align-self: start; max-width: min(100%, 208px); }
 
 /* The ring: 112 px across, a band 8% of it, square ends (the gauge's own viewBox is 120). */
 .gauge-wrap { position: relative; width: 118px; height: 118px; margin: -3px; flex-shrink: 0; }
@@ -294,21 +320,33 @@ button { font: inherit; color: inherit; }
 }
 .device-type-icon svg { width: 16px; height: 16px; }
 .device-type-icon:hover { color: var(--color-text-selected); }
+/* One line: a long name ends in "…" (its full name is in the tooltip and the details panel). */
 .device-name {
   font-size: 15px; line-height: 20px; font-weight: 600;
-  min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .name-edit {
   flex: 1; min-width: 0; font: 600 15px/20px var(--font-ui);
   padding: 2px 6px; border-radius: var(--radius-sm); color: var(--color-text);
   border: 1px solid var(--edge-pop); background: var(--color-control); outline: none;
 }
-.device-sub, .device-estimate { font-size: 12px; line-height: 16px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
-.device-estimate { margin-top: calc(2px - var(--space-md)); }
+.device-sub, .device-estimate {
+  font-size: 12px; line-height: 16px; color: var(--color-text-muted); font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.device-estimate { margin-top: 18px; }
 .device-estimate:empty { display: none; }
+/* With no "~time left" under it, a long status ("Can't read this device. Click for help") may take
+   both lines of the status area instead of being cut. */
+.device-card:not(.charging) .card-info:has(.device-estimate:empty) > .device-sub {
+  white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
 
-/* The history line under the status: the card's own battery history, in its state color. */
-.sparkline { width: 100%; height: 14px; }
+/* The history line, 12 under the status area at the same height on every card: the card's own
+   battery history (2 px tall, as the design draws it), in its state color. Without one (offline,
+   or too few readings yet) its space stays. */
+.sparkline { width: 100%; max-width: 208px; height: 2px; }
+.sparkline[hidden] { display: block !important; visibility: hidden; } /* over the global [hidden] */
 .sparkline svg { width: 100%; height: 100%; display: block; overflow: visible; }
 .spark-line {
   fill: none; stroke: var(--spark, var(--color-state-ok));
@@ -318,7 +356,7 @@ button { font: inherit; color: inherit; }
 
 .charge-pill {
   display: none; flex-direction: row-reverse; align-items: center; gap: var(--space-xs);
-  padding: 2px var(--space-sm); border-radius: 5px;
+  padding: 2px var(--space-sm); border-radius: 10px;
   background: var(--color-surface-strong); color: var(--color-text);
   font-size: 12px; line-height: 16px; font-weight: 400;
 }
@@ -421,6 +459,11 @@ button { font: inherit; color: inherit; }
 .sheet-title h2 { font-size: 15px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
 .sheet-title p { font-size: 12px; line-height: 16px; color: var(--color-text-muted); }
 .sheet-title p:empty { display: none; }
+/* The Bluetooth mark (design.js): the Lucide "bluetooth" rune, in muted text color. On a card
+   it follows the name (14 px, the row's 8 px gap); in the panel head, "Sony · [12 px] Bluetooth". */
+.bt-rune { display: block; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.bt-mark { display: inline-flex; flex: none; color: var(--color-text-muted); }
+#detail-maker.bt-line { display: flex; align-items: center; gap: 6px; }
 .sheet-hero { display: flex; align-items: baseline; gap: var(--space-md); padding-top: 20px; }
 .sheet-pct { font: 600 48px/52px var(--font-display); font-variant-numeric: tabular-nums; }
 .status-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; line-height: 18px; font-weight: 600; color: var(--color-text-muted); }
@@ -446,6 +489,17 @@ button { font: inherit; color: inherit; }
 .chart-area { fill: var(--color-placeholder); opacity: 0.6; stroke: none; }
 .chart-line { fill: none; stroke: var(--color-accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .chart-now, .chart-dot { fill: var(--color-accent); stroke: var(--color-surface); stroke-width: 2; }
+/* The line colored by level (design.js): one path per band, its area down to 0% at 16%. */
+.chart-band-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart-band-area { stroke: none; fill-opacity: 0.16; }
+.chart-band-line.ok { stroke: var(--color-state-ok); }
+.chart-band-line.warn { stroke: var(--color-state-warn); }
+.chart-band-line.bad { stroke: var(--color-state-bad); }
+.chart-band-line.charge { stroke: var(--color-state-ok-plus); }
+.chart-band-area.ok, .chart-now.ok, .chart-dot.ok { fill: var(--color-state-ok); }
+.chart-band-area.warn, .chart-now.warn, .chart-dot.warn { fill: var(--color-state-warn); }
+.chart-band-area.bad, .chart-now.bad, .chart-dot.bad { fill: var(--color-state-bad); }
+.chart-band-area.charge, .chart-now.charge, .chart-dot.charge { fill: var(--color-state-ok-plus); }
 .chart-cross { stroke: var(--color-text-muted); stroke-width: 1; }
 .chart-tooltip {
   position: absolute; top: 2px; pointer-events: none; white-space: nowrap;
@@ -637,14 +691,17 @@ html[lang="ru"] .segmented button { padding-inline: 8px; }
 /* ---------- compact density ---------- */
 body.density-compact .device-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--space-md); }
 body.density-compact .device-card { padding: var(--space-lg) var(--space-md); gap: var(--space-sm); }
-body.density-compact .card-main, body.density-compact .card-info { gap: var(--space-sm); }
+body.density-compact .card-main { gap: var(--space-sm); }
+body.density-compact .card-info { grid-template-rows: 18px 32px; row-gap: var(--space-sm); }
 body.density-compact .gauge-wrap { width: 82px; height: 82px; margin: -2px; }
 body.density-compact .gauge-pct { font-size: 19px; line-height: 24px; }
 body.density-compact .gauge-pct.small { font-size: 12px; }
 body.density-compact .device-type-icon { display: none; }
 body.density-compact .device-name { font-size: 13px; line-height: 18px; }
+body.density-compact .card-title { height: 18px; }
 body.density-compact .device-sub { font-size: 11px; }
-body.density-compact .sparkline, body.density-compact .device-estimate { display: none; }
+body.density-compact .sparkline { display: none !important; } /* also a hidden one's kept space */
+body.density-compact .device-estimate { display: none; }
 
 .spinner { width: 16px; height: 16px; border: 2px solid var(--color-control); border-top-color: var(--color-text); border-radius: 50%; animation: spin 0.7s linear infinite; display: inline-block; vertical-align: middle; }
 @keyframes spin { to { transform: rotate(360deg); } }

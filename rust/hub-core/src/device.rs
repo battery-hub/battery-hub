@@ -21,9 +21,19 @@ pub struct Channel {
     pub interface: i32,
 }
 
+/// The Bluetooth HID services in a Windows HID path: Classic HID (1124) and HID over GATT (1812).
+/// playstation.js tests the first; support/diagnostics.js both.
+pub const BLUETOOTH_HID_SERVICES: [&str; 2] = ["00001124-0000-1000-8000-00805f9b34fb", "00001812-0000-1000-8000-00805f9b34fb"];
+
 impl Channel {
     pub fn path_str(&self) -> String {
         self.path.to_string_lossy().into_owned()
+    }
+
+    /// This collection is reached over Bluetooth: its path names a Bluetooth HID service.
+    pub fn is_bluetooth(&self) -> bool {
+        let path = self.path_str().to_ascii_lowercase();
+        BLUETOOTH_HID_SERVICES.iter().any(|service| path.contains(service))
     }
 }
 
@@ -77,6 +87,12 @@ impl LogicalDevice {
 
     pub fn has_collection(&self, usage_page: u16, usage: u16) -> bool {
         self.channels.iter().any(|c| c.usage_page == usage_page && c.usage == usage)
+    }
+
+    /// Every collection of it is reached over Bluetooth (all, not any: collections of two units
+    /// with the same serial can be grouped together, and one of them may be on USB).
+    pub fn is_bluetooth(&self) -> bool {
+        !self.channels.is_empty() && self.channels.iter().all(Channel::is_bluetooth)
     }
 
     /// "vvvv:pppp" in lowercase hex, as several drivers key their id lists.
@@ -191,6 +207,22 @@ mod tests {
             usage,
             interface: 1,
         }
+    }
+
+    #[test]
+    fn bluetooth_is_read_from_the_hid_path() {
+        let classic = r"\\?\HID#{00001124-0000-1000-8000-00805F9B34FB}_VID&0002054C_PID&0CE6&Col01#9&1a2b3c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let le = r"\\?\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02045e_PID&0b13_REV&0509_aabbccddeeff#a&1&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let usb = r"\\?\HID#VID_054C&PID_0CE6&MI_03&Col01#8&2c3d4e&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let one = |paths: &[&str]| group(paths.iter().map(|p| raw(p, "aa:bb", 0x01, 0x05)).collect::<Vec<_>>()).remove(0);
+        assert!(one(&[classic]).is_bluetooth());
+        assert!(one(&[le]).is_bluetooth());
+        assert!(!one(&[usb]).is_bluetooth());
+        // Two units grouped under one serial, one of them on USB: not said to be Bluetooth.
+        assert!(!one(&[classic, usb]).is_bluetooth());
+        let mut empty = one(&[classic]);
+        empty.channels.clear();
+        assert!(!empty.is_bluetooth());
     }
 
     #[test]

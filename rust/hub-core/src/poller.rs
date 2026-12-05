@@ -242,8 +242,11 @@ struct Attempt {
     status: &'static str,
     reading: Option<Reading>,
     error: Option<String>,
-    /// What Windows last remembered for a device it can't reach now.
-    remembered: Option<u8>,
+    /// The reading came over Bluetooth (see Card::bluetooth).
+    bluetooth: bool,
+    /// What Windows last remembered for a device it can't reach now, and whether that entry is a
+    /// Bluetooth one.
+    remembered: Option<(u8, bool)>,
 }
 
 impl Attempt {
@@ -255,6 +258,7 @@ impl Attempt {
         Attempt {
             status: newer.status,
             reading: newer.reading.or(self.reading),
+            bluetooth: if newer.reading.is_some() { newer.bluetooth } else { self.bluetooth },
             error: newer.error.or(self.error),
             remembered: newer.remembered.or(self.remembered),
         }
@@ -528,7 +532,8 @@ impl Poller {
     }
 
     /// poller.js `commitReading`: persist a fresh reading and send it out.
-    fn commit_reading(&mut self, id: &str, reading: Reading, notify: bool) {
+    /// `bluetooth`: the reading came over Bluetooth (the route it was read on, never a guess).
+    fn commit_reading(&mut self, id: &str, reading: Reading, notify: bool, bluetooth: bool) {
         if !self.is_tracked(id) {
             return;
         }
@@ -541,6 +546,7 @@ impl Poller {
         let card = self.upsert(id, |c| {
             c.last_reading = Some(Reading { charging: Some(charging), ..reading });
             c.last_reading_at = Some(now as f64);
+            c.bluetooth = bluetooth;
             c.last_error = None;
             c.failed_reads = 0;
             c.online = Some(true);
@@ -566,6 +572,7 @@ impl Poller {
                 }
                 None => c.last_error = Some("charging on its cable".into()),
             }
+            c.bluetooth = false; // on its USB cable
             c.online = Some(true);
             c.failed_reads = 0;
         });
@@ -615,13 +622,14 @@ impl Poller {
     /// poller.js `onHeadsetReading`: a level from a headset on its cable is charging unless full.
     fn on_headset_reading(&mut self, id: &str, reading: Reading) {
         let reading = if self.headset_on_cable.contains(id) { Reading { charging: Some(reading.capacity < 100), ..reading } } else { reading };
-        self.commit_reading(id, reading, true);
+        self.commit_reading(id, reading, true, false); // its USB dongle
     }
 
     /// poller.js `readOnCable`: the device on its charging cable, under its own wired id: read there.
     /// A known cable id is taken as it answers (charging unless it says otherwise or is full); an id
     /// that may be the receiver's is only taken when it says it is charging.
-    fn read_on_cable(&mut self, card: &Card, members: &[(LogicalDevice, Option<&'static str>, cable::Family)]) -> (Option<Reading>, bool) {
+    /// The reading comes with whether the member that gave it is reached over Bluetooth.
+    fn read_on_cable(&mut self, card: &Card, members: &[(LogicalDevice, Option<&'static str>, cable::Family)]) -> (Option<(Reading, bool)>, bool) {
         for (device, driver_id, family) in members {
             let Some(driver_id) = driver_id else { continue };
             let mut target = device.clone();
@@ -630,10 +638,10 @@ impl Poller {
             let Ok(reading) = driver.read_battery(&mut self.hid, &target, None) else { continue };
             if family.cable == Some(true) {
                 let charging = reading.charging.unwrap_or(reading.capacity < 100);
-                return (Some(Reading { charging: Some(charging), ..reading }), false);
+                return (Some((Reading { charging: Some(charging), ..reading }, device.is_bluetooth())), false);
             }
             if reading.charging == Some(true) {
-                return (Some(reading), false);
+                return (Some((reading, device.is_bluetooth())), false);
             }
         }
         (None, members.iter().any(|(_, _, f)| f.cable == Some(true)))
@@ -663,7 +671,8 @@ impl Poller {
         let mut last_error = String::new();
         for candidate in &candidates {
             match driver.read_battery(&mut self.hid, candidate, profile) {
-                Ok(reading) => return Attempt { status: "ok", reading: Some(reading), ..Default::default() },
+                // The device that answered (it may be a sibling, not the card's own id).
+                Ok(reading) => return Attempt { status: "ok", reading: Some(reading), bluetooth: candidate.is_bluetooth(), ..Default::default() },
                 Err(e) => last_error = e,
             }
         }
@@ -729,6 +738,7 @@ impl Poller {
             self.store.lock().unwrap().move_device(&from, &to.id, |c| {
                 c.product = Some(to.product.clone());
                 c.identity = None;
+                c.bluetooth = false; // now read through its USB receiver
             });
             self.trend.remove(&from);
             (self.on_cards_changed)(Some(&from));
@@ -775,10 +785,12 @@ impl Poller {
         }
         match self.windows.get(id) {
             Some(found) if found.connected => match found.capacity {
-                Some(capacity) => Attempt { status: "ok", reading: Some(Reading::level(capacity)), ..Default::default() },
+                Some(capacity) => Attempt { status: "ok", reading: Some(Reading::level(capacity)), bluetooth: found.kind == "bluetooth", ..Default::default() },
                 None => Attempt { status: "no-candidates", ..Default::default() },
             },
-            found => Attempt { status: "no-candidates", remembered: found.and_then(|f| f.capacity), ..Default::default() },
+            // "bluetooth" covers the Windows Bluetooth scan (bt:) and the LE reader (ble:); xinput
+            // can be the Xbox Wireless adapter, so it is not taken as Bluetooth.
+            found => Attempt { status: "no-candidates", remembered: found.and_then(|f| f.capacity.map(|c| (c, f.kind == "bluetooth"))), ..Default::default() },
         }
     }
 
@@ -882,8 +894,8 @@ impl Poller {
             let mut plugged_in = false;
             if !members.is_empty() {
                 let (reading, plugged) = self.read_on_cable(&cfg, &members);
-                if let Some(r) = reading {
-                    self.commit_reading(&id, r, true);
+                if let Some((r, bluetooth)) = reading {
+                    self.commit_reading(&id, r, true, bluetooth);
                     continue;
                 }
                 plugged_in = plugged;
@@ -939,7 +951,7 @@ impl Poller {
                 match result.reading.filter(|_| result.status == "ok") {
                     Some(r) => {
                         let charging = r.charging == Some(true) || r.capacity < 100;
-                        self.commit_reading(&id, Reading { charging: Some(charging), ..r }, true);
+                        self.commit_reading(&id, Reading { charging: Some(charging), ..r }, true, result.bluetooth);
                     }
                     None => self.commit_plugged_in(&id),
                 }
@@ -948,16 +960,16 @@ impl Poller {
             let now = now_ms();
             if result.status == "ok" {
                 if let Some(r) = result.reading {
-                    self.commit_reading(&id, r, true);
+                    self.commit_reading(&id, r, true, result.bluetooth);
                 }
             } else if !self.is_tracked(&id) {
                 self.trend.remove(&id);
             } else if result.status == "no-candidates" {
                 self.trend.remove(&id);
                 // Windows remembers the last level of a sleeping device: better than an empty card.
-                if let Some(remembered) = result.remembered {
+                if let Some((remembered, bluetooth)) = result.remembered {
                     if self.card(&id).is_some_and(|c| c.last_reading.is_none()) {
-                        self.commit_reading(&id, Reading::new(remembered, false), false);
+                        self.commit_reading(&id, Reading::new(remembered, false), false, bluetooth);
                     }
                 }
                 let card = self.upsert(&id, |c| {
@@ -1059,5 +1071,67 @@ mod tests {
         assert!(!p.infer_charging("b", 40, 0));
         assert!(p.infer_charging("b", 45, m)); // coarse 5-point steps are not jumps
         assert!(!p.infer_charging("b", 47, m + TREND_GAP_MS + 1)); // a long silence starts over
+    }
+
+    struct SomeWindows(Vec<WinDevice>);
+    impl WindowsSource for SomeWindows {
+        fn has_scanned(&self) -> bool {
+            true
+        }
+        fn scan(&self) {}
+        fn list(&self) -> Vec<WinDevice> {
+            self.0.clone()
+        }
+        fn get(&self, id: &str) -> Option<WinDevice> {
+            self.0.iter().find(|d| d.id == id).cloned()
+        }
+        fn start_watching(&self, _ble_macs: Vec<String>) {}
+        fn stop_watching(&self) {}
+    }
+
+    #[test]
+    fn a_reading_says_whether_it_came_over_bluetooth() {
+        let hid = match Hid::new() {
+            Ok(h) => h,
+            Err(_) => return, // no HID on this machine
+        };
+        let entry = |id: &str, kind: &str, connected: bool| WinDevice {
+            id: id.into(),
+            name: "Pad".into(),
+            kind: kind.into(),
+            capacity: Some(60),
+            connected,
+            device_type: None,
+        };
+        let windows = SomeWindows(vec![entry("bt:A", "bluetooth", true), entry("ble:B", "bluetooth", false), entry("xinput:0", "xinput", true)]);
+        let store = Arc::new(Mutex::new(Store::in_memory(serde_json::json!({"uiV2": true}))));
+        let (tx, _rx) = mpsc::channel();
+        let mut p = Poller::new(hid, store.clone(), Arc::new(windows), Box::new(NoHeadsets), Box::new(|_| {}), Box::new(|_| {}), tx);
+
+        let bt = p.read_windows_route("bt:A");
+        assert_eq!(bt.status, "ok");
+        assert!(bt.bluetooth);
+        // xinput may be the Xbox Wireless adapter: not taken as Bluetooth.
+        let pad = p.read_windows_route("xinput:0");
+        assert_eq!(pad.status, "ok");
+        assert!(!pad.bluetooth);
+        // A sleeping LE device: what Windows remembers, and that it is a Bluetooth entry.
+        assert_eq!(p.read_windows_route("ble:B").remembered, Some((60, true)));
+        // An earlier "not here" doesn't lend its route to a later reading, nor the other way.
+        let merged = Attempt::of("no-candidates").merged(p.read_windows_route("bt:A"));
+        assert!(merged.bluetooth);
+
+        // Saved on the card with its reading, and cleared by a reading over another route.
+        store.lock().unwrap().upsert("bt:A", |_| {});
+        p.commit_reading("bt:A", Reading::level(60), false, true);
+        assert!(p.card("bt:A").unwrap().bluetooth);
+        assert_eq!(p.card("bt:A").unwrap().to_value()["bluetooth"], true);
+        p.commit_reading("bt:A", Reading::level(59), false, false);
+        assert!(!p.card("bt:A").unwrap().bluetooth);
+        assert!(p.card("bt:A").unwrap().to_value().get("bluetooth").is_none());
+        // On its cable (no new level): not Bluetooth.
+        p.commit_reading("bt:A", Reading::level(58), false, true);
+        p.commit_plugged_in("bt:A");
+        assert!(!p.card("bt:A").unwrap().bluetooth);
     }
 }

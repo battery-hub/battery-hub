@@ -1,27 +1,35 @@
-// The Rust app's title bar, as the new design draws it: the "Rust" tag next to the name (so it
-// can't be mixed up with the Electron app), and a maximize button between minimize and close
-// (the window already maximizes on a title-bar double-click). Styles are in rust/app/ui/styles.css.
+// The Rust app's title bar, as the new design draws it (Figma "Title bar" 3:93): the "Rust" tag
+// next to the name (so it can't be mixed up with the Electron app), and the three window buttons
+// as 16 px stroked icons. The page's own minimize and close keep their buttons (and handlers);
+// only their pictures change. Maximize is added between them (the window already maximizes on a
+// title-bar double-click). Styles are in rust/app/ui/styles.css.
 (() => {
   const SVG = 'http://www.w3.org/2000/svg';
+  // One 16x16 box per icon, stroked in the button's color, no fill.
+  const icon = (shape, attrs) => {
+    const svg = document.createElementNS(SVG, 'svg');
+    svg.setAttribute('width', '16');
+    svg.setAttribute('height', '16');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('aria-hidden', 'true');
+    const el = document.createElementNS(SVG, shape);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    el.setAttribute('fill', 'none');
+    svg.appendChild(el);
+    return svg;
+  };
+  const MINIMIZE = () => icon('line', { x1: '4', y1: '8', x2: '12', y2: '8', 'stroke-width': '1.2', 'stroke-linecap': 'round' });
+  // 8x8 outside with a 1 px stroke inside: edges 4..12.
+  const MAXIMIZE = () => icon('rect', { x: '4.5', y: '4.5', width: '7', height: '7', 'stroke-width': '1' });
+  const CLOSE = () => icon('path', { d: 'M4.5 4.5 L11.5 11.5 M11.5 4.5 L4.5 11.5', 'stroke-width': '1.2', 'stroke-linecap': 'round' });
+
   const maximizeButton = () => {
     const btn = document.createElement('button');
     btn.className = 'wc-btn wc-max';
     btn.id = 'win-max';
     btn.title = 'Maximize';
     btn.tabIndex = -1;
-    const svg = document.createElementNS(SVG, 'svg');
-    svg.setAttribute('width', '16');
-    svg.setAttribute('height', '16');
-    svg.setAttribute('viewBox', '0 0 16 16');
-    const rect = document.createElementNS(SVG, 'rect');
-    rect.setAttribute('x', '4.5');
-    rect.setAttribute('y', '4.5');
-    rect.setAttribute('width', '7');
-    rect.setAttribute('height', '7');
-    rect.setAttribute('fill', 'none');
-    rect.setAttribute('stroke-width', '1.2');
-    svg.appendChild(rect);
-    btn.appendChild(svg);
+    btn.appendChild(MAXIMIZE());
     btn.addEventListener('click', () => window.__TAURI__.core.invoke('window_toggle_maximize'));
     return btn;
   };
@@ -33,7 +41,16 @@
       tag.textContent = 'Rust';
       title.appendChild(tag);
     }
+    const min = document.getElementById('win-min');
+    if (min && !min.dataset.design) {
+      min.replaceChildren(MINIMIZE());
+      min.dataset.design = '1';
+    }
     const close = document.getElementById('win-close');
+    if (close && !close.dataset.design) {
+      close.replaceChildren(CLOSE());
+      close.dataset.design = '1';
+    }
     if (close && !document.getElementById('win-max')) close.before(maximizeButton());
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply);

@@ -32,6 +32,8 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, Theme, WebviewUrl, Web
 /// window.batteryHub for the pages (see bridge.js).
 pub const BRIDGE: &str = include_str!("bridge.js");
 pub const THEME: &str = theme::SCRIPT;
+/// The new design's Bluetooth mark, level-colored history chart and card name tooltip (main window only).
+const DESIGN: &str = include_str!("design.js");
 const MAIN: &str = "main";
 /// A window closed to the tray is kept this long, so reopening it soon is instant, then freed.
 const FREE_WINDOW_AFTER: Duration = Duration::from_secs(30);
@@ -212,6 +214,7 @@ fn create_main_window(app: &AppHandle, show: bool) {
         .background_color(window_color(theme == Some(Theme::Dark)))
         .initialization_script(BRIDGE)
         .initialization_script(THEME)
+        .initialization_script(DESIGN)
         .build();
     let win = match built {
         Ok(w) => w,

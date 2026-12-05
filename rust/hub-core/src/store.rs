@@ -201,6 +201,7 @@ impl Store {
             hidden: keep.hidden && drop.hidden,
             last_reading: newest.last_reading,
             last_reading_at: newest.last_reading_at,
+            bluetooth: newest.bluetooth,
             history,
             links,
             ..keep.clone()
