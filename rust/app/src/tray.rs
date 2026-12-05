@@ -6,6 +6,14 @@
 //! follow the cards' order. The pictures are the Electron app's pre-rendered PNGs.
 //!
 //! Runs on the main thread (Tauri's tray calls want it there).
+//!
+//! The icons are made once and kept until the app quits: one not needed now (a device gone, the
+//! other mode, the tray turned off) is hidden, not removed. Windows remembers "show on the taskbar"
+//! per icon by the program and the icon's number, and every new icon gets a new number, so a removed
+//! and remade icon lost its pin. The list mode uses the first icon; per-device mode the first ones
+//! too, so a pin carries over between the modes; the icons are made in the same order on every
+//! start, so their numbers (and pins) stay the same from one start to the next. A pinned icon keeps
+//! its place on the taskbar, so the cards go to the icons by where they are (left_to_right).
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -83,6 +91,7 @@ struct Slot {
     id: String,
     key: Option<String>,
     file: String,
+    visible: bool,
 }
 
 pub struct Tray {
@@ -91,10 +100,8 @@ pub struct Tray {
     show_type: bool,
     sort_mode: String,
     active: bool,
+    /// Every icon made so far, oldest first (see the module docs: hidden, never removed).
     slots: Vec<Slot>,
-    next_slot: u32,
-    list_tray: Option<String>,
-    list_key: Option<String>,
     /// tr(): the chosen language for the tray's words.
     pub lang: &'static str,
     /// The taskbar is light: the battery and device pictures are drawn in dark ink (#377).
@@ -108,11 +115,8 @@ impl Tray {
             mode: if mode == "list" { "list".into() } else { "perDevice".into() },
             show_type,
             sort_mode: if sort_mode == "manual" { "manual".into() } else { "urgent".into() },
-            active: true,
+            active: false,
             slots: Vec::new(),
-            next_slot: 0,
-            list_tray: None,
-            list_key: None,
             lang,
             light: false,
         }
@@ -176,9 +180,17 @@ impl Tray {
         TRAY_KINDS.contains(&kind.as_str()).then_some(kind)
     }
 
+    /// The tray is on (at start, or turned on in Settings): the icons show at once, the list's face
+    /// or the app icon even with no device yet, so the app can always be opened.
+    pub fn start(&mut self, app: &AppHandle) {
+        self.active = true;
+        self.render(app);
+    }
+
+    /// Kept while the tray is off too (an update can arrive just after it was turned off); only
+    /// shown while it is on.
     pub fn update_device(&mut self, app: &AppHandle, info: Info) {
         self.devices.insert(info.id.clone(), info);
-        self.active = true; // only called while the tray is on
         self.render(app);
     }
 
@@ -221,11 +233,11 @@ impl Tray {
         }
     }
 
+    /// The other mode uses the same icons (hidden, shown, repainted), so a pin stays.
     pub fn set_mode(&mut self, app: &AppHandle, mode: &str) {
         let m = if mode == "list" { "list" } else { "perDevice" };
         if self.mode != m {
             self.mode = m.into();
-            self.destroy_trays(app);
             self.render(app);
         }
     }
@@ -237,20 +249,65 @@ impl Tray {
         }
     }
 
-    /// The tray is turned off (or the app quits): no icons until the next device update.
-    pub fn destroy_all(&mut self, app: &AppHandle) {
+    /// The tray is turned off: no icons until the next device update. They are hidden, not
+    /// removed, so they come back with their numbers (and so their pins).
+    pub fn hide_all(&mut self, app: &AppHandle) {
         self.active = false;
-        self.destroy_trays(app);
+        for i in 0..self.slots.len() {
+            self.show(app, i, false);
+        }
     }
 
-    fn destroy_trays(&mut self, app: &AppHandle) {
+    /// The app quits: the icons go.
+    pub fn destroy_all(&mut self, app: &AppHandle) {
+        self.active = false;
         for slot in self.slots.drain(..) {
             let _ = app.remove_tray_by_id(&slot.id);
         }
-        if let Some(id) = self.list_tray.take() {
-            let _ = app.remove_tray_by_id(&id);
+    }
+
+    fn show(&mut self, app: &AppHandle, slot_index: usize, on: bool) {
+        let slot = &mut self.slots[slot_index];
+        if slot.visible == on {
+            return;
         }
-        self.list_key = None;
+        if let Some(tray) = app.tray_by_id(&slot.id) {
+            if let Err(e) = tray.set_visible(on) {
+                crate::applog::error(&format!("tray icon show/hide failed: {e}"));
+                return;
+            }
+        }
+        slot.visible = on;
+    }
+
+    /// At least `n` icons, the new ones made after the old (so always in the same order).
+    fn ensure_slots(&mut self, app: &AppHandle, n: usize) -> tauri::Result<()> {
+        while self.slots.len() < n {
+            let slot = self.make_slot(app)?;
+            self.slots.push(slot);
+        }
+        Ok(())
+    }
+
+    /// Only the first `n` icons show. When one appears or goes, the taskbar moves the others a
+    /// moment later, so per-device mode paints again once they have their places (left_to_right).
+    fn show_first(&mut self, app: &AppHandle, n: usize) {
+        let before: Vec<bool> = self.slots.iter().map(|s| s.visible).collect();
+        for i in 0..self.slots.len() {
+            self.show(app, i, i < n);
+        }
+        let moved = self.slots.iter().zip(before).any(|(s, was)| s.visible != was);
+        if moved && self.mode == "perDevice" {
+            let h = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let h2 = h.clone();
+                let _ = h.run_on_main_thread(move || {
+                    use tauri::Manager;
+                    h2.state::<crate::Shared>().tray.lock().unwrap().render(&h2);
+                });
+            });
+        }
     }
 
     fn render(&mut self, app: &AppHandle) {
@@ -283,29 +340,19 @@ impl Tray {
     // ---- per-device mode ----
 
     fn make_slot(&mut self, app: &AppHandle) -> tauri::Result<Slot> {
-        let id = format!("slot-{}", self.next_slot);
-        self.next_slot += 1;
+        let id = format!("slot-{}", self.slots.len());
         TrayIconBuilder::with_id(&id).icon(image("mood-full@2x.png")).show_menu_on_left_click(false).build(app)?;
-        Ok(Slot { id, key: None, file: "mood-full@2x.png".into() })
+        Ok(Slot { id, key: None, file: "mood-full@2x.png".into(), visible: true })
     }
 
     fn render_per_device(&mut self, app: &AppHandle) -> tauri::Result<()> {
         let shown: Vec<Info> = self.ordered().into_iter().filter(|i| i.shown()).cloned().collect();
         let want = shown.len().max(1);
-        // The newest, leftmost icons go first; the others keep their places.
-        while self.slots.len() > want {
-            let slot = self.slots.pop().unwrap();
-            let _ = app.remove_tray_by_id(&slot.id);
-        }
-        while self.slots.len() < want {
-            let slot = self.make_slot(app)?;
-            self.slots.push(slot);
-        }
-        // Windows puts each new icon left of the others: left to right is newest to oldest, so the
-        // first card gets the leftmost icon.
-        let n = self.slots.len();
-        for i in 0..n {
-            let slot_index = n - 1 - i;
+        // The newest icons hide first; the others keep their places.
+        self.ensure_slots(app, want)?;
+        self.show_first(app, want);
+        // The first card gets the leftmost icon.
+        for (i, slot_index) in self.left_to_right(app, want).into_iter().enumerate() {
             match shown.get(i) {
                 Some(info) => self.paint_device(app, slot_index, info)?,
                 None => self.paint_app(app, slot_index)?,
@@ -314,13 +361,41 @@ impl Tray {
         Ok(())
     }
 
+    /// The first `n` icons, left to right as they are on the taskbar. Windows puts a new icon left
+    /// of the others, but a pinned one keeps the place it was given, so where Windows can say,
+    /// the icons go by their place on screen. One it can't place (in the ^ overflow, or two at
+    /// the same place) comes after them, newest first.
+    fn left_to_right(&self, app: &AppHandle, n: usize) -> Vec<usize> {
+        let mut placed: Vec<(f64, usize)> = Vec::new();
+        let mut unplaced: Vec<usize> = Vec::new();
+        for (i, slot) in self.slots.iter().take(n).enumerate() {
+            let rect = app.tray_by_id(&slot.id).and_then(|t| t.rect().ok().flatten());
+            match rect {
+                Some(r) if r.size.to_physical::<f64>(1.0).width > 0.0 => placed.push((r.position.to_physical::<f64>(1.0).x, i)),
+                _ => unplaced.push(i),
+            }
+        }
+        let xs: Vec<f64> = placed.iter().map(|p| p.0).collect();
+        placed.retain(|(x, i)| {
+            let shared = xs.iter().filter(|o| (*o - x).abs() < 1.0).count() > 1;
+            if shared {
+                unplaced.push(*i);
+            }
+            !shared
+        });
+        placed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        unplaced.sort_by(|a, b| b.cmp(a));
+        placed.into_iter().map(|(_, i)| i).chain(unplaced).collect()
+    }
+
     fn paint_device(&mut self, app: &AppHandle, slot_index: usize, info: &Info) -> tauri::Result<()> {
         let name = image_file(info.capacity, info.charging, false, self.kind_of(info).as_deref());
         // the key: a change of taskbar repaints every icon
         let file = if self.light { format!("light/{name}") } else { name };
         // The tooltip and menu show the exact level, which changes within one 5% picture.
         let status = self.status_text(info);
-        let key = format!("{file}|{}|{status}", info.name);
+        // The language too: the menu's Open and Quit words.
+        let key = format!("{file}|{}|{status}|{}", info.name, self.lang);
         if self.slots[slot_index].key.as_deref() == Some(key.as_str()) {
             return Ok(());
         }
@@ -360,29 +435,30 @@ impl Tray {
 
     // ---- single-list mode ----
 
+    /// The list is the first icon (the one per-device mode shows with one device or none).
     fn render_list(&mut self, app: &AppHandle) -> tauri::Result<()> {
         let list: Vec<Info> = self.ordered().into_iter().filter(|i| i.shown()).cloned().collect();
         let mood = mood_for(&list.iter().map(|i| TrayInfo { capacity: i.capacity, charging: i.charging, offline: i.offline }).collect::<Vec<_>>());
         let lines: Vec<String> = list.iter().map(|d| format!("{}: {}", d.name, self.status_text(d))).collect();
         let key = format!("{mood}|{}|{}|{}", lines.join("\u{1}"), self.tr("Open Battery Hub"), self.tr("Quit Battery Hub"));
-        if self.list_tray.is_some() && self.list_key.as_deref() == Some(key.as_str()) {
-            return Ok(());
-        }
-        let file = format!("mood-{mood}@2x.png");
-        let menu = self.menu(app, &[crate::identity::get().name.clone()], &lines)?;
-        let tooltip = std::iter::once(crate::identity::get().name.clone()).chain(lines.iter().cloned()).collect::<Vec<_>>().join("\n");
-        match self.list_tray.as_ref().and_then(|id| app.tray_by_id(id)) {
-            Some(tray) => {
-                tray.set_icon(Some(image(&file)))?;
+        let key = format!("list|{key}");
+        self.ensure_slots(app, 1)?;
+        if self.slots[0].key.as_deref() != Some(key.as_str()) {
+            let file = format!("mood-{mood}@2x.png");
+            let menu = self.menu(app, &[crate::identity::get().name.clone()], &lines)?;
+            let tooltip = std::iter::once(crate::identity::get().name.clone()).chain(lines.iter().cloned()).collect::<Vec<_>>().join("\n");
+            let slot = &mut self.slots[0];
+            if let Some(tray) = app.tray_by_id(&slot.id) {
+                if slot.file != file {
+                    tray.set_icon(Some(image(&file)))?;
+                }
                 tray.set_tooltip(Some(tooltip))?;
                 tray.set_menu(Some(menu))?;
             }
-            None => {
-                TrayIconBuilder::with_id("list").icon(image(&file)).tooltip(tooltip).menu(&menu).show_menu_on_left_click(false).build(app)?;
-                self.list_tray = Some("list".into());
-            }
+            slot.key = Some(key);
+            slot.file = file;
         }
-        self.list_key = Some(key);
+        self.show_first(app, 1);
         Ok(())
     }
 }

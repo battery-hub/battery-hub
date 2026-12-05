@@ -609,9 +609,10 @@ fn settings_set(app: AppHandle, patch: Map<String, Value>) -> Value {
     }
     if has("trayEnabled") {
         if b("trayEnabled") {
+            shared.tray.lock().unwrap().start(&app);
             restart_poller(&app);
         } else {
-            shared.tray.lock().unwrap().destroy_all(&app);
+            shared.tray.lock().unwrap().hide_all(&app);
         }
     }
     if has("trayShowType") {
@@ -631,7 +632,7 @@ fn settings_set(app: AppHandle, patch: Map<String, Value>) -> Value {
         let mut tray = shared.tray.lock().unwrap();
         tray.set_mode(&app, &mode);
         if !b("trayEnabled") {
-            tray.destroy_all(&app); // switching mode rebuilds icons; keep them off
+            tray.hide_all(&app); // switching mode repaints the icons; keep them off
         }
     }
     Value::Object(after)
@@ -829,7 +830,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         poller: Mutex::new(None),
         windows: windows.clone(),
         notifier: Mutex::new(Notifier::new()),
-        tray: Mutex::new(tray::Tray::new("perDevice", show_type, &sort_mode, lang)),
+        tray: Mutex::new(tray::Tray::new(&tray_mode, show_type, &sort_mode, lang)),
         flyout: flyout::Flyout::default(),
         capture_cancelled: Arc::new(AtomicBool::new(false)),
         quitting: AtomicBool::new(false),
@@ -838,9 +839,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     });
     // tray.js watchTaskbarTheme: dark-ink pictures on a light taskbar (#377).
     app.state::<Shared>().tray.lock().unwrap().set_light_taskbar(&handle, taskbar::light());
-    // tray.js setMode: in list mode the face shows at once, even with no devices.
+    // The icons show at once (list mode: the face; per-device: the app icon until a device reads),
+    // painted for the taskbar above; with the tray off nothing shows until it is turned on.
     if tray_enabled {
-        app.state::<Shared>().tray.lock().unwrap().set_mode(&handle, &tray_mode);
+        app.state::<Shared>().tray.lock().unwrap().start(&handle);
     }
     if let Err(e) = autostart::apply(login, start_minimized) {
         applog::error(&format!("start with Windows failed: {e}"));
