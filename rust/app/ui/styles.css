@@ -226,9 +226,10 @@ button { font: inherit; color: inherit; }
 @keyframes viewIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
 .view-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-lg); }
-.view-header > div:first-child { display: flex; flex-direction: column; gap: var(--space-lg); min-width: 0; }
+.view-header > div:first-child:not(.header-with-back) { display: flex; flex-direction: column; gap: var(--space-lg); min-width: 0; }
 .view-header h1 { font: 600 26px/32px var(--font-display); color: var(--color-text); }
 .view-sub { font-size: 13px; line-height: 18px; color: var(--color-text-muted); }
+/* The back arrow sits left of the title (the column rule above used to stretch it over the title). */
 .header-with-back { display: flex; align-items: center; gap: var(--space-md); }
 
 /* ---------- buttons ---------- */
@@ -601,9 +602,9 @@ button { font: inherit; color: inherit; }
 .scan-remaining { font-size: 12px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 
 /* ---------- settings ---------- */
-/* One centered column at most 800 wide, so the rows don't stretch across a wide or maximized window
-   (the title, groups, panels and footer line up in it). */
-#view-settings > * { width: 100%; max-width: 800px; margin-inline: auto; }
+/* Settings, Add device and its Set up page: one centered column at most 800 wide, so the rows don't
+   stretch across a wide or maximized window (the title, lists, panels and footer line up in it). */
+#view-settings > *, #view-discover > *, #view-calibrate > * { width: 100%; max-width: 800px; margin-inline: auto; }
 .settings-group-title {
   font-size: 11px; line-height: 14px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;
   color: var(--color-text-muted);
