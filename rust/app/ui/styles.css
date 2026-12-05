@@ -32,6 +32,7 @@
   --color-window-minimize-hover: #5cd98a;
   --color-window-maximize-hover: #fdb833;
   --color-window-close-hover: #eb5f5e;
+  --color-sidebar-overlay-edge: #393939; /* right edge of the open sidebar over the content */
 
   /* Wireframe / radius and space */
   --radius-sm: 4px;
@@ -106,6 +107,7 @@
     --color-window-minimize-hover: #1f9150;
     --color-window-maximize-hover: #a87300;
     --color-window-close-hover: #d43f3e;
+    --color-sidebar-overlay-edge: #dcdce1;
 
     --charge-tint: rgba(15, 155, 110, 0.12);
     --edge-pop: var(--color-line);
@@ -183,21 +185,21 @@ button { font: inherit; color: inherit; }
   background: var(--color-sidebar);
   transition: width 0.15s ease-out, box-shadow 0.15s ease-out;
 }
-.sidebar.open { width: var(--sidebar-open); box-shadow: 1px 0 0 var(--color-line); }
+.sidebar.open { width: var(--sidebar-open); box-shadow: 1px 0 0 var(--color-sidebar-overlay-edge); }
 .nav-items { flex: 1; display: flex; flex-direction: column; gap: var(--space-xs); }
 .nav-bottom { margin-top: auto; }
 .nav-item {
   position: relative; overflow: hidden;
   display: flex; align-items: center; gap: var(--space-md);
-  flex: none; width: 100%; height: 32px; padding: var(--space-sm) var(--space-md);
+  flex: none; width: 100%; height: 34px; padding: var(--space-sm) var(--space-md);
   border: none; border-radius: var(--radius-sm);
   background: transparent; color: var(--color-text);
   font-size: 13px; line-height: 18px; font-weight: 400;
   text-align: left; cursor: default; white-space: nowrap;
-  transition: background 0.12s ease, height 0.15s ease-out;
+  transition: background 0.12s ease;
 }
-.sidebar.open .nav-item { height: 34px; }
-/* Closed, the 40 px item clips its label (the icon stays where it is when open). */
+/* Items are 34 tall in both states; closed, the 40 px item clips its label (icon and label
+   don't move when it opens). */
 .nav-item:hover { background: var(--color-control); }
 .nav-item.active { background: var(--color-surface-strong); }
 .nav-icon { width: 16px; height: 16px; display: inline-flex; flex-shrink: 0; color: var(--color-text); }
