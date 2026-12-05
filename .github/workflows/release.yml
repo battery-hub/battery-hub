@@ -8,7 +8,10 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
+      # The Electron app is 1.x and 2.x; v3 tags are the Rust app (rust-release.yml), which must
+      # not get an Electron build (and its latest.yml) in its release too.
+      - 'v1.*'
+      - 'v2.*'
 
 permissions:
   contents: write   # needed to create the GitHub Release and upload assets

@@ -344,13 +344,13 @@ impl Tray {
         if self.slots[slot_index].key.as_deref() == Some(key.as_str()) {
             return Ok(());
         }
-        let menu = self.menu(app, &["Battery Hub (Rust)".to_string()], &[])?;
+        let menu = self.menu(app, &[crate::identity::get().name.clone()], &[])?;
         let slot = &mut self.slots[slot_index];
         if let Some(tray) = app.tray_by_id(&slot.id) {
             if slot.file != "mood-full@2x.png" {
                 tray.set_icon(Some(image("mood-full@2x.png")))?;
             }
-            tray.set_tooltip(Some("Battery Hub (Rust)"))?;
+            tray.set_tooltip(Some(crate::identity::get().name.as_str()))?;
             tray.set_menu(Some(menu))?;
         }
         slot.key = Some(key);
@@ -369,8 +369,8 @@ impl Tray {
             return Ok(());
         }
         let file = format!("mood-{mood}@2x.png");
-        let menu = self.menu(app, &["Battery Hub (Rust)".to_string()], &lines)?;
-        let tooltip = std::iter::once("Battery Hub (Rust)".to_string()).chain(lines.iter().cloned()).collect::<Vec<_>>().join("\n");
+        let menu = self.menu(app, &[crate::identity::get().name.clone()], &lines)?;
+        let tooltip = std::iter::once(crate::identity::get().name.clone()).chain(lines.iter().cloned()).collect::<Vec<_>>().join("\n");
         match self.list_tray.as_ref().and_then(|id| app.tray_by_id(id)) {
             Some(tray) => {
                 tray.set_icon(Some(image(&file)))?;

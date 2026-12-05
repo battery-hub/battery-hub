@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Battery Hub",
+  "mainBinaryName": "Battery Hub",
+  "identifier": "io.github.battery-hub",
+  "bundle": {
+    "icon": [
+      "../../assets/icon.ico"
+    ],
+    "shortDescription": "Battery levels of wireless mice, keyboards, headsets and controllers",
+    "windows": {
+      "nsis": {
+        "installerIcon": "../../assets/icon.ico"
+      }
+    }
+  }
+}

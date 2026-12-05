@@ -1,5 +1,5 @@
 //! Alerts as Windows toasts with their pictures (notifier.js `post`): the low-battery and charging
-//! faces, else the app icon (bronze in the Rust preview). Electron passed the picture as the
+//! faces, else the app icon (bronze in the preview, the original in the final app). Electron passed the picture as the
 //! toast's icon; tauri-plugin-notification drops it on Windows, so the toast is built here.
 //!
 //! A toast needs an app id Windows knows. The installer's Start menu shortcut gives it one; a copy
@@ -9,11 +9,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The Tauri identifier, which the installer also gives its shortcut.
-pub const APP_ID: &str = "io.github.battery-hub.rust-preview";
-const NAME: &str = "Battery Hub (Rust)";
+/// The app id is the Tauri identifier (identity.rs), which the installer also gives its shortcut;
+/// the name Windows shows is the product name.
+fn app_id() -> &'static str {
+    &crate::identity::get().id
+}
 
-const APP_PNG: &[u8] = include_bytes!("../icons/icon-bronze.png");
+const PREVIEW_PNG: &[u8] = include_bytes!("../icons/icon-bronze.png");
+const FINAL_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
 const LOW_PNG: &[u8] = include_bytes!("../../../assets/brand/mood-low.png");
 const CHARGE_PNG: &[u8] = include_bytes!("../../../assets/brand/mood-charge.png");
 
@@ -24,7 +27,8 @@ static DIR: OnceLock<PathBuf> = OnceLock::new();
 pub fn init(data_dir: &Path) -> Result<(), String> {
     let dir = data_dir.join("toast");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    for (file, bytes) in [("app.png", APP_PNG), ("low.png", LOW_PNG), ("charge.png", CHARGE_PNG)] {
+    let app_png = if crate::identity::get().preview { PREVIEW_PNG } else { FINAL_PNG };
+    for (file, bytes) in [("app.png", app_png), ("low.png", LOW_PNG), ("charge.png", CHARGE_PNG)] {
         let path = dir.join(file);
         if std::fs::read(&path).ok().as_deref() != Some(bytes) {
             std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
@@ -47,7 +51,7 @@ pub fn picture(icon: &str) -> Option<PathBuf> {
 #[cfg(windows)]
 pub fn show(title: &str, body: &str, icon: &str) -> Result<(), String> {
     use tauri_winrt_notification::{IconCrop, Toast};
-    let mut toast = Toast::new(APP_ID).title(title).text1(body);
+    let mut toast = Toast::new(app_id()).title(title).text1(body);
     if let Some(path) = picture(icon) {
         toast = toast.icon(&path, IconCrop::Square, "");
     }
@@ -64,12 +68,12 @@ fn register(icon: &Path) -> Result<(), String> {
     use windows::core::HSTRING;
     use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, REG_SZ};
 
-    let key_path = format!(r"Software\Classes\AppUserModelId\{APP_ID}");
+    let key_path = format!(r"Software\Classes\AppUserModelId\{}", app_id());
     unsafe {
         let mut key = HKEY::default();
         RegCreateKeyW(HKEY_CURRENT_USER, &HSTRING::from(key_path), &mut key).ok().map_err(|e| e.to_string())?;
         let mut result = Ok(());
-        for (name, value) in [("DisplayName", NAME.to_string()), ("IconUri", icon.display().to_string())] {
+        for (name, value) in [("DisplayName", crate::identity::get().name.clone()), ("IconUri", icon.display().to_string())] {
             let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
             let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
             if let Err(e) = RegSetValueExW(key, &HSTRING::from(name), None, REG_SZ, Some(bytes)).ok() {

@@ -1,0 +1,73 @@
+name: Rust release
+
+# The Rust app (rust/), released from a v3 tag (rust/RELEASE-PLAN.md). Pushing a tag is the only
+# thing that starts it, and it ends in a *draft*: nothing is published until someone checks the
+# draft on the Releases page and clicks Publish.
+#
+#   v3.0.0-beta.1  a beta: a pre-release, "Battery Hub (Rust)" installed beside the Electron app,
+#                  its own file name and no latest.yml, so the Electron app's updater moves nobody.
+#   v3.0.0         the switch-over: the final "Battery Hub" with the Electron releases' asset
+#                  names and a latest.yml, so the Electron app's updater installs it.
+#
+# The version in rust/app/Cargo.toml must match the tag. The updater signature needs the
+# TAURI_SIGNING_PRIVATE_KEY secret (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD if the key has one).
+# v1/v2 tags still build the Electron app (release.yml).
+
+on:
+  push:
+    tags:
+      - 'v3*'
+
+permissions:
+  contents: write   # to create the draft release and upload its files
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      # The Tauri command line, as an npm package (a ready-made binary; building it takes minutes).
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Test
+        working-directory: rust
+        run: cargo test --release -p hub-core -p battery-hub
+
+      - name: Build and package
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $channel = if ($env:GITHUB_REF_NAME.Contains('-')) { 'beta' } else { 'final' }
+          ./rust/scripts/release.ps1 -Channel $channel -Tag $env:GITHUB_REF_NAME
+
+      - name: Draft the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $beta = $tag.Contains('-')
+          $title = if ($beta) { "Battery Hub $($tag.Substring(1)) (beta)" } else { "Battery Hub $($tag.Substring(1))" }
+          $files = @(Get-ChildItem rust/dist -File | Where-Object Name -ne 'notes.md' | ForEach-Object FullName)
+          # A re-run finds the draft it made before (gh finds drafts by tag too) and only uploads
+          # the files again: GitHub would otherwise allow a second draft with the same tag.
+          gh release view $tag --json tagName 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @files --clobber
+          } else {
+            # Created with its files in one go, so a draft never exists without them.
+            $create = @('release', 'create', $tag) + $files + @('--draft', '--title', $title, '--notes-file', 'rust/dist/notes.md')
+            if ($beta) { $create += '--prerelease' }
+            gh @create
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

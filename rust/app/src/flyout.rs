@@ -180,7 +180,7 @@ fn open(app: &AppHandle, win: &WebviewWindow, items: &[Info], reduce_motion: boo
 
 fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let win = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("flyout.html".into()))
-        .title("Battery Hub (Rust)")
+        .title(crate::identity::get().name.as_str())
         .inner_size(WIDTH, CHROME + ROW)
         .decorations(false)
         .transparent(true)
@@ -195,6 +195,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .visible(false)
         .theme(crate::theme_setting(app))
         .initialization_script(crate::BRIDGE)
+        .initialization_script(crate::theme::flags_script())
         .initialization_script(crate::THEME)
         .on_page_load(|win, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Finished {

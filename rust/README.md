@@ -34,8 +34,10 @@ installed, about 425 MB of memory across 5 processes)
    USB plug-in notifications, the MCHOSE headset listener).
 4. ✅ Settings file, alerts, history, start with Windows.
 5. ✅ Dashboard and flyout windows in Tauri, reusing `src/renderer`; both tray modes.
-6. Languages ✅. Still to do: the diagnostics report ("Check for problems"), updater, installer.
-   Then a side-by-side beta with the Electron app.
+6. Languages ✅, the diagnostics report ("Check for problems") ✅.
+7. Ready for the beta (2026-12-05) ✅: installer, updater, and the switch from the Electron app,
+   all built and tested on this PC, nothing published yet. See [RELEASE-PLAN.md](RELEASE-PLAN.md)
+   and "Releasing" below.
 
 ## What works now
 
@@ -50,7 +52,7 @@ Checked on 2026-12-01 on real hardware:
 
 | | Rust | Electron app |
 |---|---|---|
-| Program | 6.1 MB single .exe | about 370 MB installed |
+| Program | 9.1 MB single .exe (3.9 MB installer, 2026-12-05) | about 107 MB installer, about 370 MB installed |
 | Memory | about 38 MB with the window open (plus WebView2) | about 425 MB, 5 processes |
 
 Drivers without hardware here (Razer, Logitech receivers, Nintendo, the table devices, ...) are
@@ -71,3 +73,40 @@ cargo test                                   # driver tests
 cargo run -p hub-core --example scan         # read devices once in the console
 cargo build --release                        # target\release\battery-hub-rs.exe
 ```
+
+A copy run from the build folder doesn't look for updates (like an Electron app run from source);
+only an installed copy does.
+
+## Releasing
+
+Two builds come from the same code; the Tauri config picks which (`src/identity.rs`):
+
+| | Beta (`tauri.conf.json`) | Final, 3.0.0 (`--config tauri.final.conf.json`) |
+|---|---|---|
+| Name | Battery Hub (Rust) | Battery Hub |
+| Installs | beside the Electron app | in its place: closes and uninstalls it, keeps its settings folder |
+| Look | bronze logo, "Rust" tag | the original logo |
+| Release files | `Battery-Hub-<v>.exe`, `latest.json` | `Battery-Hub-Update-<v>.exe`, `Battery-Hub-Installer-<v>.exe`, `latest.yml`, `latest.json` |
+| Updates from | the newest 3.x release with a `latest.json`, betas included | the newest release |
+
+Both keep their data in `%APPDATA%\battery-hub-rust`, copied once from the Electron app's folder.
+
+```powershell
+# a beta: the version in app\Cargo.toml is like 3.0.0-beta.1
+.\rust\scripts\release.ps1 -Channel beta -KeyFile E:\battery-hub-secrets\battery-hub-updater.key
+# the switch-over release: the version is like 3.0.0
+.\rust\scripts\release.ps1 -Channel final -KeyFile E:\battery-hub-secrets\battery-hub-updater.key
+```
+
+The files land in `rust\dist`. On GitHub the same happens by itself: pushing a `v3…` tag runs
+`.github/workflows/rust-release.yml`, which makes a **draft** (a pre-release for a beta) to check
+and publish by hand. It needs the `TAURI_SIGNING_PRIVATE_KEY` secret: the private half of the
+key that signs updates (every installed copy checks updates against the public half in
+`app/tauri.conf.json`).
+
+How the switch-over works: the 3.0.0 release's `latest.yml` points the Electron app's updater at
+the Rust installer. electron-updater runs it as `--updated /S` when the app quits, or as
+`--updated --force-run` from its Restart button (the installer then shows only a progress bar and
+starts the app). Before copying its files the installer runs the new app with `--migrate`
+(`src/install.rs`). That step closes and uninstalls the Electron app and any Rust beta, and moves
+start with Windows over.

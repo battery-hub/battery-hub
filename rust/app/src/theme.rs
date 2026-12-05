@@ -1,5 +1,6 @@
 //! The Rust app's own look: the new design (Figma file HeGQ9Us55scq4iKxJNeFN5) in rust/app/ui,
-//! and the bronze logo with a "Rust" tag so it can't be mixed up with the Electron app. The pages
+//! and, in the preview and beta only (identity.rs), the bronze logo with a "Rust" tag so it can't be
+//! mixed up with the Electron app beside it; the final app has the original logo. The pages
 //! in src/renderer (markup and scripts, shared with the Electron app) stay untouched: their
 //! Content-Security-Policy allows only files of the app itself, so the design's stylesheets and
 //! pictures are served in place of the originals.
@@ -18,15 +19,24 @@ const SUPPORTED_LIGHT: &str = include_str!("../ui/supported-light.svg");
 const CHEVRON_LIGHT: &str = include_str!("../ui/chevron-light.svg");
 /// The design's charging bolt (Figma "Bolt" 54:952), drawn by the card badge and the tray rows.
 const BOLT: &str = include_str!("../ui/bolt.svg");
-/// The "Rust" tag and the maximize button in the title bar.
+/// The "Rust" tag (preview only) and the maximize button in the title bar.
 pub const SCRIPT: &str = include_str!("theme.js");
 
-pub struct Bronze<R: Runtime>(pub Box<dyn Assets<R>>);
+/// Runs before theme.js: tells it whether this is the preview (the "Rust" tag).
+pub fn flags_script() -> String {
+    format!("window.__BATTERY_HUB_PREVIEW__ = {};", crate::identity::get().preview)
+}
 
-impl<R: Runtime> Assets<R> for Bronze<R> {
+/// The design's files in place of the shared ones; the bronze logo too when `preview`.
+pub struct Design<R: Runtime> {
+    pub inner: Box<dyn Assets<R>>,
+    pub preview: bool,
+}
+
+impl<R: Runtime> Assets<R> for Design<R> {
     fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
         match key.as_ref() {
-            "/app-icon.png" => Some(Cow::Borrowed(LOGO)),
+            "/app-icon.png" if self.preview => Some(Cow::Borrowed(LOGO)),
             "/styles.css" => Some(Cow::Borrowed(STYLES.as_bytes())),
             "/flyout.css" => Some(Cow::Borrowed(FLYOUT.as_bytes())),
             "/design/supported.svg" => Some(Cow::Borrowed(SUPPORTED.as_bytes())),
@@ -34,16 +44,16 @@ impl<R: Runtime> Assets<R> for Bronze<R> {
             "/design/supported-light.svg" => Some(Cow::Borrowed(SUPPORTED_LIGHT.as_bytes())),
             "/design/chevron-light.svg" => Some(Cow::Borrowed(CHEVRON_LIGHT.as_bytes())),
             "/design/bolt.svg" => Some(Cow::Borrowed(BOLT.as_bytes())),
-            _ => self.0.get(key),
+            _ => self.inner.get(key),
         }
     }
 
     fn iter(&self) -> Box<AssetsIter<'_>> {
-        self.0.iter()
+        self.inner.iter()
     }
 
     fn csp_hashes(&self, html_path: &AssetKey) -> Box<dyn Iterator<Item = CspHash<'_>> + '_> {
-        self.0.csp_hashes(html_path)
+        self.inner.csp_hashes(html_path)
     }
 }
 

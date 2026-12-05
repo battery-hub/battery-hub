@@ -1,7 +1,7 @@
 [package]
 name = "battery-hub"
 description = "Battery Hub: battery levels of wireless mice, keyboards, headsets and controllers"
-version = "2.0.12"
+version = "3.0.0-beta.1"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -20,11 +20,13 @@ hub-core = { path = "../hub-core" }
 tauri = { version = "2", features = ["tray-icon", "image-png", "custom-protocol"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-updater = "2"
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 regex = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 # Toasts with their pictures (toast.rs); already in the tree through Tauri.
 tauri-winrt-notification = "0.8"

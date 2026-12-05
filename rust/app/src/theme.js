@@ -1,5 +1,6 @@
 // The Rust app's title bar, as the new design draws it (Figma "Title bar" 3:93): the "Rust" tag
-// next to the name (so it can't be mixed up with the Electron app), and the three window buttons
+// next to the name in the preview and beta (so it can't be mixed up with the Electron app beside it;
+// theme.rs flags_script sets window.__BATTERY_HUB_PREVIEW__), and the three window buttons
 // as 16 px stroked icons. The page's own minimize and close keep their buttons (and handlers);
 // only their pictures change. Maximize is added between them (the window already maximizes on a
 // title-bar double-click). Styles are in rust/app/ui/styles.css.
@@ -35,7 +36,7 @@
   };
   const apply = () => {
     const title = document.querySelector('.titlebar-title');
-    if (title && !title.querySelector('.rust-tag')) {
+    if (window.__BATTERY_HUB_PREVIEW__ && title && !title.querySelector('.rust-tag')) {
       const tag = document.createElement('span');
       tag.className = 'rust-tag';
       tag.textContent = 'Rust';

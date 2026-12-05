@@ -35,7 +35,7 @@ const REPLY_FIRST_CHECK: Duration = Duration::from_secs(2 * 60);
 const REPLY_CHECK_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 
 /// The install folder (the .exe's) and whether it is an installed copy with a file list.
-fn install_folder() -> (PathBuf, bool) {
+pub(crate) fn install_folder() -> (PathBuf, bool) {
     let root = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).unwrap_or_default();
     let packaged = root.join(MANIFEST).is_file();
     (root, packaged)

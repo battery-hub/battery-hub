@@ -58,6 +58,62 @@ publishes it, website download link commit, issue replies after it's out, winget
    tray icon, one start-up entry, update from the Electron button and on quit, Rust-to-Rust update.
 7. README / rust README / website text for 3.0.0.
 
+### Where stage 2 stands (2026-12-05, all local, nothing pushed)
+
+- **One switch for the identity:** `rust/app/tauri.conf.json` is the preview/beta ("Battery Hub (Rust)",
+  `Battery Hub (Rust).exe`, bronze logo, "Rust" tag, Run value "Battery Hub (Rust preview)");
+  `--config tauri.final.conf.json` gives the final app ("Battery Hub", `Battery Hub.exe`,
+  identifier `io.github.battery-hub`, original logo, Run value "Battery Hub"). The code reads the
+  identifier compiled in (`src/identity.rs`), so nothing else has to be switched.
+- **Installer:** Tauri NSIS, per user, with `installer/hooks.nsh`. The app does the work itself
+  (`src/install.rs`): `--migrate` (final only) closes the Electron app and the side-by-side
+  preview, copies the Electron settings when the Rust app has none or older ones (keeping the
+  replaced file as `battery-hub.json.before-<version>`), then silently uninstalls both. The
+  uninstaller runs from a copy outside the app's folder with `_?=` (as electron-builder does it:
+  run inside, its "is the app running" check stops the uninstaller itself); the Electron settings
+  folder stays; a failed uninstall leaves the app and its uninstaller as they were. Then start with
+  Windows moves over (keeping `--hidden`) and electron-updater's download folder goes.
+  `--write-manifest` after install; `--uninstall` once an uninstall has removed the files (so a
+  cancelled one changes nothing), putting back an Electron start-with-Windows value of the same
+  name. A first install is never treated as an update (the beta's updater passes `/UPDATE` to the
+  3.0.0 installer; Tauri would skip the shortcuts).
+  electron-updater's `--updated --force-run` restarts the installer as `/P /R` (progress bar, then
+  the app); `--updated /S` is NSIS's own silent switch. WebView2: Tauri's default (bootstrapper).
+- **Updater:** `src/updater.rs` on tauri-plugin-updater, the same "update-event" messages as
+  electron-updater, so Settings and the update banner work unchanged. Installed copies only. The
+  final app reads `/releases/latest/download/latest.json`; the beta looks for the newest 3.x release
+  with a latest.json, pre-releases included (beta to beta, then to 3.0.0). Signatures include the
+  version (`requireSignedVersion`). The key pair: `E:\battery-hub-secrets` (see its README.txt).
+- **Beside the Electron app:** the beta asks once per start whether to close the Electron app when
+  it finds it running (`src/electron.rs`).
+- **Release files:** `rust/scripts/release.ps1 -Channel beta|final` builds and writes `rust/dist`
+  (beta: `Battery-Hub-<v>.exe`, `latest.json`, `SHA256SUMS.txt`, `notes.md`; final: also
+  `Battery-Hub-Update-<v>.exe`, `Battery-Hub-Installer-<v>.exe`, `latest.yml`).
+- **CI:** `.github/workflows/rust-release.yml` on `v3*` tags, ending in a draft (beta: pre-release).
+  `release.yml` (Electron) now runs on `v1.*` / `v2.*` only, so a v3 tag gets no Electron build.
+- **Tested on this PC (2026-12-05), after an adversarial review whose findings are fixed:** beta to beta update through the Rust updater, both ways
+  ("Restart and install": the new version starts with its window; on quit: installed, not
+  started; the new version doesn't offer itself again); silent uninstall (folder, entry, start
+  entry and toast registration gone, settings kept). The final installer started as
+  electron-updater starts it (`--updated /S`: silent, app not started; `--updated --force-run`:
+  progress bar, then the app). `--migrate` against a fake Electron install plus a fake preview,
+  with test registry keys: both closed and uninstalled with the right switches, settings copied,
+  the Electron settings kept, start with Windows moved with `--hidden`, electron-updater's cache
+  removed, a second run harmless; the fake uninstaller refuses to work when started inside its
+  own folder, as the real one does. On the real Electron install only as a dry run, which found
+  both copies here (1.3.2 listed in Windows, 2.0.12 running) and changed nothing. The tests ran in
+  Claude's shell, whose AppData and HKCU are the Claude app's private (virtualized) copies, so the
+  real install and registry were never touched; the beta itself was then installed for real
+  (through Explorer) and runs beside the Electron app. Still to do before 3.0.0: one switch-over
+  from a real Electron 2.x install, in Windows Sandbox or on a spare Windows account.
+- **Rules from here on:** after 3.0.0, never mark an Electron 2.x release as the latest one
+  (both updaters read the latest release: the Rust app's latest.json and the Electron app's
+  latest.yml would be gone). Betas after 3.0.0 can't use the preview identity as it is (it would
+  install beside the final app, two apps reading the same devices): decide before the first one.
+- **Still needs the user:** the `TAURI_SIGNING_PRIVATE_KEY` secret on GitHub; pushing the branch and
+  a `v3.0.0-beta.1` tag; publishing the draft. The full switch-over (replacing a real Electron
+  install) is tested only against a fake Electron install here, so the user's own Electron app stays.
+
 ## Stage 3: beta (GitHub pre-release)
 
 A pre-release with its own file name (e.g. `Battery-Hub-3.0.0-beta.1.exe`), installed side by side

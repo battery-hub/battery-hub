@@ -4,13 +4,18 @@
 
 mod applog;
 mod autostart;
+mod electron;
 mod flyout;
+mod identity;
+mod install;
 mod lang;
 mod support;
 mod taskbar;
 mod theme;
 mod toast;
 mod tray;
+mod updater;
+mod winreg;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -204,7 +209,7 @@ fn create_main_window(app: &AppHandle, show: bool) {
     }
     let theme = theme_setting(app);
     let built = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
-        .title("Battery Hub (Rust)")
+        .title(identity::get().name.as_str())
         .inner_size(1000.0, 880.0)
         .min_inner_size(720.0, 500.0)
         .decorations(false)
@@ -213,6 +218,7 @@ fn create_main_window(app: &AppHandle, show: bool) {
         .theme(theme)
         .background_color(window_color(theme == Some(Theme::Dark)))
         .initialization_script(BRIDGE)
+        .initialization_script(theme::flags_script())
         .initialization_script(THEME)
         .initialization_script(DESIGN)
         .build();
@@ -316,9 +322,13 @@ fn tray_action(app: &AppHandle, action: TrayAction) {
     let _ = tx.lock().unwrap().send(action);
 }
 
-fn quit_app(app: &AppHandle) {
+/// Everything quitting stops (the panel, the watchers, the tray icons, the poller), once. Also run
+/// by the updater just before it hands over to the installer.
+pub(crate) fn shutdown(app: &AppHandle) {
     let shared = app.state::<Shared>();
-    shared.quitting.store(true, Ordering::SeqCst);
+    if shared.quitting.swap(true, Ordering::SeqCst) {
+        return;
+    }
     shared.flyout.destroy(app);
     shared.windows.stop_watching();
     if let Some(watch) = shared.usb_watch.lock().unwrap().take() {
@@ -326,6 +336,13 @@ fn quit_app(app: &AppHandle) {
     }
     shared.tray.lock().unwrap().destroy_all(app);
     shared.send(Command::Stop);
+}
+
+fn quit_app(app: &AppHandle) {
+    shutdown(app);
+    // A downloaded update goes in on the way out (electron-updater's autoInstallOnAppQuit); the
+    // installer then ends this process itself.
+    updater::install_on_quit(app);
     app.exit(0);
 }
 
@@ -627,14 +644,16 @@ fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// No updater in the preview yet: it answers like an unpackaged Electron build.
+/// updater.rs; a copy that isn't installed answers like an unpackaged Electron build ("dev").
 #[tauri::command]
-fn app_check_updates() -> Value {
-    json!({ "status": "dev", "version": env!("CARGO_PKG_VERSION") })
+fn app_check_updates(app: AppHandle) -> Value {
+    updater::check_now(&app)
 }
 
 #[tauri::command]
-fn app_install_update() {}
+fn app_install_update(app: AppHandle) {
+    updater::install_now(&app);
+}
 
 #[tauri::command]
 fn app_open_external(url: String) -> Result<(), String> {
@@ -804,6 +823,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     };
     let lang = lang::resolve_language(&language, &lang::system_locale());
     let windows: Arc<dyn WindowsSource> = Arc::new(SystemWindows);
+    app.manage(updater::Updates::default());
     app.manage(Shared {
         store: store.clone(),
         poller: Mutex::new(None),
@@ -893,15 +913,30 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // main.js scheduleReplyChecks: replies to reports sent without an account (none until the
     // relay has an address).
     support::schedule_reply_checks(&handle);
+    updater::schedule(&handle);
+    // Beside the Electron app (the beta), offer to close it: two apps polling the same devices
+    // can make them stop answering.
+    let me = identity::get();
+    electron::watch(me.name.clone(), me.preview);
     Ok(())
 }
 
 fn main() {
     std::panic::set_hook(Box::new(|info| applog::line("FATAL", &format!("panic: {info}"))));
+    let mut context = tauri::generate_context!();
+    let me = identity::init(context.config());
+    // The installer's steps (install.rs) run and exit before anything else starts.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(code) = install::run(&args) {
+        std::process::exit(code);
+    }
+    let embedded = context.set_assets(Box::new(theme::Empty));
+    context.set_assets(Box::new(theme::Design { inner: embedded, preview: me.preview }));
     let app = tauri::Builder::default()
         // a second launch just shows the running window
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app)))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             devices_list_live,
             devices_list_saved,
@@ -960,12 +995,7 @@ fn main() {
             }
         })
         .setup(setup)
-        .build({
-            let mut context = tauri::generate_context!();
-            let embedded = context.set_assets(Box::new(theme::Empty));
-            context.set_assets(Box::new(theme::Bronze(embedded)));
-            context
-        })
+        .build(context)
         .expect("error while starting Battery Hub");
     app.run(|app, event| match event {
         // With close-to-tray the window hides rather than closes: keep running in the tray.
