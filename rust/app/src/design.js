@@ -108,9 +108,10 @@
   const bandOf = (c, charging) => (charging ? 'charge' : c <= LOW ? 'bad' : c <= MID ? 'warn' : 'ok');
 
   // The line from a to b cut where it crosses 45% and 20%, as [from, to, band] pieces. A stretch
-  // that starts on a charging reading is charging (as the chart's charging shade draws it).
+  // is charging only when both its readings were charging and the level didn't fall; any other
+  // stretch (a drain, or the jump across a time with no readings) follows its level.
   function cuts(a, b) {
-    if (a.ch) return [[a, b, 'charge']];
+    if (a.ch && b.ch && b.c >= a.c) return [[a, b, 'charge']];
     const stops = [a];
     const lo = Math.min(a.c, b.c);
     const hi = Math.max(a.c, b.c);
