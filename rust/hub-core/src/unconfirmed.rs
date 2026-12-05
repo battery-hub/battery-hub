@@ -1,0 +1,132 @@
+//! Devices Battery Hub reads with a built-in driver that nobody has confirmed on real hardware yet
+//! ("not confirmed yet" in the README). After a day of readings, their card asks whether the level
+//! is right, so an owner can confirm it in one click. Add every new device here; take it out once
+//! someone confirms it (and drop "not confirmed yet" from the README and the site).
+//!
+//! Port of src/main/hid/unconfirmed.js (upgrade-electron 9c9d46a).
+
+/// 'vvvv:pppp' (lowercase hex), as in unconfirmed.js IDS.
+pub const IDS: &[&str] = &[
+    "03f0:018b", // HyperX Cloud II Wireless HP-era dongle (README, CHANGELOG, table.js)
+    "04a5:800a", // BenQ ZOWIE DW mice 4K receiver (README, CHANGELOG, zowie.js)
+    "04a5:800d", // BenQ ZOWIE EC-DW cable (README, CHANGELOG, zowie.js)
+    "056d:c077", // EWEADN DK87/DK68/DK75/T75 receiver (README, CHANGELOG, table.js)
+    "05ac:024f", // AJAZZ AF82 2.4G dongle (CHANGELOG, table.js)
+    "0b05:1949", // ASUS ROG Strix Impact II Wireless (README, CHANGELOG, table.js)
+    "0b05:1ad3", // ASUS ROG Cetra SpeedNova (README, CHANGELOG, ledger)
+    "0b05:1afa", // ASUS ROG Delta II
+    "0b05:1b84", // ASUS ROG Pelta (README, CHANGELOG, ledger)
+    "0b05:1d41", // ASUS ROG Delta II KJP (CHANGELOG, ledger, table.js)
+    "0c45:8032", // AULA MINI60 HE cable (README, CHANGELOG, table.js)
+    "0c45:fdfd", // AJAZZ AK820 Pro 2.4G dongle (ledger 'unconfirmed on hw'; unsure)
+    "0c45:fef9", // Weikav NUT75, NUT65 V2, MOX65 receiver (README, CHANGELOG, table.js)
+    "0c45:fefc", // AJAZZ AK820 MAX, AULA F87 Pro V2C SONiX receiver (README, CHANGELOG, table.js)
+    "0ecb:20a5", // JBL Quantum 360X Wireless (README, CHANGELOG, table.js)
+    "1038:12e0", // SteelSeries Arctis Nova Pro Wireless (table.js 'Not confirmed on hardware here'; unsure, README may list plain)
+    "1038:12e5", // SteelSeries Arctis Nova Pro Wireless (table.js 'Not confirmed on hardware here'; unsure, README may list plain)
+    "1038:225d", // SteelSeries Arctis Nova Pro Wireless (table.js 'Not confirmed on hardware here'; unsure, README may list plain)
+    "10f5:5002", // Turtle Beach Burst II Air cable (README, CHANGELOG, turtle-beach.js)
+    "10f5:5004", // Turtle Beach Burst II Air receiver (README, CHANGELOG, turtle-beach.js)
+    "1532:00a4", // Razer Mouse Dock Pro (README, CHANGELOG, razer-devices.js)
+    "1532:052c", // Razer Kraken V3 Pro
+    "1532:0536", // Razer Barracuda X (2021) 2.4 GHz dongle (README, CHANGELOG, table.js)
+    "1532:0550", // Razer Barracuda X (2022) dongles, own request (CHANGELOG 'not confirmed here yet', barracuda-x.js; unsure, README lists it plain)
+    "1532:0552", // Razer Barracuda X (2022) dongles, own request (CHANGELOG 'not confirmed here yet', barracuda-x.js; unsure, README lists it plain)
+    "19f5:1030", // NuPhy Node 75 / Node 100 cable id (README, CHANGELOG, table.js)
+    "19f5:1031", // NuPhy Node 75 / Node 100 cable id (README, CHANGELOG, table.js)
+    "19f5:1032", // NuPhy Node 75 / Node 100 cable id (README, CHANGELOG, table.js)
+    "19f5:1033", // NuPhy Node 75 / Node 100 cable id (README, CHANGELOG, table.js)
+    "19f5:1034", // NuPhy Node 75 / Node 100 cable id (README, CHANGELOG, table.js)
+    "19f5:1035", // NuPhy Node 75 / Node 100 cable id (README, CHANGELOG, table.js)
+    "19f5:1036", // NuPhy Node 75 / Node 100 cable id (README, CHANGELOG, table.js)
+    "19f5:1037", // NuPhy Node 75 / Node 100 cable id (README, CHANGELOG, table.js)
+    "19f5:1038", // NuPhy Node 75 / Node 100 cable id (README, CHANGELOG, table.js)
+    "19f5:103a", // NuPhy Node 75 / Node 100 cable id (README, CHANGELOG, table.js)
+    "19f5:103b", // NuPhy Node 75 / Node 100 cable id (README, CHANGELOG, table.js)
+    "19f5:103c", // NuPhy Node 75 / Node 100 cable id (README, CHANGELOG, table.js)
+    "19f5:2620", // NuPhy Node series U1 dongle (README, CHANGELOG, table.js)
+    "19f5:8f01", // NuPhy WH80 dongle (README, CHANGELOG, table.js)
+    "1b1c:1b50", // CORSAIR K63 Wireless receiver (README, CHANGELOG, corsair-nxp.js)
+    "25a7:fa07", // Redragon M901P-KS receiver/cable (CHANGELOG 2.0.11 'not confirmed yet', ledger; README no longer marks it; unsure)
+    "25a7:fa08", // Redragon M901P-KS receiver/cable (CHANGELOG 2.0.11 'not confirmed yet', ledger; README no longer marks it; unsure)
+    "33e4:3908", // G-Wolves VUK cable (README, CHANGELOG, table.js)
+    "33e4:3917", // G-Wolves VUK 8K Receiver-N (README, CHANGELOG, table.js)
+    "3537:100f", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
+    "3537:1040", // GameSir Nova Lite 2 (said by other projects; README, table.js)
+    "3537:1098", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
+    "35bb:a00b", // HECATE G5 Max receiver
+    "35bb:a211", // HECATE G5 Max
+    "35bb:a228", // HECATE G5 Max dock edition base (README, CHANGELOG, table.js)
+    "35bb:a229", // HECATE G5 Max dock edition headset on cable (README, table.js)
+    "35bb:a23e", // HECATE G5 MAX v2 cable (README, table.js)
+    "35bb:a23f", // HECATE G5 MAX v2 receiver (README, table.js)
+    "373b:108b", // ATK NearLink mice/dongles (CHANGELOG, table.js 'Not confirmed on hardware'; unsure, README lists plain)
+    "373b:108c", // ATK NearLink mice/dongles (CHANGELOG, table.js 'Not confirmed on hardware'; unsure, README lists plain)
+    "373b:1156", // ATK NearLink mice/dongles (CHANGELOG, table.js 'Not confirmed on hardware'; unsure, README lists plain)
+    "373b:1179", // ATK NearLink mice/dongles (CHANGELOG, table.js 'Not confirmed on hardware'; unsure, README lists plain)
+    "373b:11b5", // ATK NearLink mice/dongles (CHANGELOG, table.js 'Not confirmed on hardware'; unsure, README lists plain)
+    "379a:a006", // HATOR HELLYBERRY HK75WL dongle (README, CHANGELOG, compx.js)
+    "3837:3033", // MCHOSE G75 V2/G87 V2/K87S/K99 V3 2.4G receiver, command 5 (CHANGELOG, table.js; unsure, README lists it plain)
+    "3837:6013", // MCHOSE R9 headset (README, CHANGELOG, table.js)
+    "391d:2a03", // VGN V98Pro V4 2.4G dongles (README, CHANGELOG, table.js)
+    "391d:2a04", // VGN V98Pro V4 2.4G dongles (README, CHANGELOG, table.js)
+    "391d:2a0a", // VGN V98Pro V4 2.4G dongles (README, CHANGELOG, table.js)
+    "7768:6425", // AJAZZ AJ159 NL P / AJ159 NL NearLink dongles (README, CHANGELOG, table.js)
+    "7768:6426", // AJAZZ AJ159 NL P / AJ159 NL NearLink dongles (README, CHANGELOG, table.js)
+    "7768:6d25", // AJAZZ AJ159 NL P / AJ159 NL cables (README, CHANGELOG, table.js)
+    "7768:6d26", // AJAZZ AJ159 NL P / AJ159 NL cables (README, CHANGELOG, table.js)
+    "9886:0062", // ASTRO A30 (README, CHANGELOG, logitech-f2.js, ledger)
+];
+
+/// 'vvvv:pppp' (lowercase hex) for a saved device id ("vendor:product:serial", decimal), or None for
+/// a device that isn't a USB one (Bluetooth, Xbox wireless). unconfirmed.js hardwareOf:
+/// `/^(\d+):(\d+)(?::|$)/`.
+pub fn hardware_of(device_id: &str) -> Option<String> {
+    let mut parts = device_id.splitn(3, ':');
+    let vendor = parts.next()?;
+    let product = parts.next()?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(vendor) || !digits(product) {
+        return None;
+    }
+    let vendor: u64 = vendor.parse().ok()?;
+    let product: u64 = product.parse().ok()?;
+    Some(format!("{vendor:04x}:{product:04x}"))
+}
+
+/// A saved device on the list: its card asks whether the level is right after a day.
+pub fn is_unconfirmed(device_id: &str) -> bool {
+    hardware_of(device_id).is_some_and(|hw| IDS.contains(&hw.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // test/unconfirmed.test.js
+    #[test]
+    fn a_saved_usb_device_id_maps_to_its_hardware_id() {
+        assert_eq!(hardware_of("14391:24595:").as_deref(), Some("3837:6013"));
+        assert_eq!(hardware_of("6940:6992:ABC123").as_deref(), Some("1b1c:1b50"));
+        assert_eq!(hardware_of("bt:AA:BB"), None);
+        assert_eq!(hardware_of(""), None);
+        assert_eq!(hardware_of("6940:6992").as_deref(), Some("1b1c:1b50"));
+        assert_eq!(hardware_of("6940:6992x"), None);
+    }
+
+    #[test]
+    fn the_r9_and_the_k63_wireless_are_asked_about_a_confirmed_v9_turbo_plus_is_not() {
+        assert!(is_unconfirmed("14391:24595:"));
+        assert!(is_unconfirmed("6940:6992:"));
+        assert!(!is_unconfirmed("14391:24586:")); // 3837:600a, tested on real hardware
+        for id in IDS {
+            assert!(id.len() == 9 && id.as_bytes()[4] == b':', "{id}");
+            assert!(id.chars().enumerate().all(|(i, c)| i == 4 || c.is_ascii_digit() || ('a'..='f').contains(&c)), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_list_matches_unconfirmed_js() {
+        assert_eq!(IDS.len(), 69);
+    }
+}

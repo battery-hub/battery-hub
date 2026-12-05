@@ -283,19 +283,32 @@ function offerReadReport(dev) {
   slot.replaceChildren(...(wanted ? [deviceReportCard({ id, product, manufacturer, driverId, lastError, failedReads })] : []));
 }
 
-// A device set up with the scan that reads fine gets a card asking if the level is right. A yes
-// opens a filled-in "It works" form: that's how working devices become known, since the app
-// sends nothing by itself. Shown once per device.
+// A device that reads fine gets a card asking if the level is right: one set up with the scan, or a
+// built-in one nobody has confirmed on hardware yet, once it has been read for a day. A yes opens a
+// filled-in "It works" form: that's how working devices become known, since the app sends nothing by
+// itself. A no asks for the real level and sends a device report. Shown once per device.
+const UNCONFIRMED_AFTER_MS = 24 * 60 * 60 * 1000;
 let confirmedDevices = null;
-const isWorking = (dev) => dev.driverId === 'generic' && dev.profile && !dev.failedReads && !isOffline(dev)
-  && dev.lastReading && Number.isFinite(dev.lastReading.capacity);
+const readsFine = (dev) => !dev.failedReads && !isOffline(dev) && dev.lastReading && Number.isFinite(dev.lastReading.capacity);
+const readForADay = (dev, now = Date.now()) => (dev.history || []).some((p) => now - p.t >= UNCONFIRMED_AFTER_MS);
+const unconfirmedChecks = new Map(); // device id -> whether it's on the "not confirmed yet" list
+
+async function isWorking(dev) {
+  if (!readsFine(dev)) return false;
+  if (dev.driverId === 'generic') return !!dev.profile;
+  if (!readForADay(dev)) return false;
+  if (!unconfirmedChecks.has(dev.id)) {
+    unconfirmedChecks.set(dev.id, await window.batteryHub.isUnconfirmed(dev.id).catch(() => false));
+  }
+  return unconfirmedChecks.get(dev.id);
+}
 
 async function offerWorksReport(dev) {
   const slot = document.getElementById('detail-works');
   if (!confirmedDevices) {
     confirmedDevices = (await window.batteryHub.getSettings().catch(() => ({}))).confirmedDevices || {};
   }
-  const wanted = isWorking(dev) && !confirmedDevices[dev.id] ? dev.id : '';
+  const wanted = !confirmedDevices[dev.id] && (await isWorking(dev)) ? dev.id : '';
   if (slot.dataset.device === wanted) return;
   slot.dataset.device = wanted;
   if (!wanted) { slot.replaceChildren(); return; }
@@ -336,10 +349,20 @@ async function offerWorksReport(dev) {
       note.textContent = `It couldn't be sent: ${plainError(e)}`;
     }
   });
+  // A wrong level: the device report, with the real level asked first.
+  const wrong = document.createElement('button');
+  wrong.className = 'btn btn-ghost';
+  wrong.textContent = 'No, it\'s wrong';
+  wrong.addEventListener('click', () => {
+    const { id, product, manufacturer, driverId } = dev;
+    const shown = dev.lastReading.capacity;
+    slot.replaceChildren(deviceReportCard({ id, product, manufacturer, driverId, failedReads: 0,
+      lastError: `the level looks wrong: Battery Hub shows ${shown}%` }));
+  });
   card.append(
     supportText('div', 'step-title', 'Is this battery level right?'),
     supportText('div', 'step-desc', 'If it matches what the device or its own app shows, tell us it works.'),
-    checkActions(yes, direct),
+    checkActions(yes, direct, wrong),
     note,
   );
   slot.replaceChildren(card);

@@ -682,6 +682,14 @@ fn support_mark_reported(state: State<Shared>, hardware: Value) {
     store.set_settings(&patch);
 }
 
+/// A built-in device nobody has confirmed on hardware yet: its card asks whether the level is right
+/// (main.js 'support:is-unconfirmed').
+#[tauri::command]
+fn support_is_unconfirmed(id: Value) -> bool {
+    // hardwareOf reads String(id); only a "vendor:product:serial" string can match.
+    id.as_str().is_some_and(hub_core::unconfirmed::is_unconfirmed)
+}
+
 /// Reports without a GitHub account need the relay, which is off in this version (as in Electron).
 #[tauri::command]
 fn support_relay_available() -> bool {
@@ -916,6 +924,7 @@ fn main() {
             support_device_report,
             support_works_report,
             support_mark_reported,
+            support_is_unconfirmed,
             support_relay_available,
             support_send_direct,
             support_my_reports,

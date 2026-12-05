@@ -29,6 +29,7 @@ pub mod sources;
 pub mod store;
 pub mod support;
 pub mod system;
+pub mod unconfirmed;
 pub mod win;
 
 // Declared up front for the ports that need them (see Cargo.toml).

@@ -262,6 +262,7 @@ const BH_STRINGS = {
     "Thank you!": "Спасибо!",
     "Your browser opened the form. Submit it there to add this device to the list.": "Форма открыта в браузере. Отправьте её, чтобы устройство добавили в список.",
     "Is this battery level right?": "Заряд отображается верно?",
+    "No, it's wrong": "Нет, неверно",
     "If it matches what the device or its own app shows, tell us it works.": "Если заряд совпадает с показаниями устройства или его программы, сообщите, что всё работает.",
     "Choose an icon": "Выберите значок",
     "Notification test (this PC only)": "Проверка уведомлений (только этот компьютер)",
@@ -1038,6 +1039,7 @@ const BH_STRINGS = {
     'Thank you!': 'Obrigado!',
     'Your browser opened the form. Submit it there to add this device to the list.': 'O navegador abriu o formulário. Envie-o lá para adicionar este dispositivo à lista.',
     'Is this battery level right?': 'Este nível de bateria está certo?',
+    "No, it's wrong": 'Não, está errado',
     'If it matches what the device or its own app shows, tell us it works.': 'Se bater com o que o dispositivo ou o app dele mostra, avise que funciona.',
     // Other texts that had no translation yet
     'Scan again': 'Buscar de novo',

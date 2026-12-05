@@ -53,6 +53,7 @@
     runSupportCheck: () => invoke('support_run'),
     deviceReport: (request) => invoke('support_device_report', { request }),
     worksReport: (id) => invoke('support_works_report', { id }),
+    isUnconfirmed: (id) => invoke('support_is_unconfirmed', { id }),
     markReported: (hardware) => invoke('support_mark_reported', { hardware }),
     relayAvailable: () => invoke('support_relay_available'),
     sendDirect: (form, hardware) => invoke('support_send_direct', { form, hardware }),
