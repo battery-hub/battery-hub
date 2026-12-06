@@ -5,6 +5,28 @@
 // only their pictures change. Maximize is added between them (the window already maximizes on a
 // title-bar double-click). Styles are in rust/app/ui/styles.css.
 (() => {
+  // The acrylic ("frosted glass") window, Windows 11 only (main.rs frosted()): the page then
+  // paints its surfaces partly see-through (html.frosted in styles.css). Set as early as the
+  // page's root element exists, so it never shows the opaque colors first.
+  // Windows paints a solid color in place of the acrylic while the window isn't active, and all
+  // the time while Settings > Personalization > Colors > Transparency effects is off. The page
+  // then goes back to its solid colors (html.solid). WebView2 reports that switch as
+  // prefers-reduced-transparency (Chromium reads the same EnableTransparency setting and follows
+  // it while the app runs).
+  if (window.__BATTERY_HUB_FROSTED__) {
+    const reduced = window.matchMedia('(prefers-reduced-transparency: reduce)');
+    const mark = () => {
+      const root = document.documentElement;
+      if (!root) return false;
+      root.classList.add('frosted');
+      root.classList.toggle('solid', reduced.matches || !document.hasFocus());
+      return true;
+    };
+    if (!mark()) new MutationObserver((_, obs) => { if (mark()) obs.disconnect(); }).observe(document, { childList: true });
+    window.addEventListener('focus', mark);
+    window.addEventListener('blur', mark);
+    reduced.addEventListener('change', mark);
+  }
   const SVG = 'http://www.w3.org/2000/svg';
   // One 16x16 box per icon, stroked in the button's color, no fill.
   const icon = (shape, attrs) => {

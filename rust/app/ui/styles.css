@@ -247,7 +247,11 @@ button { font: inherit; color: inherit; }
 /* ---------- device grid and cards ---------- */
 /* Every card is one height (Figma "Device card" 3:53: 24 + ring 112 + 12 + name 20 + 12 + status 34
    + 12 + line 2 + 24), so a row never stretches; start-aligned in case one ever differs. */
-.device-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); align-items: start; gap: var(--space-lg); }
+/* Cards keep Figma's size, 240 x 240, at any window width (the user's choice, 2026-12-06): the
+   columns don't stretch to fill the row (they used to, so a card got wider but not taller and
+   turned into a rectangle); what is left of the row stays empty at its end, as in Figma
+   "Device grid" 13:1062 (240 wide, 16 apart). */
+.device-grid { display: grid; grid-template-columns: repeat(auto-fill, 240px); align-items: start; gap: var(--space-lg); }
 .device-card {
   position: relative;
   display: flex; flex-direction: column; align-items: center; gap: var(--space-md);
@@ -380,8 +384,9 @@ button { font: inherit; color: inherit; }
 .device-card.is-hidden-device:hover { opacity: 0.8; }
 
 /* "···" menu */
-/* Inside the card's 32 px corner: its 28 x 24 hover box at 2 / 6 from the edges stuck out of the curve. */
-.menu-btn { position: absolute; top: 8px; right: 10px; z-index: 3; }
+/* The dots where Figma has them ("More menu" 3:14: centered 214 / 17 in the 240 card), which also
+   keeps the 28 x 24 hover box inside the card's 32 px corner. */
+.menu-btn { position: absolute; top: 4px; right: 11px; z-index: 3; }
 .icon-btn {
   width: 28px; height: 24px;
   display: flex; align-items: center; justify-content: center;
@@ -391,7 +396,7 @@ button { font: inherit; color: inherit; }
 .icon-btn svg { fill: currentColor; }
 .icon-btn:hover { background: var(--color-control); color: var(--color-text); }
 .menu-dropdown, .icon-picker {
-  position: absolute; right: 10px; top: 36px; z-index: 20; /* under the "···" button */
+  position: absolute; right: 11px; top: 32px; z-index: 20; /* under the "···" button */
   padding: var(--space-xs);
   background: var(--color-surface-strong);
   border: 1px solid var(--edge-pop);
@@ -774,7 +779,7 @@ html[lang="ru"] .segmented button { padding-inline: 8px; }
 .settings-footer { display: flex; align-items: center; justify-content: flex-end; font-size: 12px; color: var(--color-text-muted); }
 
 /* ---------- compact density ---------- */
-body.density-compact .device-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--space-md); }
+body.density-compact .device-grid { grid-template-columns: repeat(auto-fill, 160px); gap: var(--space-md); }
 body.density-compact .device-card { padding: var(--space-lg) var(--space-md); gap: var(--space-sm); }
 body.density-compact .card-main { gap: var(--space-sm); }
 body.density-compact .card-info { grid-template-rows: 18px 32px; row-gap: var(--space-sm); }
@@ -804,3 +809,49 @@ body.reduce-motion .spinner, body.reduce-motion .btn.spinning .refresh-icon { an
   background: var(--color-control); color: var(--color-text-muted);
   font-size: 10px; line-height: 16px; font-weight: 600; letter-spacing: 0.02em;
 }
+
+/* ---------- frosted window (Windows 11 acrylic; main.rs frosted(), theme.js) ---------- */
+/* The user's choice (2026-12-06): the window is frosted glass, black (white in light mode) and a
+   little see-through, subtly. Windows draws the acrylic behind the page (what is behind the window,
+   blurred and tinted with the theme); the page lays tints over it: the least on the title bar and
+   frame, a little more on the content area, and the cards mostly solid, so text stays easy to read
+   over any background (tuned on the real window over bright, colorful windows). Overlays (pop-up,
+   details panel, menus, tooltips) stay solid.
+   While the window isn't active, or Windows' Transparency effects are off, Windows paints a solid
+   color in place of the acrylic; the cards' tint would then hardly stand out from it, so the page
+   goes back to its solid colors (html.solid, theme.js) and fades back to glass when the window is
+   active again. */
+html.frosted {
+  --frost-frame: rgba(10, 10, 11, 0.58);
+  --frost-content: rgba(8, 8, 9, 0.58);
+  --frost-card: rgba(38, 38, 42, 0.72);
+  /* A faint light edge, so a card stands out over a dark background behind the window too. */
+  --frost-card-edge: rgba(255, 255, 255, 0.07);
+  --frost-strong: rgba(0, 0, 0, 0.35);
+}
+@media (prefers-color-scheme: light) {
+  html.frosted {
+    --frost-frame: rgba(240, 240, 243, 0.58);
+    --frost-content: rgba(248, 248, 250, 0.66);
+    --frost-card: rgba(255, 255, 255, 0.8);
+    --frost-card-edge: var(--color-line);
+    --frost-strong: rgba(224, 224, 229, 0.6);
+  }
+}
+html.frosted body, html.frosted .content, html.frosted .update-banner { transition: background-color 0.2s ease; }
+html.frosted:not(.solid), html.frosted:not(.solid) .titlebar { background: transparent; }
+html.frosted:not(.solid) body { background: var(--frost-frame); }
+/* The content area's tint only inside its edge; its angular stroke is drawn by .body::before
+   below (under a see-through fill the stroke's gradient, painted under the whole box, would show). */
+html.frosted:not(.solid) .content { background: var(--frost-content) padding-box; }
+html.frosted:not(.solid) .body::before {
+  content: ''; position: absolute; inset: 10px; z-index: 3; pointer-events: none;
+  padding: 1px;
+  border-radius: var(--radius-lg); corner-shape: superellipse(1.2);
+  background: conic-gradient(from -30deg, var(--color-line) 0deg, var(--color-edge-highlight) 187deg,
+    var(--color-edge-low) 270deg, var(--color-line) 360deg);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+html.frosted:not(.solid) .device-card { background: var(--frost-card); }
+html.frosted:not(.solid) .device-card:not(.charging):not(:hover) { border-color: var(--frost-card-edge); }
+html.frosted:not(.solid) .update-banner { background: var(--frost-strong); }
