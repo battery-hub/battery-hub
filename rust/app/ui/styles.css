@@ -821,30 +821,36 @@ body.reduce-motion .spinner, body.reduce-motion .btn.spinning .refresh-icon { an
    color in place of the acrylic; the cards' tint would then hardly stand out from it, so the page
    goes back to its solid colors (html.solid, theme.js) and fades back to glass when the window is
    active again. */
+/* Subtle (the user asked twice): the tints are the design's own colors and let only about a fifth
+   of the glass through, a hint of color and movement behind the window, not its content; so
+   becoming active only adds that hint to the plain look, it doesn't darken or lighten the window. */
 html.frosted {
-  --frost-frame: rgba(10, 10, 11, 0.58);
-  --frost-content: rgba(8, 8, 9, 0.58);
-  --frost-card: rgba(38, 38, 42, 0.72);
+  --frost-frame: rgba(29, 29, 31, 0.78);       /* --color-sidebar */
+  --frost-content: rgba(25, 25, 26, 0.78);     /* --color-window */
+  --frost-card: rgba(38, 38, 42, 0.88);        /* about --color-surface */
   /* A faint light edge, so a card stands out over a dark background behind the window too. */
   --frost-card-edge: rgba(255, 255, 255, 0.07);
-  --frost-strong: rgba(0, 0, 0, 0.35);
+  --frost-strong: rgba(21, 21, 22, 0.78);      /* --color-surface-strong */
 }
 @media (prefers-color-scheme: light) {
   html.frosted {
-    --frost-frame: rgba(240, 240, 243, 0.58);
-    --frost-content: rgba(248, 248, 250, 0.66);
-    --frost-card: rgba(255, 255, 255, 0.8);
+    --frost-frame: rgba(237, 237, 240, 0.78);
+    --frost-content: rgba(246, 246, 248, 0.82);
+    --frost-card: rgba(255, 255, 255, 0.9);
     --frost-card-edge: var(--color-line);
-    --frost-strong: rgba(224, 224, 229, 0.6);
+    --frost-strong: rgba(224, 224, 229, 0.75);
   }
 }
 html.frosted body, html.frosted .content, html.frosted .update-banner { transition: background-color 0.2s ease; }
 html.frosted:not(.solid), html.frosted:not(.solid) .titlebar { background: transparent; }
 html.frosted:not(.solid) body { background: var(--frost-frame); }
-/* The content area's tint only inside its edge; its angular stroke is drawn by .body::before
-   below (under a see-through fill the stroke's gradient, painted under the whole box, would show). */
+/* The content area's fill only inside its edge, as a color in both states, so switching fades one
+   color into the other (from the plain look's gradient it would start from transparent and flash);
+   its angular stroke is drawn by .body::before below (under a see-through fill the stroke's
+   gradient, painted under the whole box, would show). */
+html.frosted .content { background: var(--color-window) padding-box; }
 html.frosted:not(.solid) .content { background: var(--frost-content) padding-box; }
-html.frosted:not(.solid) .body::before {
+html.frosted .body::before {
   content: ''; position: absolute; inset: 10px; z-index: 3; pointer-events: none;
   padding: 1px;
   border-radius: var(--radius-lg); corner-shape: superellipse(1.2);

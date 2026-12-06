@@ -6,6 +6,7 @@ mod applog;
 mod autostart;
 mod electron;
 mod flyout;
+mod frost;
 mod identity;
 mod install;
 mod lang;
@@ -187,7 +188,8 @@ fn theme_setting(app: &AppHandle) -> Option<Theme> {
 /// ui/styles.css). It needs the system backdrop API (Windows 11 build 22523 and later); older
 /// Windows keeps the solid window. When the window isn't active, or Settings > Personalization >
 /// Colors > Transparency effects is off, Windows shows a solid color in its place and the page
-/// goes back to its solid colors (html.solid, theme.js).
+/// goes back to its solid colors (html.solid, theme.js; the window's activation comes from
+/// frost.rs).
 pub(crate) fn frosted() -> bool {
     static FROSTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FROSTED.get_or_init(|| {
@@ -242,6 +244,11 @@ fn create_main_window(app: &AppHandle, show: bool) {
             .transparent(true)
             .effects(tauri::window::EffectsBuilder::new().effect(tauri::window::Effect::Acrylic).build())
             .initialization_script(FROSTED_FLAG)
+            .on_page_load(|_, payload| {
+                if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                    frost::page_loaded();
+                }
+            })
     } else {
         builder.background_color(window_color(theme == Some(Theme::Dark)))
     };
@@ -259,6 +266,9 @@ fn create_main_window(app: &AppHandle, show: bool) {
         }
     };
     apply_theme(app);
+    if frosted() {
+        frost::watch(app, &win);
+    }
     let h = app.clone();
     win.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
