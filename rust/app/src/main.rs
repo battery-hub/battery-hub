@@ -15,6 +15,7 @@ mod theme;
 mod toast;
 mod tray;
 mod updater;
+mod window_snap;
 mod winreg;
 
 use std::path::PathBuf;
@@ -208,10 +209,12 @@ fn create_main_window(app: &AppHandle, show: bool) {
         return;
     }
     let theme = theme_setting(app);
+    // The width snaps to whole device cards (window_snap.rs): it opens with three in a row.
+    let density = app.state::<Shared>().store.lock().unwrap().setting_str("density");
     let built = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title(identity::get().name.as_str())
-        .inner_size(1000.0, 880.0)
-        .min_inner_size(720.0, 500.0)
+        .inner_size(window_snap::opening_width(&density), 880.0)
+        .min_inner_size(window_snap::MIN_WIDTH, 500.0)
         .decorations(false)
         .shadow(true)
         .visible(false)
@@ -230,8 +233,24 @@ fn create_main_window(app: &AppHandle, show: bool) {
         }
     };
     apply_theme(app);
+    window_snap::install(&win);
+    // The opening size can land a fraction of a pixel off at some scales.
+    window_snap::resnap(&win);
     let h = app.clone();
     win.on_window_event(move |event| {
+        match event {
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(w) = h.get_webview_window(MAIN) {
+                    window_snap::resnap_later(&w);
+                }
+            }
+            WindowEvent::Resized(_) => {
+                if let Some(w) = h.get_webview_window(MAIN) {
+                    window_snap::resized(&w);
+                }
+            }
+            _ => {}
+        }
         if let WindowEvent::CloseRequested { api, .. } = event {
             let shared = h.state::<Shared>();
             if shared.quitting.load(Ordering::SeqCst) {
@@ -769,6 +788,15 @@ fn window_drag(window: tauri::WebviewWindow) {
     let _ = window.start_dragging();
 }
 
+/// design.js: the device cards' size and gap and the rest of the window's width, measured from
+/// the page's styles, for the window's width to snap to whole cards (window_snap.rs).
+#[tauri::command]
+fn window_grid(window: tauri::WebviewWindow, card: f64, gap: f64, chrome: f64) {
+    if window.label() == MAIN {
+        window_snap::set_grid(&window, card, gap, chrome);
+    }
+}
+
 #[tauri::command]
 fn window_toggle_maximize(window: tauri::WebviewWindow) {
     if window.is_maximized().unwrap_or(false) {
@@ -976,6 +1004,7 @@ fn main() {
             window_close,
             window_drag,
             window_toggle_maximize,
+            window_grid,
         ])
         .on_menu_event(|app, event| match event.id().as_ref() {
             tray::MENU_OPEN => tray_action(app, TrayAction::Open),

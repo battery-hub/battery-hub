@@ -21,6 +21,11 @@
 //    device goes back to Devices) works as before. Styles in styles.css ("pop-up").
 // 7. The Devices page's header holds [+ Add device] [Refresh] [gear]: the gear (Settings) is an
 //    icon with a tooltip; both open the same pop-ups.
+// 8. The window's width snaps to whole cards (the user's choice, 2026-12-06; window_snap.rs): the
+//    app is told the cards' size and gap (styles.css --card-size / --card-gap, smaller when
+//    compact) and how much of the window's width isn't the cards' row, once the settings are in
+//    (so a compact window isn't sent the detailed numbers first) and whenever the density or the
+//    window's scale changes them.
 (() => {
   const SVG = 'http://www.w3.org/2000/svg';
   const LOW = 20;
@@ -554,7 +559,57 @@
     return true;
   };
 
+  // ---------- the window snaps to whole cards ----------
+
+  let lastGrid = '';
+  // app.js applies the settings (the density among them) once they have loaded.
+  let settingsIn = false;
+  const reportGrid = () => {
+    const tauri = window.__TAURI__;
+    const content = document.querySelector('.content');
+    if (!settingsIn || !tauri || !tauri.core || !content) return;
+    const page = getComputedStyle(document.body);
+    const card = parseFloat(page.getPropertyValue('--card-size'));
+    const gap = parseFloat(page.getPropertyValue('--card-gap'));
+    // The row is as wide as the content area's inside (its scrollbar's space is always kept:
+    // styles.css), measured on an empty, invisible line there: in fractions of a pixel, as the
+    // window is at 125% and the like, and whichever page is showing.
+    let probe = content.querySelector(':scope > .grid-probe');
+    if (!probe) {
+      probe = document.createElement('div');
+      probe.className = 'grid-probe';
+      probe.setAttribute('aria-hidden', 'true');
+      probe.style.cssText = 'display:block;height:0;margin:0;padding:0;border:0;visibility:hidden;pointer-events:none';
+      content.appendChild(probe);
+    }
+    const inside = probe.getBoundingClientRect().width;
+    const chrome = document.documentElement.getBoundingClientRect().width - inside;
+    if (![card, gap, chrome].every(Number.isFinite) || card <= 0 || inside <= 0) return;
+    // As the app keeps them (window_snap.rs Grid::checked): to a quarter pixel, the margins up.
+    const key = [Math.round(card * 4), Math.round(gap * 4), Math.ceil(chrome * 4 - 1e-6)].join(' ');
+    if (key === lastGrid) return;
+    lastGrid = key;
+    tauri.core.invoke('window_grid', { card, gap, chrome }).catch(() => {});
+  };
+  const snapGrid = () => {
+    if (!wrap('applyClientSettings', () => { settingsIn = true; reportGrid(); })) settingsIn = true;
+    // Already applied before these hooks were in place.
+    if (typeof currentSettings !== 'undefined' && 'density' in currentSettings) settingsIn = true;
+    reportGrid();
+    // app.js sets body.density-compact from the settings.
+    new MutationObserver(reportGrid).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    window.addEventListener('load', reportGrid);
+    // At another scale (the window moved to another screen, or the screen's scale changed) the
+    // border and the scrollbar can come out a fraction wider or narrower (whole screen pixels).
+    window.addEventListener('resize', reportGrid);
+    const watchScale = () => {
+      matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener('change', () => { reportGrid(); watchScale(); }, { once: true });
+    };
+    watchScale();
+  };
+
   const install = () => {
+    snapGrid();
     popupNavigation();
     devicesButtons();
     wrap('applyReading', ([card, dev]) => {
