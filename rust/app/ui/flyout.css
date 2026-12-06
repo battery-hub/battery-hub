@@ -12,8 +12,9 @@
   --color-state-ok-plus: #89ffb4;
   --color-state-warn: #ffc046;
   --color-state-bad: #ff7372;
-  --radius-sm: 4px;
-  --radius-lg: 12px;
+  /* Figma 4 / 12 at 60% corner smoothing: 1.14 x with a superellipse(1.2) corner (styles.css). */
+  --radius-sm: 4.5px;
+  --radius-lg: 14px;
   --space-sm: 8px;
   --space-lg: 16px;
   color-scheme: dark;
@@ -48,7 +49,7 @@ body {
   padding: var(--space-lg);
   background: var(--color-surface);
   border: 1px solid var(--color-line);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-lg); corner-shape: superellipse(1.2);
   overflow: hidden;
 }
 /* Everything rises as the panel opens, rows settling one by one (see flyout.js). */
@@ -66,7 +67,7 @@ h1 { font-size: 15px; line-height: 20px; font-weight: 600; }
 button {
   width: 24px; height: 24px; margin-right: -4px;
   display: flex; align-items: center; justify-content: center;
-  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-muted);
+  border: 0; border-radius: var(--radius-sm); corner-shape: superellipse(1.2); background: transparent; color: var(--color-text-muted);
 }
 button:hover { background: var(--color-control); color: var(--color-text); }
 button svg { fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
