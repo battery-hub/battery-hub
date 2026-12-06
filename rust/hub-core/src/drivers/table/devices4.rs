@@ -475,7 +475,8 @@ pub(super) fn entries() -> Vec<Entry> {
         // driver (mouse.xyz) marks the VUK "old protocol"; its getOldBattery (read in a copy of that
         // driver's code): feature report 0 of 64 bytes, 00 02 8F <1 on the receiver, 0 on the cable>,
         // then the reply A1 02 8F .. <charging> <level> (with or without a byte before it). The
-        // collection is the one with the 64-byte feature report (0xFFFF here). Not confirmed on hardware.
+        // collection is the one with the 64-byte feature report (0xFFFF here). The receiver is confirmed by
+        // its owner (#375); the cable is not confirmed yet.
         g_wolves_vuk(&[0x3917], 1, false),
         g_wolves_vuk(&[0x3908], 0, true),
         // Delux M800 Pro / Kmart wireless mouse receiver and cable (fuyue521 misc_mice.cpp; OpenMouse's
