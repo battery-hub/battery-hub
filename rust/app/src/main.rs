@@ -6,7 +6,6 @@ mod applog;
 mod autostart;
 mod electron;
 mod flyout;
-mod frost;
 mod identity;
 mod install;
 mod lang;
@@ -182,27 +181,7 @@ fn theme_setting(app: &AppHandle) -> Option<Theme> {
     }
 }
 
-/// Windows 11's acrylic backdrop ("frosted glass") behind the main window: what is behind the
-/// window shows through, blurred and tinted dark or light with the theme (the user's choice,
-/// 2026-12-06). The page then paints its surfaces partly see-through (html.frosted in
-/// ui/styles.css). It needs the system backdrop API (Windows 11 build 22523 and later); older
-/// Windows keeps the solid window. When the window isn't active, or Settings > Personalization >
-/// Colors > Transparency effects is off, Windows shows a solid color in its place and the page
-/// goes back to its solid colors (html.solid, theme.js; the window's activation comes from
-/// frost.rs).
-pub(crate) fn frosted() -> bool {
-    static FROSTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FROSTED.get_or_init(|| {
-        let release = hub_core::support::diagnostics::windows_release();
-        release.split('.').nth(2).and_then(|b| b.parse::<u32>().ok()).is_some_and(|build| build >= 22523)
-    })
-}
-
-/// Tells the page (theme.js) to draw the see-through surfaces for the acrylic window.
-const FROSTED_FLAG: &str = "window.__BATTERY_HUB_FROSTED__ = true;";
-
-/// The design's sidebar color (the window's background before the page draws). Not used on the
-/// frosted window: an opaque window color would hide the acrylic.
+/// The design's sidebar color (the window's background before the page draws).
 fn window_color(dark: bool) -> tauri::window::Color {
     if dark {
         tauri::window::Color(0x1d, 0x1d, 0x1f, 0xff)
@@ -215,10 +194,8 @@ fn apply_theme(app: &AppHandle) {
     let theme = theme_setting(app);
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.set_theme(theme);
-        if !frosted() {
-            let dark = theme.or_else(|| w.theme().ok()) == Some(Theme::Dark);
-            let _ = w.set_background_color(Some(window_color(dark)));
-        }
+        let dark = theme.or_else(|| w.theme().ok()) == Some(Theme::Dark);
+        let _ = w.set_background_color(Some(window_color(dark)));
     }
     // The tray panel follows the same setting (Electron's nativeTheme covers every window).
     if let Some(w) = app.get_webview_window("flyout") {
@@ -231,28 +208,15 @@ fn create_main_window(app: &AppHandle, show: bool) {
         return;
     }
     let theme = theme_setting(app);
-    let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+    let built = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title(identity::get().name.as_str())
         .inner_size(1000.0, 880.0)
         .min_inner_size(720.0, 500.0)
         .decorations(false)
         .shadow(true)
         .visible(false)
-        .theme(theme);
-    let builder = if frosted() {
-        builder
-            .transparent(true)
-            .effects(tauri::window::EffectsBuilder::new().effect(tauri::window::Effect::Acrylic).build())
-            .initialization_script(FROSTED_FLAG)
-            .on_page_load(|_, payload| {
-                if payload.event() == tauri::webview::PageLoadEvent::Finished {
-                    frost::page_loaded();
-                }
-            })
-    } else {
-        builder.background_color(window_color(theme == Some(Theme::Dark)))
-    };
-    let built = builder
+        .theme(theme)
+        .background_color(window_color(theme == Some(Theme::Dark)))
         .initialization_script(BRIDGE)
         .initialization_script(theme::flags_script())
         .initialization_script(THEME)
@@ -266,9 +230,6 @@ fn create_main_window(app: &AppHandle, show: bool) {
         }
     };
     apply_theme(app);
-    if frosted() {
-        frost::watch(app, &win);
-    }
     let h = app.clone();
     win.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
