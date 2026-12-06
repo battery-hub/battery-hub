@@ -1,17 +1,19 @@
-//! The main window's width snaps to whole device cards (the user's choice, 2026-12-06): dragging a
-//! side moves it a whole card (and its gap) at a time, so the cards' row never ends in an empty
-//! strip, and the narrowest window holds exactly two cards. The height is free.
+//! The main window's width settles on whole device cards (the user's choice, 2026-12-06): a side
+//! follows the pointer smoothly while it is dragged, and when it is let go the window glides to the
+//! nearest width that holds whole cards (and their gaps), so the cards' row never ends in an empty
+//! strip; the narrowest holds exactly two cards. The height is free.
 //!
 //! The cards' size and gap, and the rest of the window's width (the margins, the content area's
 //! border and paddings, the scrollbar's space), come from the page (design.js measures them from
 //! ui/styles.css), so they are set in one place; until the page says, the app starts from the same
 //! numbers here (Grid::DETAILED / Grid::COMPACT).
 //!
-//! Windows sends WM_SIZING while a side is dragged, with the rectangle the window is about to take:
-//! the subclass below changes its width to the nearest whole-card width, rounding down instead when
-//! that would take it past the screen's edge. Maximized, minimized, full screen and Snap layouts keep
-//! the size Windows gives them; a change made meanwhile (the density, the scale) waits until the
-//! window is back to its own size.
+//! Windows tells the window when a drag of its sides starts and ends (WM_ENTERSIZEMOVE, WM_SIZING
+//! with the side being dragged, WM_EXITSIZEMOVE): at the end the subclass below glides the dragged
+//! side to the nearest whole-card width while the other side stays, rounding down instead when that
+//! would take it past the screen's edge. Maximized, minimized, full screen and Snap layouts keep the
+//! size Windows gives them; a change made meanwhile (the density, the scale) waits until the window
+//! is back to its own size.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -104,6 +106,11 @@ impl Grid {
 static GRID: Mutex<Grid> = Mutex::new(Grid::DETAILED);
 /// A resnap that had to wait: asked for while the window was maximized, minimized or snapped.
 static PENDING: AtomicBool = AtomicBool::new(false);
+/// A side of the window is being dragged, or the window is gliding to its whole-card width after
+/// one was: a resnap asked for meanwhile (the page's numbers changed) is left to the glide's end,
+/// which measures once more with the latest numbers.
+static DRAGGING: AtomicBool = AtomicBool::new(false);
+static GLIDING: AtomicBool = AtomicBool::new(false);
 
 fn grid() -> Grid {
     *GRID.lock().unwrap_or_else(|e| e.into_inner())
@@ -141,12 +148,15 @@ fn held(win: &WebviewWindow) -> bool {
     win.is_maximized().unwrap_or(false) || win.is_minimized().unwrap_or(false) || win.is_fullscreen().unwrap_or(false) || arranged(win)
 }
 
-/// Moves the window's width to the nearest whole-card width (no wider than its screen). The height
-/// and the left side stay. When Windows holds the window at a size of its own (held), it waits until
+/// Moves the window's width to the nearest whole-card width (no wider than its screen) at once. The
+/// height and the left side stay. When Windows holds the window at a size of its own (held), it waits until
 /// the window is back to its own size (resized). Not limited by the space left to the screen's edge,
 /// unlike a drag (room): this runs when the density or the scale changed, also while the window is
 /// being moved across screens, and must not take cards away from it.
 pub fn resnap(win: &WebviewWindow) {
+    if DRAGGING.load(Ordering::SeqCst) || GLIDING.load(Ordering::SeqCst) {
+        return;
+    }
     if held(win) {
         PENDING.store(true, Ordering::SeqCst);
         return;
@@ -181,22 +191,51 @@ pub fn resnap_later(win: &WebviewWindow) {
 
 #[cfg(windows)]
 mod imp {
+    use std::sync::atomic::Ordering;
+    use std::sync::Mutex;
+    use std::time::Instant;
+
     use tauri::WebviewWindow;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowPlacement, GetWindowRect, WINDOWPLACEMENT, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_LEFT,
-        WMSZ_TOP, WMSZ_TOPLEFT, WM_NCDESTROY, WM_SIZING,
+        GetClientRect, GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed, KillTimer, SetTimer, SetWindowPos,
+        SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, WINDOWPLACEMENT, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT,
+        WMSZ_RIGHT, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCDESTROY, WM_SIZING, WM_TIMER,
     };
 
+    use super::{Side, DRAGGING, GLIDING, PENDING};
     use crate::applog;
 
     /// Our subclass of the main window, next to tao's own.
     const SUBCLASS_ID: usize = 0x4248_534e;
+    /// The glide's timer on the main window.
+    const GLIDE_TIMER: usize = 0x4248_5347;
+    /// A frame of the glide, in milliseconds (Windows' timers come at its own pace, about 60 a
+    /// second; the glide goes by the clock, not by the frames).
+    const FRAME_MS: u32 = 10;
 
-    /// Snaps the main window's width while a side is dragged.
+    /// The side being dragged (WM_SIZING), until the drag ends.
+    static EDGE: Mutex<Side> = Mutex::new(Side::Neither);
+    /// The glide under way.
+    static GLIDE: Mutex<Option<Glide>> = Mutex::new(None);
+
+    #[derive(Clone, Copy)]
+    struct Glide {
+        /// The window's rectangle when the side was let go, and where it goes.
+        from: RECT,
+        to: RECT,
+        since: Instant,
+        side: Side,
+        /// The window's scale then, and its rectangle as the glide last left it: if either has
+        /// changed, something else moved or resized the window on the way.
+        dpi: u32,
+        last: RECT,
+    }
+
+    /// Follows the main window's resizing, to glide it to whole cards when a side is let go.
     pub fn install(win: &WebviewWindow) {
         let hwnd = match win.hwnd() {
             Ok(h) => h.0 as isize,
@@ -218,10 +257,10 @@ mod imp {
     /// Whether Snap arranged the window (half the screen, a Snap layout): its size then isn't its
     /// own, which Windows keeps as its "normal" size to go back to.
     pub fn arranged(win: &WebviewWindow) -> bool {
-        let Ok(h) = win.hwnd() else {
-            return false;
-        };
-        let hwnd = HWND(h.0 as _);
+        win.hwnd().map(|h| arranged_hwnd(HWND(h.0 as _))).unwrap_or(false)
+    }
+
+    fn arranged_hwnd(hwnd: HWND) -> bool {
         let mut place = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         let mut now = RECT::default();
         // SAFETY: plain queries of the window, into our own structures (`place` with its size set).
@@ -232,59 +271,173 @@ mod imp {
         (normal.right - normal.left) != (now.right - now.left) || (normal.bottom - normal.top) != (now.bottom - now.top)
     }
 
-    /// The rectangle the window is about to take while a side is dragged (WM_SIZING), with its
-    /// width moved to the nearest whole-card width; the dragged side moves, the other stays. Near
-    /// the screen's edge it rounds down rather than past the edge (where the pointer stops).
-    ///
-    /// SAFETY: `hwnd` is a live window; called on its thread.
-    unsafe fn snap_sizing(hwnd: HWND, edge: u32, rect: &mut RECT) {
-        // Dragging the top or the bottom changes only the height.
-        if edge == WMSZ_TOP || edge == WMSZ_BOTTOM {
-            return;
+    /// Maximized, minimized or arranged by Snap: Windows' size, not ours to change.
+    fn held(hwnd: HWND) -> bool {
+        // SAFETY: plain queries of the window.
+        let windows_size = unsafe { IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() };
+        windows_size || arranged_hwnd(hwnd)
+    }
+
+    fn side_of(edge: u32) -> Side {
+        match edge {
+            WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT => Side::Left,
+            WMSZ_RIGHT | WMSZ_TOPRIGHT | WMSZ_BOTTOMRIGHT => Side::Right,
+            // The top or the bottom: only the height changed.
+            _ => Side::Neither,
         }
+    }
+
+    fn rect_of(hwnd: HWND) -> Option<RECT> {
+        let mut r = RECT::default();
+        // SAFETY: plain query of the window, into our own rectangle.
+        unsafe { GetWindowRect(hwnd, &mut r) }.ok().map(|()| r)
+    }
+
+    fn dpi_of(hwnd: HWND) -> u32 {
+        // SAFETY: plain query of the window.
+        unsafe { GetDpiForWindow(hwnd) }
+    }
+
+    /// The window's rectangle now, and where it settles after `side` was dragged: the nearest
+    /// whole-card width, the dragged side moving and the other staying (super::settle).
+    fn target(hwnd: HWND, side: Side) -> Option<(RECT, RECT)> {
         let mut outer = RECT::default();
         let mut inner = RECT::default();
-        // SAFETY: plain queries of a live window, into our own rectangles.
+        // SAFETY: plain queries of the window, into our own rectangles.
         if unsafe { GetWindowRect(hwnd, &mut outer) }.is_err() || unsafe { GetClientRect(hwnd, &mut inner) }.is_err() {
-            return;
+            return None;
         }
         // The window's invisible resize borders (tao keeps them outside its inside area).
         let frame = ((outer.right - outer.left) - (inner.right - inner.left)).max(0);
-        // SAFETY: plain query of a live window.
-        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        let dpi = dpi_of(hwnd);
         let scale = if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 };
-        let from_left = edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT || edge == WMSZ_BOTTOMLEFT;
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         // SAFETY: plain queries; `info` is ours, with its size set.
         let on_monitor = unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) }.as_bool();
-        let (work, screen) = (info.rcWork, info.rcMonitor);
-        let max = on_monitor
-            .then(|| super::room(rect.left, rect.right, frame, (work.left, work.right), (screen.left, screen.right), from_left))
-            .flatten();
-        let inside = (rect.right - rect.left) - frame;
-        let width = super::grid().snap_px(inside, scale, max) + frame;
-        if from_left {
-            rect.left = rect.right - width;
-        } else {
-            rect.right = rect.left + width;
+        let monitor = on_monitor.then_some(((info.rcWork.left, info.rcWork.right), (info.rcMonitor.left, info.rcMonitor.right)));
+        let (left, right) = super::settle(outer.left, outer.right, frame, scale, monitor, side, &super::grid());
+        Some((outer, RECT { left, right, ..outer }))
+    }
+
+    fn place(hwnd: HWND, r: &RECT) {
+        // SAFETY: moves our own window, on its thread; no change to its order or focus.
+        let _ = unsafe {
+            SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
+        };
+    }
+
+    fn stop_glide(hwnd: HWND) {
+        *GLIDE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // SAFETY: our own timer on our own window (no harm if it isn't running).
+        let _ = unsafe { KillTimer(Some(hwnd), GLIDE_TIMER) };
+        GLIDING.store(false, Ordering::SeqCst);
+    }
+
+    /// A side was let go: glides the window to its whole-card width.
+    fn settle_after_drag(hwnd: HWND, side: Side) {
+        if held(hwnd) {
+            // A change the page asked for during the drag waits until the window is its own size.
+            PENDING.store(true, Ordering::SeqCst);
+            return;
+        }
+        let Some((from, to)) = target(hwnd, side) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        GLIDING.store(true, Ordering::SeqCst);
+        let glide = Glide { from, to, since: Instant::now(), side, dpi: dpi_of(hwnd), last: from };
+        *GLIDE.lock().unwrap_or_else(|e| e.into_inner()) = Some(glide);
+        // SAFETY: a timer on our own window; its WM_TIMER comes to the subclass below.
+        if unsafe { SetTimer(Some(hwnd), GLIDE_TIMER, FRAME_MS, None) } == 0 {
+            // No timer: straight there.
+            stop_glide(hwnd);
+            place(hwnd, &to);
+        }
+    }
+
+    /// The glide is over (or gives way): the window settles from where it is now, at once. The
+    /// page's numbers may have changed on the way (a resnap waited for the glide), or something
+    /// else moved the window (onto a screen of another scale, a shortcut): measured once more.
+    fn finish(hwnd: HWND, side: Side) {
+        stop_glide(hwnd);
+        if held(hwnd) {
+            // Maximized or minimized on the way: Windows' size; its own later.
+            PENDING.store(true, Ordering::SeqCst);
+            return;
+        }
+        if let Some((now, to)) = target(hwnd, side) {
+            if now != to {
+                place(hwnd, &to);
+            }
+        }
+    }
+
+    /// A frame of the glide (WM_TIMER). It only ever moves the window on from where it left it:
+    /// when anything else has moved or resized it meanwhile, or the frame took it onto a screen
+    /// of another scale (where tao resizes it for that scale), the glide gives way (finish).
+    fn glide_frame(hwnd: HWND) {
+        // (The lock is let go before stop_glide takes it again.)
+        let glide = *GLIDE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(g) = glide else {
+            stop_glide(hwnd);
+            return;
+        };
+        let Some(now) = rect_of(hwnd) else {
+            stop_glide(hwnd);
+            return;
+        };
+        if held(hwnd) || now != g.last || dpi_of(hwnd) != g.dpi {
+            finish(hwnd, g.side);
+            return;
+        }
+        let t = g.since.elapsed().as_secs_f64() / super::GLIDE_SECONDS;
+        let (left, right) = (super::eased(g.from.left, g.to.left, t), super::eased(g.from.right, g.to.right, t));
+        place(hwnd, &RECT { left, right, ..now });
+        if t >= 1.0 || dpi_of(hwnd) != g.dpi {
+            finish(hwnd, g.side);
+            return;
+        }
+        if let (Some(last), Some(cur)) = (rect_of(hwnd), GLIDE.lock().unwrap_or_else(|e| e.into_inner()).as_mut()) {
+            cur.last = last;
         }
     }
 
     unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
         match msg {
+            WM_ENTERSIZEMOVE => {
+                // A new drag (or a move) takes over from a glide still under way; the window still
+                // settles when it ends, even if only moved.
+                let gliding = GLIDE.lock().unwrap_or_else(|e| e.into_inner()).map(|g| g.side);
+                stop_glide(hwnd);
+                *EDGE.lock().unwrap_or_else(|e| e.into_inner()) = gliding.unwrap_or(Side::Neither);
+                DRAGGING.store(gliding.is_some(), Ordering::SeqCst);
+            }
             WM_SIZING => {
-                let rect = lparam.0 as *mut RECT;
-                if !rect.is_null() {
-                    // SAFETY: WM_SIZING's lparam is the sizing rectangle, ours to change until we
-                    // return; the window is live and this is its thread.
-                    unsafe { snap_sizing(hwnd, wparam.0 as u32, &mut *rect) };
+                // The drag follows the pointer; only the side is noted, for the end. The top or
+                // the bottom keeps a side already noted (from a glide this drag interrupted), so
+                // that side still finishes and the other stays.
+                let side = side_of(wparam.0 as u32);
+                if side != Side::Neither {
+                    *EDGE.lock().unwrap_or_else(|e| e.into_inner()) = side;
                 }
-                // SAFETY: passes the message on to tao's procedure (which leaves it to Windows).
-                let _ = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
-                // WM_SIZING: TRUE, the rectangle was changed.
-                return LRESULT(1);
+                DRAGGING.store(true, Ordering::SeqCst);
+            }
+            WM_EXITSIZEMOVE => {
+                if DRAGGING.load(Ordering::SeqCst) {
+                    let side = std::mem::replace(&mut *EDGE.lock().unwrap_or_else(|e| e.into_inner()), Side::Neither);
+                    settle_after_drag(hwnd, side);
+                    DRAGGING.store(false, Ordering::SeqCst);
+                }
+            }
+            WM_TIMER if wparam.0 == GLIDE_TIMER => {
+                glide_frame(hwnd);
+                return LRESULT(0);
             }
             WM_NCDESTROY => {
+                stop_glide(hwnd);
+                DRAGGING.store(false, Ordering::SeqCst);
                 // The window is freed (hidden for a while) or the app quits; a new one installs again.
                 // SAFETY: removing our own subclass from the window it was set on.
                 let _ = unsafe { RemoveWindowSubclass(hwnd, Some(subclass), SUBCLASS_ID) };
@@ -298,7 +451,7 @@ mod imp {
 #[cfg(windows)]
 pub use imp::{arranged, install};
 
-/// Elsewhere the window resizes freely; only its width at a density change snaps (resnap).
+/// Elsewhere the window resizes freely; only its width at a density change settles (resnap).
 #[cfg(not(windows))]
 pub fn install(_win: &WebviewWindow) {}
 #[cfg(not(windows))]
@@ -306,10 +459,55 @@ fn arranged(_win: &WebviewWindow) -> bool {
     false
 }
 
-/// The widest (physical, inside) the window may get while one side is dragged: up to the work
-/// area's edge on the dragged side (the screen's edge, or a taskbar along it) while that side is
-/// still on this screen, so near the edge the width rounds down rather than past it (where the
-/// pointer stops); no limit once the side has been dragged onto another screen. `left` / `right`
+/// The side of the window that was dragged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Side {
+    Left,
+    Right,
+    /// The top or the bottom (only the height changed).
+    Neither,
+}
+
+/// How long the window takes to glide to its whole-card width once a side is let go.
+#[cfg_attr(not(windows), allow(dead_code))]
+const GLIDE_SECONDS: f64 = 0.18;
+
+/// Where the window's left and right sides (its rectangle, with its invisible resize borders,
+/// `frame` in all) settle once `side` was let go: the nearest whole-card width (Grid::snap_px),
+/// the dragged side moving and the other staying; the left side stays when only the height was
+/// dragged. Near the screen's edge on the dragged side it rounds down rather than past the edge
+/// (room); otherwise no wider than the work area. `monitor` is its screen's work area and the
+/// whole screen, left and right.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn settle(left: i32, right: i32, frame: i32, scale: f64, monitor: Option<((i32, i32), (i32, i32))>, side: Side, g: &Grid) -> (i32, i32) {
+    let inside = right - left - frame;
+    let max = monitor.and_then(|(work, screen)| match side {
+        Side::Left => room(left, right, frame, work, screen, true),
+        Side::Right => room(left, right, frame, work, screen, false),
+        Side::Neither => Some(work.1 - work.0),
+    });
+    let width = g.snap_px(inside, scale, max) + frame;
+    if side == Side::Left {
+        (right - width, right)
+    } else {
+        (left, left + width)
+    }
+}
+
+/// A side's place `t` of the way through the glide (0 to 1): fast at first, easing in to its
+/// place (a cubic ease-out), never past it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn eased(from: i32, to: i32, t: f64) -> i32 {
+    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
+    let e = 1.0 - (1.0 - t).powi(3);
+    from + (f64::from(to - from) * e).round() as i32
+}
+
+/// The widest (physical, inside) the window may settle at after one side was dragged: up to the
+/// work area's edge on the dragged side (the screen's edge, or a taskbar along it) while that side
+/// is still on this screen, so near the edge the width rounds down rather than past it (where the
+/// pointer stopped); no limit once the side has been dragged onto another screen. `left` / `right`
 /// are the window's rectangle with its invisible resize borders (`frame` in all, half on each
 /// side); `work` is its screen's work area and `screen` the whole screen, left and right.
 fn room(left: i32, right: i32, frame: i32, work: (i32, i32), screen: (i32, i32), from_left: bool) -> Option<i32> {
@@ -405,6 +603,47 @@ mod tests {
         assert_eq!(g.snap_px(1880 - 900, 1.0, max), 822);
         // And along the left side (work area from 48): the left side dragged over it.
         assert_eq!(room(20 - 8, 1000 + 8, frame, (48, 1920), (0, 1920), true), Some(952));
+    }
+
+    #[test]
+    fn settles_on_the_dragged_side() {
+        let g = Grid::DETAILED;
+        let frame = 16;
+        let screen = Some(((0, 1920), (0, 1920)));
+        // The user's recording: 720 inside, let go; three cards are nearer than two.
+        let (l, r) = (200 - 8, 200 + 720 + 8);
+        assert_eq!(settle(l, r, frame, 1.0, screen, Side::Right, &g), (l, l + 822 + frame));
+        // The left side dragged: the right side stays.
+        assert_eq!(settle(l, r, frame, 1.0, screen, Side::Left, &g), (r - 822 - frame, r));
+        // Only the height dragged: the left side stays.
+        assert_eq!(settle(l, r, frame, 1.0, screen, Side::Neither, &g), (l, l + 822 + frame));
+        // Already whole: stays put.
+        let r = l + 566 + frame;
+        assert_eq!(settle(l, r, frame, 1.0, screen, Side::Right, &g), (l, r));
+        // Let go at the screen's right edge, nearer four cards: three, inside the screen.
+        let (l, r) = (900 - 8, 1919 + 8);
+        assert_eq!(settle(l, r, frame, 1.0, screen, Side::Right, &g), (l, l + 822 + frame));
+        // At 125%: physical pixels, rounded up.
+        let (l, r) = (0, 900 + 20);
+        let w = (822.0f64 * 1.25 - 1e-6).ceil() as i32;
+        assert_eq!(settle(l, r, 20, 1.25, None, Side::Right, &g), (0, w + 20));
+    }
+
+    #[test]
+    fn glides_without_overshooting() {
+        assert_eq!(eased(100, 300, 0.0), 100);
+        assert_eq!(eased(100, 300, 1.0), 300);
+        assert_eq!(eased(100, 300, 2.0), 300);
+        assert_eq!(eased(300, 100, 1.0), 100);
+        assert_eq!(eased(100, 300, f64::NAN), 300);
+        let mut last = 100;
+        for i in 0..=20 {
+            let x = eased(100, 300, f64::from(i) / 20.0);
+            assert!(x >= last && x <= 300);
+            last = x;
+        }
+        // Fast at first: past half way in the first third.
+        assert!(eased(0, 1000, 1.0 / 3.0) > 500);
     }
 
     #[test]

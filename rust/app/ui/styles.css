@@ -52,7 +52,7 @@
   --titlebar-height: 38px;
   --sheet-width: 400px;
   /* The device cards' size and the space between them (Figma "Device grid" 13:1062; compact: the
-     density setting, at the end). The window's width snaps to whole cards from these (design.js
+     density setting, at the end). The window's width settles on whole cards from these (design.js
      tells the app; window_snap.rs). */
   --card-size: 240px;
   --card-gap: var(--space-lg);
@@ -187,7 +187,7 @@ button { font: inherit; color: inherit; }
 
 /* The scrollbar's 10 px are always kept (scrollbar-gutter), taken from the padding on its side (the
    end: the right, the left in Hebrew, where the scrollbar moves), so the cards sit 24 px from both
-   edges and the row keeps its width when the list starts to scroll: the window snaps to exactly
+   edges and the row keeps its width when the list starts to scroll: the window settles on exactly
    whole cards (window_snap.rs), and a scrollbar coming in would otherwise push the last card of
    every row down. */
 .content {
@@ -262,7 +262,7 @@ button { font: inherit; color: inherit; }
 /* Cards keep Figma's size, 240 x 240, at any window width (the user's choice, 2026-12-06): the
    columns don't stretch to fill the row (they used to, so a card got wider but not taller and
    turned into a rectangle); what is left of the row stays empty at its end, as in Figma
-   "Device grid" 13:1062 (240 wide, 16 apart). The window's width snaps to whole cards
+   "Device grid" 13:1062 (240 wide, 16 apart). The window's width settles on whole cards
    (window_snap.rs), so no empty strip is left at the end of the row. */
 .device-grid { display: grid; grid-template-columns: repeat(auto-fill, var(--card-size)); align-items: start; gap: var(--card-gap); }
 .device-card {

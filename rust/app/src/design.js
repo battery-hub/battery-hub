@@ -21,7 +21,7 @@
 //    device goes back to Devices) works as before. Styles in styles.css ("pop-up").
 // 7. The Devices page's header holds [+ Add device] [Refresh] [gear]: the gear (Settings) is an
 //    icon with a tooltip; both open the same pop-ups.
-// 8. The window's width snaps to whole cards (the user's choice, 2026-12-06; window_snap.rs): the
+// 8. The window's width settles on whole cards (the user's choice, 2026-12-06; window_snap.rs): the
 //    app is told the cards' size and gap (styles.css --card-size / --card-gap, smaller when
 //    compact) and how much of the window's width isn't the cards' row, once the settings are in
 //    (so a compact window isn't sent the detailed numbers first) and whenever the density or the

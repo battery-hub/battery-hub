@@ -209,7 +209,7 @@ fn create_main_window(app: &AppHandle, show: bool) {
         return;
     }
     let theme = theme_setting(app);
-    // The width snaps to whole device cards (window_snap.rs): it opens with three in a row.
+    // The width settles on whole device cards (window_snap.rs): it opens with three in a row.
     let density = app.state::<Shared>().store.lock().unwrap().setting_str("density");
     let built = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title(identity::get().name.as_str())
