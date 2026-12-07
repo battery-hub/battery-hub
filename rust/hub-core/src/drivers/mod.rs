@@ -43,6 +43,7 @@ pub mod pulse3d;
 pub mod rapoo;
 pub mod razer;
 pub mod razer_devices;
+pub mod rog_omni;
 pub mod sinowealth;
 pub mod table;
 pub mod tabled;
@@ -111,6 +112,7 @@ pub static KNOWN: &[&dyn Driver] = &[
     &turtle_beach::TurtleBeach,
     &corsair_nxp::CorsairNxp,
     &atk_holtek::AtkHoltek,
+    &rog_omni::RogOmni,
     &tabled::Tabled,
     &audeze::Audeze,
     &barracuda_x::BarracudaX,
@@ -146,7 +148,7 @@ mod tests {
             ids,
             [
                 "atk-serial", "kraken-serial", "compx", "kysona", "mchose", "mchose-mouse", "sinowealth", "beken",
-                "bitmouse", "yjx", "cherry", "akko", "rapoo", "gearhub", "bytech", "bloody", "darmoshark", "zowie", "turtle-beach", "corsair-nxp", "atkHoltek",
+                "bitmouse", "yjx", "cherry", "akko", "rapoo", "gearhub", "bytech", "bloody", "darmoshark", "zowie", "turtle-beach", "corsair-nxp", "atkHoltek", "rog-omni",
                 "tabled", "audeze", "barracuda-x", "logitech-f2", "pulse3d", "razer", "inzone", "playstation",
                 "nintendo", "controllers", "elecom", "hidpp"
             ]

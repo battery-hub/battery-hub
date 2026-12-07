@@ -89,8 +89,10 @@ const OTHER_BRANDS: [&str; 11] = [
 /// checked against VSG's own software from 10 to 100%) and 25a7:fa07, the Redragon M913's receiver,
 /// which dokutan/mouse_m908 reads as 0-10. fa07 and fa08 are the Redragon M901P-KS's receiver and
 /// cable: Redragon's own software for it (OemDrv, read 2026-12-01) takes only levels 0-10 there and
-/// shows them x10.
-const TENTHS_RECEIVERS: [u16; 3] = [0xfa3f, 0xfa07, 0xfa08];
+/// shows them x10. 0xfa4a: Ardor Gaming Renegade (issue #406); its owner on BatteryTray
+/// (qu1ncky/BatteryTray #18) captured 09 04 00 00 00 02 07 .. 3F while Ardor's own utility showed
+/// 70 %, the frame in #406's scan.
+const TENTHS_RECEIVERS: [u16; 4] = [0xfa3f, 0xfa07, 0xfa08, 0xfa4a];
 
 /// Some receivers in this family, such as 25a7:fa07 (Redragon M901P-KS, issue #92) and 25a7:fa7c
 /// (AJAZZ AJ199, issue #196), have report 8 only as a 17-byte feature report, so the command
@@ -760,6 +762,17 @@ mod tests {
 
     fn detected(d: &LogicalDevice) -> Option<&'static str> {
         detect(d).map(|x| x.id())
+    }
+
+    // test/check-1203 'Ardor Gaming Renegade 25a7:fa4a (#406): the receiver counts in tens, 07 = 70 %'
+    #[test]
+    fn ardor_gaming_renegade_counts_in_tens() {
+        let renegade = test_device(0x25a7, 0xfa4a, "Compx 2.4G Wireless Receiver", &[(0xff02, 0x02), (0xff04, 0x02), (0xff01, 0)]);
+        assert!(reads_tenths(&renegade));
+        // #406's scan, as BatteryTray #18's owner captured it with Ardor's utility at 70 %.
+        let frame = [0x09, 0x04, 0x00, 0x00, 0x00, 0x02, 0x07, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0x3f];
+        assert_eq!(parse_frame(&frame, true).unwrap().capacity, 70);
+        assert_eq!(detected(&renegade), Some("kysona"));
     }
 
     // test/check-1205.test.js on upgrade-electron.

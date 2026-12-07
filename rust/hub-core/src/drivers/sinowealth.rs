@@ -33,7 +33,23 @@ pub struct Sinowealth;
 /// Glorious's vendor id. Used by the cable identities (cable.js).
 pub const GLORIOUS: u16 = 0x258a;
 /// Each Glorious model's ids as `[wired, wireless]`: the cable id first, which cable.js relies on.
-pub static GLORIOUS_MODELS: &[&[u16]] = &[&[0x2011, 0x2022], &[0x2013, 0x2024], &[0x2012, 0x2023], &[0x2014, 0x2025]];
+/// Model O 2 PRO and D 2 PRO (1K and 4K/8K) and Series 2 PRO (issue #423): Glorious CORE's
+/// MouseV2Pro handler sends the same 02 02 00 83 read on the 0xFFFF collection of interface 2, the
+/// reply the same (A1 ok, A4 mouse not found, byte 7 charging, byte 8 level), as three projects
+/// decoded it from CORE (OpenMouse mouse-protocol with a USBPcap of CORE on a wired 201B:
+/// A1 00 02 02 00 83 00 64; wheelguard; glorious-web-launcher's copy of CORE's device table). CORE
+/// itself not read. Not confirmed on hardware.
+pub static GLORIOUS_MODELS: &[&[u16]] = &[
+    &[0x2011, 0x2022],
+    &[0x2013, 0x2024],
+    &[0x2012, 0x2023],
+    &[0x2014, 0x2025],
+    &[0x201b, 0x2035],
+    &[0x201c, 0x2036],
+    &[0x2019, 0x2033],
+    &[0x201a, 0x2034],
+    &[0x201d, 0x2039],
+];
 
 /// Read when they show the 0xFFA0 + 0xFFFF layout: LAMZU (0x373E), LAMZU's second vendor id
 /// 0x37B0 (TACHI, INCA, Maya, PARO, THORN, Atlantis OG and Mini; read the same way in LAMZU's web
@@ -261,6 +277,12 @@ mod tests {
 
         let device = dev(0x258a, 0x2023, &[(0xffa0, 1, 1), (0xffff, 1, 2)]);
         assert_eq!(detect(&device).map(|d| d.id()), Some("sinowealth"));
+        // Model O 2 PRO 4K/8K receiver (#423): its scan's collections; the read goes to ffff on interface 2
+        let o2 = dev(0x258a, 0x2035, &[(1, 2, 0), (0xffff, 0, 2), (0xffa0, 1, 1), (0xffff, 1, 3)]);
+        assert_eq!(detect(&o2).map(|d| d.id()), Some("sinowealth"));
+        assert_eq!(channels_of(&o2)[0].path_str(), "p1");
+        // CORE's answer on a wired 201B (OpenMouse capture): A1 00 02 02 00 83 00 64
+        assert_eq!(parse_reply(&[0, 0xa1, 0, 2, 2, 0, 0x83, 0, 0x64], true, 0), level(100, false));
         let layout = [(1, 2, -1), (0xffa0, 1, -1), (0xffff, 1, -1), (0xffff, 0, -1)];
         assert_eq!(detect(&dev(0x373e, 0x001e, &layout)).map(|d| d.id()), Some("sinowealth")); // LAMZU Maya X 8K
         assert_eq!(detect(&dev(0x2023, 0xf013, &layout)).map(|d| d.id()), Some("sinowealth")); // MCHOSE A5 2.4G
@@ -330,8 +352,24 @@ mod tests {
         // cable.test.js: 258a:2011 is the cable, and 258a:2022 is the same model.
         assert_eq!(GLORIOUS, 0x258a);
         let pairs: Vec<Vec<u16>> = GLORIOUS_MODELS.iter().map(|pair| pair.to_vec()).collect();
-        assert_eq!(pairs, [[0x2011, 0x2022], [0x2013, 0x2024], [0x2012, 0x2023], [0x2014, 0x2025]]);
+        assert_eq!(
+            pairs,
+            [
+                [0x2011, 0x2022],
+                [0x2013, 0x2024],
+                [0x2012, 0x2023],
+                [0x2014, 0x2025],
+                [0x201b, 0x2035],
+                [0x201c, 0x2036],
+                [0x2019, 0x2033],
+                [0x201a, 0x2034],
+                [0x201d, 0x2039],
+            ]
+        );
         let index = |pid: u16| GLORIOUS_MODELS.iter().position(|pair| pair.contains(&pid));
+        // the 2 PRO mice (#423): each receiver is the same model as its cable
+        assert_eq!(index(0x2035), index(0x201b));
+        assert!(is_wired(&dev(0x258a, 0x201d, &[])) && !is_wired(&dev(0x258a, 0x2039, &[])));
         assert_eq!(index(0x2011), Some(0));
         assert_eq!(index(0x2022), index(0x2011));
         assert_eq!(GLORIOUS_MODELS[0][0], 0x2011);

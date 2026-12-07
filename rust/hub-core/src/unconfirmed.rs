@@ -11,7 +11,7 @@ pub const IDS: &[&str] = &[
     "04a5:800a", // BenQ ZOWIE DW mice 4K receiver (README, CHANGELOG, zowie.js)
     "04a5:800d", // BenQ ZOWIE EC-DW cable (README, CHANGELOG, zowie.js)
     "056d:c077", // EWEADN DK87/DK68/DK75/T75 receiver (README, CHANGELOG, table.js)
-    "05ac:024f", // AJAZZ AF82 2.4G dongle (CHANGELOG, table.js)
+    "05ac:024f", // AULA S75 Pro on its 2.4G dongle (#81, table.js); the AJAZZ AF82 on this id is confirmed
     "03f0:0ac1", // HyperX Cloud Flight 2 Wireless (#150, table.js)
     "046d:0b39", // Logitech G321 LIGHTSPEED receiver (#84, table.js)
     "0b05:1949", // ASUS ROG Strix Impact II Wireless (README, CHANGELOG, table.js)
@@ -29,8 +29,8 @@ pub const IDS: &[&str] = &[
     "1038:225d", // SteelSeries Arctis Nova Pro Wireless (table.js 'Not confirmed on hardware here'; unsure, README may list plain)
     "10f5:5002", // Turtle Beach Burst II Air cable (README, CHANGELOG, turtle-beach.js)
     "10f5:5004", // Turtle Beach Burst II Air receiver (README, CHANGELOG, turtle-beach.js)
-    "1532:00a4", // Razer Mouse Dock Pro (README, CHANGELOG, razer-devices.js)
     "1532:052c", // Razer Kraken V3 Pro
+    "1532:051e", // Razer Nari Essential dongle (#412, table.js)
     "1532:0536", // Razer Barracuda X (2021) 2.4 GHz dongle (README, CHANGELOG, table.js)
     "1532:0550", // Razer Barracuda X (2022) dongles, own request (CHANGELOG 'not confirmed here yet', barracuda-x.js; unsure, README lists it plain)
     "1532:0552", // Razer Barracuda X (2022) dongles, own request (CHANGELOG 'not confirmed here yet', barracuda-x.js; unsure, README lists it plain)
@@ -51,8 +51,20 @@ pub const IDS: &[&str] = &[
     "1b1c:1b50", // CORSAIR K63 Wireless receiver (README, CHANGELOG, corsair-nxp.js)
     "24ae:14a1", // Rapoo VT0 Air MAX dongle (#388, rapoo.js)
     "24ae:46a1", // Rapoo VT0 Air MAX on its cable (#388, rapoo.js)
+    "24ae:186a", // Rapoo MT760PRO NearLink receiver (#413, rapoo.js BB frame)
+    "258a:2033", // Glorious Model O 2 PRO 1K receiver (#423, sinowealth.js)
+    "258a:2034", // Glorious Model D 2 PRO 1K receiver (#423, sinowealth.js)
+    "258a:2035", // Glorious Model O 2 PRO 4K/8K receiver (#423, sinowealth.js)
+    "258a:2036", // Glorious Model D 2 PRO 4K/8K receiver (#423, sinowealth.js)
+    "258a:2039", // Glorious Series 2 PRO receiver (#423, sinowealth.js)
+    "258a:2019", // Glorious Model O 2 PRO 1K cable (#423, sinowealth.js)
+    "258a:201a", // Glorious Model D 2 PRO 1K cable (#423, sinowealth.js)
+    "258a:201b", // Glorious Model O 2 PRO 4K/8K cable (#423, sinowealth.js)
+    "258a:201c", // Glorious Model D 2 PRO 4K/8K cable (#423, sinowealth.js)
+    "258a:201d", // Glorious Series 2 PRO cable (#423, sinowealth.js)
     "260d:1174", // DAREU A950 Air (#392, kysona.js since 2.0.10)
     "260d:1175", // DAREU A950 Air receiver (#392, kysona.js)
+    "25a7:fa4a", // Ardor Gaming Renegade receiver (#406, kysona.js tenths)
     "25a7:fa07", // Redragon M901P-KS receiver/cable (CHANGELOG 2.0.11 'not confirmed yet', ledger; README no longer marks it; unsure)
     "25a7:fa08", // Redragon M901P-KS receiver/cable (CHANGELOG 2.0.11 'not confirmed yet', ledger; README no longer marks it; unsure)
     "33e4:3908", // G-Wolves VUK cable (README, CHANGELOG, table.js)
@@ -145,6 +157,6 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 79);
+        assert_eq!(IDS.len(), 91);
     }
 }

@@ -45,6 +45,8 @@ fn explicit(id: &str) -> Option<Family> {
         "373b:1203" => fam("family:ATK N9 Ultra", Some(true), false),
         // IO Nova SE on its cable (beken.js); its receiver is one of the Xenta ones
         "1d57:2015" => fam("beken:1d57", Some(true), false),
+        // ASUS ROG OMNI receiver (rog_omni.rs); the ASUS mice on their cable name it as their family in the table
+        "0b05:1ace" => fam("family:ASUS ROG OMNI receiver", Some(false), false),
         _ => return None,
     })
 }
@@ -166,6 +168,27 @@ mod tests {
         let f = family_of(0x3554, 0xf58a, "VXE", Some("kysona")).unwrap();
         assert_eq!(f, fam("kysona:3554", None, false));
         assert!(family_of(0x1234, 1, "", Some("playstation")).is_none());
+        // test/protocols.test.js 'ASUS ROG OMNI receiver reads the mouse ...': the receiver is the
+        // family the ASUS mice on their cable name
+        assert_eq!(family_of(0x0b05, 0x1ace, "", Some("rog-omni")), Some(fam("family:ASUS ROG OMNI receiver", Some(false), false)));
+        assert_eq!(family_of(0x0b05, 0x1b63, "", Some("tabled")).map(|f| f.key).as_deref(), Some("family:ASUS ROG OMNI receiver"));
+    }
+
+    // test/cable.test.js 'every "(cable)" entry in the table has a wireless partner in its family'
+    #[test]
+    fn every_cable_entry_in_the_table_has_a_wireless_partner_in_its_family() {
+        let key = |e: &table::Entry| family_of(e.vendor_id, e.product_ids[0], "", Some("tabled")).map(|f| f.key);
+        let darmoshark = family_of(0x1915, 0xff10, "", Some("darmoshark")).map(|f| f.key); // its receiver has a driver of its own
+        let omni = family_of(0x0b05, 0x1ace, "", Some("rog-omni")).map(|f| f.key); // so has the ROG OMNI receiver
+        let all = table::devices();
+        let lonely: Vec<&str> = all
+            .iter()
+            .filter(|e| e.wired)
+            .filter(|e| !all.iter().any(|o| !o.wired && key(o) == key(e)))
+            .filter(|e| key(e) != darmoshark && key(e) != omni)
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(lonely, Vec::<&str>::new());
     }
 
     #[test]

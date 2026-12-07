@@ -337,6 +337,35 @@ pub(super) fn entries() -> Vec<Entry> {
             )],
             ..Entry::new("Razer BlackShark V2 Pro (2020), Nari, Barracuda X (2021)", "headset", 0x1532, &[0x0528, 0x051c, 0x0536])
         },
+        // Razer Nari Essential dongle 1532:051e (issue #412; headset 051f). Synapse's device bundles register
+        // 051A, 051C and 051E as the same AudioAvneraDevice (A1mAssist/OpenSynapse, RazerAvnera65Protocol.cs,
+        // from Synapse 4's module): the Nari's request, reply FF 0F 05 FE 12 04 1F 08 05. Synapse shows byte 14
+        // (in steps 100/80/50/30/10; TaskbarVitals and ferloom razer_nari.rs read it too), not the millivolts,
+        // so that is the level here; millivolts are the fallback. Owner's scan has the Nari's collections.
+        // Not confirmed on hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
+            steps: vec![avnera_step(
+                &[0xff, 0x0a, 0x00, 0xfd, 0x04, 0x12, 0xf1, 0x02, 0x05],
+                |f, _, _| {
+                    if f.len() < 15 || f[0] != 0xff || f[1] != 0x0f || f[3] != 0xfe {
+                        return None;
+                    }
+                    let mv = (u32::from(f[12]) << 8) | u32::from(f[13]);
+                    if mv == 0 {
+                        return Some(OFFLINE);
+                    }
+                    if f[11] == 0x06 {
+                        return Some(Fields::new(100, false).with_voltage(mv).into());
+                    }
+                    let level = if (1..=100).contains(&f[14]) { f[14] } else { from_voltage(f64::from(mv), &LI_ION) };
+                    Some(Fields::new(level, f[11] == 0x09).with_voltage(mv).into())
+                },
+                100,
+                5,
+            )],
+            ..Entry::new("Razer Nari Essential", "headset", 0x1532, &[0x051e])
+        },
         // Razer BlackShark V3 X HyperSpeed, dongle and cable (HaloBattery blackshark_v3x.py, #280 on
         // hardware; everyoneexe/blackshark-linux PROTOCOL.md): feature report 7 on 0xFF82 only, XOR
         // of bytes 3-60 in byte 62. Command 0x80 is the level, 0x84 charging; byte 1 = 0x01 means
@@ -635,7 +664,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 45);
+        assert_eq!(mine.len(), 46);
         for e in &mine {
             for &p in &e.product_ids {
                 let d = test_device(e.vendor_id, p, "", &[]);
@@ -720,15 +749,17 @@ mod tests {
             "SKN Ultra-Link 8K",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[43], "Lenovo Wireless VoIP Headset");
-        assert_eq!(names[44], "Logitech G321");
+        assert_eq!(names[44], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[45], "Logitech G321");
+        let nari = names.iter().position(|n| *n == "Razer Nari Essential").unwrap();
+        assert_eq!(names[nari - 1], "Razer BlackShark V2 Pro (2020), Nari, Barracuda X (2021)", "table.js puts it right after");
         let wired: Vec<&str> = mine.iter().filter(|e| e.wired).map(|e| e.name.as_str()).collect();
         assert_eq!(wired, ["HECATE G5 Max (cable)", "AJAZZ AJ159 NearLink (cable)", "Corsair HS80 RGB, Virtuoso XT (cable)", "Corsair SABRE v3 PRO (cable)", "ASUS ROG Strix Go 2.4 (cable)"]);
         assert!(mine.iter().all(|e| e.wake.is_some() == e.name.starts_with("HECATE")));
         assert_eq!(entry(0x1b1c, 0x0a62).family.as_deref(), Some("Corsair HS80 RGB, Virtuoso XT"));
         assert_eq!(entry(0x35bb, 0xa211).family.as_deref(), Some("HECATE G5 Max"));
         let kinds = |k: &str| mine.iter().filter(|e| e.kind == k).count();
-        assert_eq!((kinds("mouse"), kinds("headset")), (9, 34));
+        assert_eq!((kinds("mouse"), kinds("headset")), (9, 35));
         // the step options the JS sets
         let s = &entry(0x1532, 0x0528).steps[0];
         assert_eq!((s.via, s.report_id, s.length, s.wait_ms, s.tries), (Via::Feature, 0xff, 64, Some(100), Some(5)));
@@ -1126,6 +1157,35 @@ mod tests {
         assert_eq!(parse(s, &reply(0x06, 3800)), fields(100, false, 3800));
         assert_eq!(parse(s, &reply(0x09, 3755)), fields(46, true, 3755));
         assert_eq!(parse(s, &reply(0x01, 3000)), fields(0, false, 3000));
+    }
+
+    // test/check-1203 'Razer Nari Essential 1532:051e (#412): the level Synapse shows (byte 14), millivolts as fallback'
+    #[test]
+    fn razer_nari_essential_reads_byte_14_millivolts_as_fallback() {
+        let d = test_device(0x1532, 0x051e, "Razer Hid Interface", &[(0xff00, 0x01)]);
+        let e = find(&d).unwrap();
+        assert_eq!(e.name, "Razer Nari Essential");
+        let s = &e.steps[0];
+        assert_eq!(s.via, Via::Feature);
+        assert_eq!(&request(s)[..9], &[0xff, 0x0a, 0x00, 0xfd, 0x04, 0x12, 0xf1, 0x02, 0x05]);
+        // Modzeleczek/RazerNariBatteryLevel's Synapse capture (64 bytes, zero-padded): 3552 mV, byte 14 = 30.
+        let reply = frame(&[0xff, 0x0f, 0x05, 0xfe, 0x12, 0x04, 0x1f, 0x08, 0x05, 0x03, 0x05, 0x02, 0x0d, 0xe0, 0x1e]);
+        assert_eq!(parse(s, &reply), fields(30, false, 3552));
+        let mut off = reply.clone();
+        off[12] = 0;
+        off[13] = 0;
+        assert_eq!(parse(s, &off), Some(OFFLINE));
+        // byte 14 out of range: the millivolts; charge complete: 100
+        let mut no_level = reply.clone();
+        no_level[14] = 0;
+        assert_eq!(parse(s, &no_level), fields(from_voltage(3552.0, &LI_ION), false, 3552));
+        let mut full = reply.clone();
+        full[11] = 0x06;
+        assert_eq!(parse(s, &full), fields(100, false, 3552));
+        let mut charging = reply;
+        charging[11] = 0x09;
+        assert_eq!(parse(s, &charging), fields(30, true, 3552));
+        assert_eq!(parse(s, &frame(&[0xff, 0x0f, 0x05, 0xfe])[..14]), None, "too short");
     }
 
     // test/headsets-2026-11-27.test.js 'Razer BlackShark V3 X: feature report 7, checksum over bytes 3-60'

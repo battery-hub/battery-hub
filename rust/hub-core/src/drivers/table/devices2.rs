@@ -20,6 +20,12 @@ fn aula_20_01_capped(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<P
     (f.len() >= 4 && f[0] == 0x20 && f[1] == 0x01 && f[2] == 0x00 && f[3] >= 1).then(|| Part::level(f[3].min(100)))
 }
 
+/// table.js `aj179Battery`: the AJ179 V2 receiver 249A:5C2F reply: 10 .. byte 12 bit 0 = charging,
+/// byte 13 = percent.
+fn aj179_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    (f.len() >= 15 && f[0] == 0x10 && (1..=100).contains(&f[13])).then(|| Part::new(f[13], f[12] & 1 == 1))
+}
+
 /// The AK820 Pro's 20 01 00 <level> answer: level 0 is what its dongle gives (also to AJAZZ's own
 /// app), said as it is; above 100 counts as 100.
 fn ak820_pro_level(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
@@ -176,16 +182,11 @@ pub(super) fn entries() -> Vec<Entry> {
             ..Entry::new("2.4G mouse (1EA7 receiver)", "mouse", 0x1ea7, &[0x0064, 0x0066])
         },
         // ASUS ROG mice (see asus_mouse): the Gladius III AimPoint (issue #118) takes 12 07 unnumbered,
-        // the ROG OMNI receiver (issue #86) as report 3.
+        // the ROG OMNI receiver (issues #86, #424) has its own driver, rog_omni.rs.
         Entry {
             channel: Some(vec![Rule::page(0xff01)]),
             steps: vec![Step::new(pad(&[0x00, 0x12, 0x07], 65), asus_mouse)],
             ..Entry::new("ASUS ROG Gladius III AimPoint", "mouse", 0x0b05, &[0x1a72])
-        },
-        Entry {
-            channel: Some(vec![Rule::page(0xff01)]),
-            steps: vec![Step::new(pad(&[0x03, 0x12, 0x07], 64), asus_mouse)],
-            ..Entry::new("ASUS ROG OMNI receiver", "mouse", 0x0b05, &[0x1ace])
         },
         // MSI VERSA 300 Elite Wireless (issue #154): the battery query MSI's GM31 answers (0F 20) on
         // 0xFF0D/0x00B0. Reply 0F 20 ..., byte 14: bit 7 charging, the rest the percent. MSI Center's
@@ -236,6 +237,19 @@ pub(super) fn entries() -> Vec<Entry> {
             channel: Some(vec![Rule::page(0xff60).usage(0x61)]),
             steps: vec![Step::new(aula_20_01(), aula_20_01_capped)],
             ..Entry::new("AULA F108 Pro (dongle)", "keyboard", 0x05ac, &[0x024f])
+        },
+        // AULA S75 Pro on its 2.4G dongle (05ac:024f, product "2.4G Dongle"; issue #81): AULA's S75Pro driver
+        // (DeviceDriver.exe Beta 1.0.0.2, config 05AC:024F MI_03, battery cmd 0x20; decompiled by open-aula,
+        // not read here) sends the same 20 01 as the F108 Pro; aula-s75-macos tested it on a real S75 Pro,
+        // AulaToolkit and aula-s75-pro-linux agree: reply 20 01 00 <percent>, no charging flag. The owner's
+        // scan: its FF60 collection answered the zero ping with zeros; 0f 01 fe 0e on FF59 is a fixed answer
+        // (same on a HATOR Rockfall 3 at 50 %), not battery. Matched on the exact name: Keychron and MCHOSE
+        // also use 05ac:024f. Not confirmed on hardware yet.
+        Entry {
+            product: Some(re(r"(?i)^2\.4G Dongle$")),
+            channel: Some(vec![Rule::page(0xff60).usage(0x61)]),
+            steps: vec![Step::new(aula_20_01(), aula_20_01_capped)],
+            ..Entry::new("AULA S75 Pro (dongle)", "keyboard", 0x05ac, &[0x024f])
         },
         // AULA and EWEADN keyboards on their SONiX 2.4G receiver 0c45:fefe (the scans of issues #109 and
         // #160 were taken on the cable, 0c45:8006 / 800a), as AulaToolkit and vigil-watt read them
@@ -410,11 +424,14 @@ pub(super) fn entries() -> Vec<Entry> {
         // it: 10 00 01 0B 4E 36 32 34 84 01 11 01 00 5F 01 00 .. 00 E1. Byte 13 = percent (seen 13 to
         // 100), byte 12 bit 0 = charging. With the mouse off the receiver can still answer from its
         // cached frame. AJAZZ's own driver only writes settings and never reads it.
+        // The output report has no report id, so on Windows the request goes out as report 0 + 32 bytes
+        // (issues #405, #112: a VALKYRIE VK M3, model "M220" in bytes 4-7, answered only that way, 67 %
+        // six times in a row); the first byte as report 0x10 got no answer there. That old framing stays as
+        // the fallback.
         Entry {
             channel: Some(vec![Rule::any().interface(2)]),
-            steps: vec![Step::new(pad(&[0x10], 32), |f, _, _| {
-                (f.len() >= 15 && f[0] == 0x10 && (1..=100).contains(&f[13])).then(|| Part::new(f[13], f[12] & 1 == 1))
-            })],
+            steps: vec![Step::new(pad(&[0x00, 0x10], 33), aj179_battery)],
+            fallback_steps: Some(vec![Step::new(pad(&[0x10], 32), aj179_battery)]),
             ..Entry::new("AJAZZ AJ179 V2", "mouse", 0x249a, &[0x5c2f])
         },
         // Keychron Nape Pro trackball (ZMK) on the Link-KM receiver 3434:d026 or its own cable 0440, from
@@ -552,11 +569,11 @@ mod tests {
                 "GANSS GS3075T",
                 "2.4G mouse (1EA7 receiver)",
                 "ASUS ROG Gladius III AimPoint",
-                "ASUS ROG OMNI receiver",
                 "MSI VERSA 300 Elite Wireless",
                 "Waizowl OGM 8K",
                 "Corsair Void Wireless v2 (cable)",
                 "AULA F108 Pro (dongle)",
+                "AULA S75 Pro (dongle)",
                 "AULA, EWEADN keyboards (SONiX 2.4G receiver)",
                 "AJAZZ AK820 Pro (2.4G dongle)",
                 "VGN V98Pro V4 (2.4G dongle)",
@@ -583,6 +600,7 @@ mod tests {
             ("Red Square Alumix TKL", "RSQ 20055 2.4G"),
             ("GANSS GS3075T", "GS3075T 2.4G"),
             ("AULA F108 Pro (dongle)", "F108Pro Dongle"),
+            ("AULA S75 Pro (dongle)", "2.4G Dongle"),
             ("AJAZZ AF82 (2.4G dongle)", "2.4G"),
             ("AULA MINI60 HE", "KEYBOARD MINI 60 HE"),
         ];
@@ -631,6 +649,14 @@ mod tests {
         assert_eq!(get(0x05ac, 0x024f, "2.4G Wireless Receiver").name, "Lofree Flow Lite84");
         assert_eq!(get(0x05ac, 0x024f, "2.4g wireless receiver").name, "Lofree Flow Lite84");
         assert_eq!(get(0x05ac, 0x024f, "F108Pro Dongle").name, "AULA F108 Pro (dongle)");
+        // AULA S75 Pro (#81): matched on its exact dongle name; 20 01 00 <percent>, 0 = no reading
+        let s75 = get(0x05ac, 0x024f, "2.4G Dongle");
+        assert_eq!(s75.name, "AULA S75 Pro (dongle)");
+        assert_eq!((s75.steps[0].parse)(&[0x20, 0x01, 0x00, 0x64], 0x024f, &p()), Some(Part::level(100)));
+        assert_eq!((s75.steps[0].parse)(&[0x20, 0x01, 0x00, 0x00], 0x024f, &p()), None);
+        assert_eq!((s75.steps[0].parse)(&[0x0f, 0x01, 0xfe, 0x0e], 0x024f, &p()), None); // the scan's fixed answer
+        assert_eq!(req(&s75.steps[0]), aula_20_01());
+        assert!(entry(0x05ac, 0x024f, "2.4G Dongle 2").is_none(), "only the exact name");
         assert!(entry(0x05ac, 0x024f, "Magic Keyboard").is_none());
         let ch = &lofree.channel.as_ref().unwrap()[0];
         assert_eq!((ch.usage_page, ch.usage), (Some(0xff02), UsageRule::Is(0x02)));
@@ -699,11 +725,7 @@ mod tests {
         assert_eq!((gladius.parse)(&frame(&[0x12, 0x07, 0, 0, 66, 0, 0, 0, 0, 1]), 0x1a72, &p()), Some(Part::new(66, true)));
         assert_eq!((gladius.parse)(&frame(&[0xff, 0xaa, 0, 0, 0, 0, 0, 0, 0, 0]), 0x1a72, &p()), Some(OFFLINE));
         assert_eq!((gladius.parse)(&frame(&[0x12, 0x07, 0, 0, 0, 0, 0, 0, 0, 0]), 0x1a72, &p()), Some(OFFLINE));
-        let omni = &get(0x0b05, 0x1ace, "").steps[0];
-        assert_eq!((omni.parse)(&frame(&[0x03, 0xff, 0xaa, 0, 0, 0, 0, 0, 0, 0, 0]), 0x1ace, &p()), Some(OFFLINE));
-        assert_eq!(req(omni)[..3], [0x03, 0x12, 0x07]);
-        assert_eq!(req(omni).len(), 64);
-        assert_eq!((omni.parse)(&frame(&[0x03, 0x12, 0x07, 0, 0, 40, 0, 0, 0, 0, 0]), 0x1ace, &p()), Some(Part::new(40, false)));
+        assert!(entry(0x0b05, 0x1ace, "").is_none(), "the ROG OMNI receiver has its own driver, rog_omni.rs");
 
         let versa = &get(0x0db0, 0x9e22, "").steps[0];
         assert_eq!(req(versa)[..3], [0x00, 0x0f, 0x20]);
@@ -849,9 +871,14 @@ mod tests {
         let ch = e.channel.as_ref().unwrap();
         assert_eq!((ch.len(), ch[0].interface, ch[0].usage_page, ch[0].usage), (1, Some(2), None, UsageRule::Any));
         let r = req(&e.steps[0]);
-        assert_eq!(r.len(), 32);
-        assert_eq!(r[0], 0x10);
-        assert!(r[1..].iter().all(|&b| b == 0));
+        assert_eq!(r.len(), 33);
+        assert_eq!(r[..2], [0x00, 0x10]);
+        assert!(r[2..].iter().all(|&b| b == 0));
+        let fallback = &e.fallback_steps.as_ref().unwrap()[0];
+        let f = req(fallback);
+        assert_eq!(f.len(), 32);
+        assert_eq!(f[0], 0x10);
+        assert!(f[1..].iter().all(|&b| b == 0));
         let parse = |f: &[u8]| (e.steps[0].parse)(f, 0x5c2f, &p());
         assert_eq!(parse(&battery), Some(Part::new(95, false)));
         assert_eq!(parse(&charging), Some(Part::new(100, true)));
@@ -864,6 +891,21 @@ mod tests {
             f[13] = b;
             assert_eq!(parse(&f), None);
         }
+    }
+
+    // test/ajazz-aj179-v2.test.js 'AJ179 V2: the VALKYRIE VK M3 reply reads 67 %, the status frame is skipped'
+    // (captured on a VALKYRIE VK M3, "M220", by its owner on Windows, issue #405)
+    #[test]
+    fn ajazz_aj179_v2_the_valkyrie_vk_m3_reply() {
+        let mut valkyrie = vec![0x10, 0x00, 0x01, 0x0b, 0x4d, 0x32, 0x32, 0x30, 0x84, 0x01, 0x11, 0x01, 0x00, 0x43, 0x01];
+        valkyrie.extend([0u8; 16]);
+        valkyrie.push(0xbc);
+        let mut status = vec![0x00, 0x02, 0xff];
+        status.resize(32, 0);
+        let e = get(0x249a, 0x5c2f, "Wireless-Receiver");
+        assert_eq!((e.steps[0].parse)(&valkyrie, 0x5c2f, &p()), Some(Part::new(67, false)));
+        assert_eq!((e.steps[0].parse)(&status, 0x5c2f, &p()), None);
+        assert_eq!((e.fallback_steps.as_ref().unwrap()[0].parse)(&valkyrie, 0x5c2f, &p()), Some(Part::new(67, false)));
     }
 
     // test/check-1204 'Weikav NUT75 on 0c45:fef9 (#364): AJAZZ GET_DEVICE_INFO on FF60, level byte 25'

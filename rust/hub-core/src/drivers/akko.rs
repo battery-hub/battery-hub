@@ -12,7 +12,7 @@
 //! claimed, whatever its vendor; CHERRY's EVision dongles that speak 0xAA/0x9A on it are taken
 //! earlier by cherry.rs.
 
-use super::exchange::exchange;
+use super::exchange::{exchange, sleep_ms};
 use super::Driver;
 use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
@@ -27,6 +27,12 @@ const CHERRY: u16 = 0x046a;
 /// and the sum filled in (HaloBattery cherry.py, from B1Chat/BatteryWatch, on the dongle).
 pub const REQUEST_CHERRY: [u8; 8] = [0x04, 0x72, 0x00, 0x1a, 0x03, 0x00, 0x00, 0x55];
 const TIMEOUT_MS: u64 = 2000;
+/// A keyboard read asks up to this many times in one burst (see `is_keyboard`).
+pub const BURST: usize = 12;
+/// How long each try of a burst waits for the answer.
+const BURST_STEP_MS: u64 = 150;
+/// The wait before the second burst: the silent stretch of the keyboard's cycle.
+const GAP_MS: u64 = 2600;
 
 pub struct Akko;
 
@@ -58,11 +64,15 @@ pub fn parse_reply(f: &[u8]) -> Option<Reply> {
 }
 
 /// akko.js `isKeyboard` (`/keyboard|kbd/i` on the product): keyboards on this collection, e.g. the
-/// Wobkey Rainy75 on its 320f:5088 dongle ("Wireless Gaming Keyboard", issues #65, #363). An owner
-/// found (hidapi, real hardware) that it answers the plain request with the frame below, values
-/// tracking its battery, but only in short windows after a keystroke; idle, the dongle says nothing
-/// at all. So it is asked once per read (the summed variant isn't needed, and fewer writes go to a
-/// dongle that is also carrying the typing), and its silence says "keyboard", not "mouse".
+/// Wobkey Rainy75 on its 320f:5088 dongle ("Wireless Gaming Keyboard", issues #65, #363, #407). It
+/// answers the plain request with the frame below, values tracking its battery, but only in narrow
+/// windows: an owner timed them on real hardware with the keyboard idle (#407): each window is
+/// ~0.2 s wide, they come ~1.2 s apart, about 3 in a row, then ~2.7 s of silence (a ~5.2 s cycle).
+/// One request per read misses ~90 % of the time, and a 60 s poll can stay locked on the silent
+/// part forever. So a keyboard read asks in short bursts: up to 12 times ~150 ms apart (covers one
+/// 1.2 s period), and if all miss, waits out the silent stretch and tries one more burst (two
+/// bursts cover a whole cycle). It stops at the first answer. Only the plain request (the summed
+/// variant isn't needed), and its silence says "keyboard", not "mouse".
 pub fn is_keyboard(d: &LogicalDevice) -> bool {
     let p = d.product.to_lowercase();
     p.contains("keyboard") || p.contains("kbd")
@@ -92,17 +102,39 @@ impl Driver for Akko {
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
         let ch = channel_of(d).ok_or_else(|| "no command channel".to_string())?;
-        read_with(d, |request| exchange(hid, ch, request, parse_reply, TIMEOUT_MS))
+        read_with(d, GAP_MS, |request, timeout_ms| exchange(hid, ch, request, parse_reply, timeout_ms))
     }
 }
 
-/// The first request, and for a mouse the summed one if the first got no answer in time. Only a
-/// timeout leads to the retry; any other error ends the read as it is. `ask` is one exchange.
-fn read_with(d: &LogicalDevice, mut ask: impl FnMut(&[u8]) -> Res<Reply>) -> Res<Reading> {
+/// akko.js `keyboardBursts`: two bursts of `BURST` plain requests, `gap_ms` apart, stopping at the
+/// first answer. Only a timeout moves on to the next try; any other error ends the read.
+fn keyboard_bursts(gap_ms: u64, ask: &mut impl FnMut(&[u8], u64) -> Res<Reply>) -> Res<Reply> {
+    for round in 0..2 {
+        if round > 0 {
+            sleep_ms(gap_ms);
+        }
+        for _ in 0..BURST {
+            match ask(&REQUEST, BURST_STEP_MS) {
+                Err(e) if is_timeout(&e) => {}
+                other => return other,
+            }
+        }
+    }
+    Err(super::exchange::TIMEOUT.to_string())
+}
+
+/// A keyboard asks in bursts (`keyboard_bursts`); a mouse asks the first request, and the summed
+/// one if the first got no answer in time. Only a timeout leads to a retry; any other error ends
+/// the read as it is. `ask(request, timeout_ms)` is one exchange; `gap_ms` the wait between bursts.
+fn read_with(d: &LogicalDevice, gap_ms: u64, mut ask: impl FnMut(&[u8], u64) -> Res<Reply>) -> Res<Reading> {
     let kind = if is_keyboard(d) { "keyboard" } else { "mouse" };
-    let reply = match ask(first_request(d)) {
-        Err(e) if is_timeout(&e) && kind == "mouse" => ask(&REQUEST_SUMMED),
-        other => other,
+    let reply = if kind == "keyboard" {
+        keyboard_bursts(gap_ms, &mut ask)
+    } else {
+        match ask(first_request(d), TIMEOUT_MS) {
+            Err(e) if is_timeout(&e) => ask(&REQUEST_SUMMED, TIMEOUT_MS),
+            other => other,
+        }
     };
     match reply {
         Ok(Reply::Level(r)) => Ok(r),
@@ -138,10 +170,10 @@ mod tests {
 
     // test/protocols.test.js on upgrade-electron.
     /// akko.js with exchange() replaced (test/check-1203): `answer(request)` gives a frame, or
-    /// silence; the requests sent are kept.
-    fn read_fake(d: &LogicalDevice, answer: impl Fn(&[u8]) -> Option<Vec<u8>>) -> (Res<Reading>, Vec<Vec<u8>>) {
+    /// silence; the requests sent are kept. The gap between keyboard bursts is 0 (`timing.gapMs = 0`).
+    fn read_fake(d: &LogicalDevice, mut answer: impl FnMut(&[u8]) -> Option<Vec<u8>>) -> (Res<Reading>, Vec<Vec<u8>>) {
         let mut sent = Vec::new();
-        let result = read_with(d, |request| {
+        let result = read_with(d, 0, |request, _timeout_ms| {
             sent.push(request.to_vec());
             answer(request).and_then(|f| parse_reply(&f)).ok_or_else(|| "timeout waiting for battery response".to_string())
         });
@@ -152,13 +184,39 @@ mod tests {
         test_device(0x320f, 0x5088, "Wireless Gaming Keyboard", &[(0xff1c, 0x92)])
     }
 
-    // test/check-1203 'Rainy75 (#65, #363): an idle keyboard is "keyboard is not answering", asked once per read'
+    // test/check-1203 'Rainy75 (#65, #363, #407): a silent keyboard is "keyboard is not answering" after two bursts of the plain request'
     #[test]
-    fn rainy75_idle_is_keyboard_not_answering_asked_once() {
+    fn rainy75_silent_is_keyboard_not_answering_after_two_bursts() {
         let (result, sent) = read_fake(&rainy(), |_| None);
         assert_eq!(result, Err("keyboard is not answering".into()));
-        assert_eq!(sent.len(), 1, "only the plain request: fewer writes to a dongle carrying the typing");
-        assert_eq!(sent[0][..5], [0x04, 0x00, 0x00, 0x1a, 0x06]);
+        assert_eq!(sent.len(), 2 * BURST, "two bursts of 12, then give up until the next poll");
+        for r in &sent {
+            assert_eq!(r[..5], [0x04, 0x00, 0x00, 0x1a, 0x06]);
+        }
+    }
+
+    // test/check-1203 'Rainy75 (#407): the burst stops at the first answer (the owner's 86 % frame, 5th try of the 2nd burst)'
+    #[test]
+    fn rainy75_burst_stops_at_the_first_answer() {
+        let frame = vec![0x04, 0x00, 0x00, 0x1a, 0x06, 0x00, 0x00, 0x00, 0x56, 0x00];
+        let mut n = 0;
+        let (result, sent) = read_fake(&rainy(), |_| {
+            n += 1;
+            Some(if n == 17 { frame.clone() } else { Vec::new() })
+        });
+        assert_eq!(result, Ok(Reading::new(86, false)));
+        assert_eq!(sent.len(), 17);
+    }
+
+    #[test]
+    fn a_keyboard_burst_ends_on_another_error() {
+        let mut sent = 0;
+        let result = read_with(&rainy(), 0, |_, timeout_ms| {
+            sent += 1;
+            assert_eq!(timeout_ms, BURST_STEP_MS);
+            Err("Cannot write to hid device".to_string())
+        });
+        assert_eq!((result, sent), (Err("Cannot write to hid device".into()), 1));
     }
 
     // test/check-1203 'Rainy75: the frame an owner captured while typing is read (65 %)'

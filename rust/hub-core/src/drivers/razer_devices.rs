@@ -41,7 +41,7 @@ pub static RAZER_DEVICES: &[(u16, u8, &str)] = &[
     (0x009e, 0x1f, "viper mini se wired"),
     (0x009f, 0x1f, "viper mini se wireless"),
     // Mouse Dock Pro (issue #336): the docked mouse answers through it, tid 0x1F on interface 0 (owner's
-    // hidapi probe with a Basilisk V3 Pro; openrazer PR #2817). Not confirmed in Battery Hub yet.
+    // hidapi probe with a Basilisk V3 Pro; openrazer PR #2817). Confirmed in Battery Hub by its owner (2.0.12).
     (0x00a4, 0x1f, "mouse dock pro"),
     (0x00a5, 0x1f, "viper v2 pro wired"),
     (0x00a6, 0x1f, "viper v2 pro wireless"),

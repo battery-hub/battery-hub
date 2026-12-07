@@ -22,7 +22,21 @@ const VENDOR: u16 = 0x24ae;
 /// cable (issue #388): Rapoo's own web driver (hub.rapoo.cn, driver "VT_nrf54L") reads its report 7
 /// the same way, percent at f[8], and pedro3z0/rapoo-software-linux saw it every ~3 s on a 14a1.
 /// Not confirmed on hardware.
-const PRODUCTS: [u16; 6] = [0x1413, 0x1417, 0x14a1, 0x14a9, 0x4613, 0x46a1];
+///
+/// Rapoo's Telink mice (the MT760 family) push a different frame on the same channel, report 0xBB:
+///
+/// ```text
+/// BB B0 <mode> <cpi> <cpi> <valid> <percent> ...
+/// ```
+///
+/// Rapoo's AHUB web driver (Telink8273_Mouse, as X-Battery quotes it) only listens for it: byte 5
+/// = 1 means byte 6 is the level, 0 that it isn't. MyFinder captured BB B0 01 40 06 01 58 (88 %)
+/// from an MT760 receiver (1870); the MT760PRO NearLink receiver 186a (issue #413) sent
+/// BB B0 02 00 00 01 31 01 at 49 % (owner: 50 %). Nothing is written to these (`LISTEN_ONLY`).
+/// Charging isn't known for this frame. Not confirmed on hardware.
+const PRODUCTS: [u16; 7] = [0x1413, 0x1417, 0x14a1, 0x14a9, 0x4613, 0x46a1, 0x186a];
+/// rapoo.js `LISTEN_ONLY`: receivers that get no unlock, only listened to.
+const LISTEN_ONLY: [u16; 1] = [0x186a];
 pub const UNLOCK: [u8; 33] = {
     let mut u = [0u8; 33];
     u[0] = 0x06;
@@ -33,8 +47,8 @@ pub const UNLOCK: [u8; 33] = {
 const TIMEOUT: Duration = Duration::from_millis(4000);
 /// The VT3 MAX (1417, issue #285) sends report 7 only every 6-10 s while idle, as
 /// Wireless-Device-Battery-Monitor measured on one (rapoo.rs, issue #424 there), so it is heard
-/// longer.
-const SLOW_PUSHERS: [u16; 1] = [0x1417];
+/// longer. 186a: one frame in three ~10 s scan windows.
+const SLOW_PUSHERS: [u16; 2] = [0x1417, 0x186a];
 const SLOW_TIMEOUT: Duration = Duration::from_millis(10500);
 const REPOKE: Duration = Duration::from_millis(1000);
 const READ_SLICE_MS: i32 = 100;
@@ -50,8 +64,12 @@ fn command_channel(d: &LogicalDevice) -> Option<&Channel> {
 }
 
 /// Report 7 to a reading, or `None` for any other frame. The level reads 0 or 1 for a moment
-/// after plugging in, so only 2-100 counts.
+/// after plugging in, so only 2-100 counts. The Telink BB B0 frame: a level (charging unknown) when
+/// byte 5 says byte 6 is one.
 pub fn parse_status(f: &[u8]) -> Option<Reading> {
+    if f.len() >= 7 && f[0] == 0xbb && f[1] == 0xb0 {
+        return (f[5] == 1 && (1..=100).contains(&f[6])).then(|| Reading::level(f[6]));
+    }
     if f.len() < 9 || f[0] != 0x07 {
         return None;
     }
@@ -101,7 +119,7 @@ impl Driver for Rapoo {
         if let Some(r) = newest(&hid.read_queued(status_path)?) {
             return Ok(r);
         }
-        let command = command_channel(d);
+        let command = if LISTEN_ONLY.contains(&d.product_id) { None } else { command_channel(d) };
         if let Some(c) = command {
             hid.acquire(c.path.as_c_str())?;
         }
@@ -155,6 +173,22 @@ mod tests {
         assert_eq!(crate::drivers::detect(&test_device(0x24ae, 0x14a1, "", &channels)).map(|d| d.id()), Some("rapoo"));
         assert_eq!(crate::drivers::detect(&test_device(0x24ae, 0x46a1, "", &channels)).map(|d| d.id()), Some("rapoo"));
         assert_eq!(parse_status(&[0x07, 0x20, 1, 0x20, 0x03, 0x20, 0x03, 0x00, 64]), Some(Reading::new(64, false)));
+    }
+
+    // test/check-1203 'Rapoo MT760PRO NearLink 24ae:186a (#413): the pushed BB B0 frame from the owner's scan is 49 %'
+    #[test]
+    fn mt760pro_nearlink_pushed_bb_b0_frame_is_49_percent() {
+        let channels = [(0xff00, 0x02), (0xff00, 0x0e)];
+        assert_eq!(detect(&test_device(0x24ae, 0x186a, "Rapoo NearLink Mouse", &channels)).map(|x| x.id()), Some("rapoo"));
+        assert_eq!(parse_status(&[0xbb, 0xb0, 0x02, 0x00, 0x00, 0x01, 0x31, 0x01]), Some(Reading::level(49)));
+        assert_eq!(parse_status(&[0xbb, 0xb0, 0x01, 0x40, 0x06, 0x01, 0x58]), Some(Reading::level(88))); // MT760 1870, MyFinder
+        assert_eq!(parse_status(&[0xbb, 0xb0, 0x02, 0x00, 0x00, 0x00, 0x31, 0x01]), None); // byte 5 = 0: not a level
+        // nothing out of range, nothing too short; listened to as long as the VT3 MAX
+        assert_eq!(parse_status(&[0xbb, 0xb0, 0x02, 0x00, 0x00, 0x01, 0x00]), None);
+        assert_eq!(parse_status(&[0xbb, 0xb0, 0x02, 0x00, 0x00, 0x01, 0x65]), None);
+        assert_eq!(parse_status(&[0xbb, 0xb0, 0x02, 0x00, 0x00, 0x01]), None);
+        assert_eq!(listen_for(0x186a), Duration::from_millis(10500));
+        assert!(LISTEN_ONLY.contains(&0x186a) && !LISTEN_ONLY.contains(&0x1413));
     }
 
     // test/scan-1129.test.js on upgrade-electron.
