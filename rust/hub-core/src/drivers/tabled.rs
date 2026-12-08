@@ -4,7 +4,8 @@
 //! A step is a request and a parser. By default the request is written as an output report and
 //! the answer read from input reports (exchange). A step can say otherwise:
 //! - `via: Feature` sends the request (if any) as a feature report, then reads feature report
-//!   `report_id` (`length` bytes, at least 65) up to `tries` times, `wait` ms apart.
+//!   `report_id` (`length` bytes, at least 65; at `length` itself when Windows refuses the padded
+//!   buffer) up to `tries` times, `wait` ms apart.
 //! - `via: FeatureInput` sends the request as a feature report, then reads input reports.
 //! - `no_reply` writes the request and waits `wait` ms: a setup frame with nothing to read.
 //! - `request` may be dynamic, for a frame that changes every time (a sequence number).
@@ -175,13 +176,31 @@ fn feature_read<P: HidPort + ?Sized>(
     if let Some(request) = request {
         hid.send_feature_report(path, request)?;
     }
+    let wait = step.wait_ms.unwrap_or(50); // JS `step.wait ?? 50`
+    // hidapi hands the buffer size to Windows unpadded, and Windows wants at least the collection's
+    // feature report length: a bigger buffer is fine for most devices and only the report's own
+    // bytes come back. Some receivers refuse any buffer but their own length (the Redragon
+    // M602-KS receiver 258a:002f answers a scan only at 8 bytes, issue #271), so a refused padded
+    // read is asked again at the step's own length, which the remaining tries keep.
+    let mut length = step.length.max(65);
     let tries = step.tries.filter(|&t| t != 0).unwrap_or(4); // JS `step.tries || 4`
     for _ in 0..tries {
-        sleep_ms(step.wait_ms.unwrap_or(50)); // JS `step.wait ?? 50`
-        // hidapi hands the buffer size to Windows unpadded, and Windows wants at least the
-        // collection's feature report length: a bigger buffer is fine and only the report's own
-        // bytes come back.
-        let frame = hid.get_feature_report(path, step.report_id, step.length.max(65))?;
+        sleep_ms(wait);
+        let frame = match hid.get_feature_report(path, step.report_id, length) {
+            Ok(frame) => frame,
+            Err(e) => {
+                if step.length == 0 || length == step.length {
+                    return Err(e);
+                }
+                length = step.length;
+                hid.acquire(path)?; // the refused read dropped the handle
+                if let Some(request) = request {
+                    hid.send_feature_report(path, request)?;
+                    sleep_ms(wait);
+                }
+                hid.get_feature_report(path, step.report_id, length)?
+            }
+        };
         if let Some(result) = accept(&frame) {
             return Ok(result);
         }
@@ -420,11 +439,15 @@ mod tests {
         sent: Vec<(String, Vec<u8>)>,
         features_sent: Vec<Vec<u8>>,
         last_get: Option<(u8, usize)>,
+        /// Feature reads at any other buffer length are refused, as Windows refuses them.
+        feature_length_only: Option<usize>,
+        acquires: usize,
         reads_done: usize,
     }
 
     impl HidPort for Fake {
         fn acquire(&mut self, _path: &CStr) -> Res<()> {
+            self.acquires += 1;
             Ok(())
         }
         fn read(&mut self, path: &CStr, _timeout_ms: i32) -> Res<Vec<u8>> {
@@ -457,6 +480,9 @@ mod tests {
         }
         fn get_feature_report(&mut self, _path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>> {
             self.last_get = Some((report_id, length));
+            if self.feature_length_only.is_some_and(|only| length != only) {
+                return Err(crate::hid::ERR_GET_FEATURE.to_string());
+            }
             Ok(self.features.pop_front().unwrap_or_else(|| vec![report_id]))
         }
         fn send_feature_report(&mut self, _path: &CStr, bytes: &[u8]) -> Res<()> {
@@ -513,6 +539,41 @@ mod tests {
         assert_eq!(run_steps(&mut dev, &channel("t-2", 0xff00, 1, 0), &entry, &entry.steps, 1).unwrap().capacity, 70);
         assert_eq!(dev.last_get, Some((0x49, 65)));
         assert!(dev.features_sent.is_empty(), "a feature step without a request only reads");
+    }
+
+    #[test]
+    fn a_receiver_that_refuses_the_padded_buffer_is_asked_again_at_its_own_length_redragon_m602_ks_271() {
+        let mut dev = Fake { features: VecDeque::from([vec![0x05, 0x90, 0x11, 70, 0, 0, 0, 0]]), feature_length_only: Some(8), ..Default::default() };
+        let entry = table::devices().iter().find(|e| e.name == "Redragon M602-KS").expect("the M602-KS entry");
+        let reading = run_steps(&mut dev, &channel("t-271", 0xff00, 1, 1), entry, &entry.steps, 1).unwrap();
+        assert_eq!(reading.capacity, 70);
+        assert_eq!(dev.last_get, Some((0x05, 8)));
+        assert_eq!(dev.features_sent, [pad(&[0x05, 0x90], 8), pad(&[0x05, 0x90], 8)], "the request goes again on the reopened handle");
+        assert_eq!(dev.acquires, 2, "the refused read dropped the handle, so it is opened again");
+    }
+
+    #[test]
+    fn a_feature_read_refused_at_its_own_length_is_not_asked_again() {
+        // Asked at 65 already (a step of 0 or 65+ bytes): the refusal is the answer.
+        for length in [0, 64, 65, 100] {
+            let mut dev = Fake { feature_length_only: Some(7), ..Default::default() };
+            let entry = entry_of(vec![Step::feature(0x05, length, |f, _, _| Some(Part::level(f[0]))).with_request(vec![0x05, 0x90]).with_wait(0)]);
+            let err = run_steps(&mut dev, &channel("t-272", 0xff00, 1, 0), &entry, &entry.steps, 1).unwrap_err();
+            let asked_again = length != 0 && length < 65;
+            assert!(err.contains(crate::hid::ERR_GET_FEATURE), "{length}: {err}");
+            assert_eq!(dev.features_sent.len(), if asked_again { 2 } else { 1 }, "{length}");
+            assert_eq!(dev.last_get, Some((0x05, if asked_again { length } else { length.max(65) })), "{length}");
+        }
+    }
+
+    #[test]
+    fn after_a_refused_padded_read_the_remaining_tries_keep_the_own_length() {
+        let mut dev = Fake { features: VecDeque::from([vec![0x05, 0x01], vec![0x05, 0x90, 0x11, 55]]), feature_length_only: Some(8), ..Default::default() };
+        let entry = entry_of(vec![Step::feature(0x05, 8, |f, _, _| (f.get(1) == Some(&0x90)).then(|| Part::level(f[3]))).with_request(pad(&[0x05, 0x90], 8)).with_wait(0)]);
+        assert_eq!(run_steps(&mut dev, &channel("t-273", 0xff00, 1, 0), &entry, &entry.steps, 1).unwrap().capacity, 55);
+        assert_eq!(dev.features_sent.len(), 2, "asked again once, not on every try");
+        assert_eq!(dev.acquires, 2);
+        assert_eq!(dev.last_get, Some((0x05, 8)));
     }
 
     #[test]
