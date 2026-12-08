@@ -3,7 +3,7 @@
 //! is right, so an owner can confirm it in one click. Add every new device here; take it out once
 //! someone confirms it (and drop "not confirmed yet" from the README and the site).
 //!
-//! Port of src/main/hid/unconfirmed.js (upgrade-electron 14f970c).
+//! Port of src/main/hid/unconfirmed.js (upgrade-electron 61c88e0).
 
 /// 'vvvv:pppp' (lowercase hex), as in unconfirmed.js IDS.
 pub const IDS: &[&str] = &[
@@ -14,6 +14,8 @@ pub const IDS: &[&str] = &[
     "05ac:024f", // AULA S75 Pro on its 2.4G dongle (#81, table.js); the AJAZZ AF82 on this id is confirmed
     "03f0:0ac1", // HyperX Cloud Flight 2 Wireless (#150, table.js)
     "046d:0b39", // Logitech G321 LIGHTSPEED receiver (#84, table.js)
+    "0b05:18e5", // ASUS ROG Chakram receiver (#437, table.js, quarters)
+    "0b05:18e3", // ASUS ROG Chakram cable (#437)
     "0b05:1949", // ASUS ROG Strix Impact II Wireless (README, CHANGELOG, table.js)
     "0b05:1ad3", // ASUS ROG Cetra SpeedNova (README, CHANGELOG, ledger)
     "0b05:1afa", // ASUS ROG Delta II
@@ -70,7 +72,7 @@ pub const IDS: &[&str] = &[
     "33e4:3908", // G-Wolves VUK cable (README, CHANGELOG, table.js)
     "3554:fc0a", // Zebronics receiver: level only ever seen at 100 % (table.js, TaskbarVitals)
     "3537:100f", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
-    "3537:1040", // GameSir Nova Lite 2 (said by other projects; README, table.js)
+    "3537:103e", // GameSir Super Nova receiver (#430, table.js)
     "3537:1098", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
     "35bb:d3fb", // HECATE G3M PRO receiver (#391, kysona.js)
     "35bb:a00b", // HECATE G5 Max receiver
@@ -157,6 +159,6 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 91);
+        assert_eq!(IDS.len(), 93);
     }
 }

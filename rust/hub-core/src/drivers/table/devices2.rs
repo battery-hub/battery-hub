@@ -26,6 +26,20 @@ fn aj179_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part>
     (f.len() >= 15 && f[0] == 0x10 && (1..=100).contains(&f[13])).then(|| Part::new(f[13], f[12] & 1 == 1))
 }
 
+/// GameSir Super Nova's device-info answer: 06 <len> 0A 01 .., byte 13 the percent (capped at 100),
+/// FF while charging (no level then), 0 no level.
+fn gamesir_super_nova(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    if f.len() < 15 || f[0] != 0x06 || f[2] != 0x0a || f[3] != 0x01 {
+        None
+    } else if f[13] == 0xff {
+        Some(Part::charging(true))
+    } else if f[13] >= 1 {
+        Some(Part::new(f[13].min(100), false))
+    } else {
+        None
+    }
+}
+
 /// The AK820 Pro's 20 01 00 <level> answer: level 0 is what its dongle gives (also to AJAZZ's own
 /// app), said as it is; above 100 counts as 100.
 fn ak820_pro_level(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
@@ -466,8 +480,9 @@ pub(super) fn entries() -> Vec<Entry> {
         // (GameSir Connect 1.17.7, model T4N2, sapjoyuniapis.dll SAPJoyUniDevice_GetDeviceInfo; read
         // 2026-12-01): 01 01 on the 0xFF7A collection (64-byte reports, no report id); the first answer
         // that isn't an F4 frame (the controller's state) is the device info: bytes 0-5 the receiver's
-        // address, byte 18 the level, FF while charging (no level then). 1040 (from other projects, said
-        // to be the Nova Lite 2's) isn't in GameSir's app. Issue #284.
+        // address, byte 18 the level, FF while charging (no level then). Issue #284. 1040 ("XBOX 360 For
+        // Windows", the GameSir Nova Lite) was taken from other projects, isn't in GameSir's app, and
+        // didn't answer this on two owners' Nova Lite (issues #428, #438), so it is left out.
         Entry {
             channel: Some(vec![Rule::page(0xff7a)]),
             steps: vec![Step::new(vec![0x00, 0x01, 0x01], |f, _, _| {
@@ -481,7 +496,21 @@ pub(super) fn entries() -> Vec<Entry> {
                     None
                 }
             })],
-            ..Entry::new("GameSir Nova 2 Lite", "controller", 0x3537, &[0x1098, 0x100f, 0x1040])
+            ..Entry::new("GameSir Nova 2 Lite", "controller", 0x3537, &[0x1098, 0x100f])
+        },
+        // GameSir Super Nova on its receiver 3537:103E ("Controller (GameSir-Dongle)", issue #430). Its
+        // vendor collection 0xFFA0/0x0001 takes output report 07 (32 bytes) and answers on input report
+        // 06 (64 bytes):
+        //   request 07 03 0A 01      reply 06 <len> 0A 01 .. byte 13 = percent, FF = charging (no level then)
+        // From Wireless-Device-Battery-Monitor gamesir_sapjoy.rs (taken from GameSir's own client,
+        // confirmed on a NovaPro there) and myfinder-device-battery gamesir.py (same bytes, 103E named
+        // "GameSir Super Nova"). GameSir Connect itself was only read for the Nova 2 Lite (T4N2). The
+        // report 06 frames that come by themselves (the controller's state, as in the owner's scan)
+        // don't echo 0A 01 and are not taken. Not confirmed on hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0xffa0).usage(0x01)]),
+            steps: vec![Step::new(pad(&[0x07, 0x03, 0x0a, 0x01], 32), gamesir_super_nova)],
+            ..Entry::new("GameSir Super Nova", "controller", 0x3537, &[0x103e])
         },
         // MCHOSE K87 V3 / G87 V3 on the 2.4G receiver 3837:1015 (issue #305), as MCHOSE's own M HUB reads
         // it (CZ SDK QhwSDK.getBattery, command 2308 = 0x0904, filter 0xFF80/0x0001; re-checked
@@ -586,6 +615,7 @@ mod tests {
                 "AJAZZ AJ179 V2",
                 "Keychron Nape Pro",
                 "GameSir Nova 2 Lite",
+                "GameSir Super Nova",
                 "MCHOSE K87 V3, G87 V3 (2.4G)",
             ]
         );
@@ -1211,5 +1241,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    // test/check-1208.test.js 'GameSir Super Nova receiver 3537:103e: 07 03 0A 01 on ffa0:0001, level
+    // at byte 13 (issue #430)'
+    #[test]
+    fn gamesir_super_nova_receiver_reads_07_03_0a_01_on_ffa0_level_at_byte_13() {
+        // The collections from the owner's scan: 0001:0005, 0001:0006, 0001:0002, 000c:0001, ffa0:0001.
+        let super_nova = test_device(0x3537, 0x103e, "Controller (GameSir-Dongle)", &[(1, 5), (1, 6), (1, 2), (0x0c, 1), (0xffa0, 1)]);
+        assert_eq!(crate::drivers::detect(&super_nova).map(|d| d.id()), Some("tabled"));
+        let entry = crate::drivers::table::find(&super_nova).unwrap();
+        assert_eq!((entry.name.as_str(), entry.kind), ("GameSir Super Nova", "controller"));
+        let rules = entry.channel.as_ref().unwrap();
+        assert_eq!((rules.len(), rules[0].usage_page, rules[0].usage, rules[0].interface), (1, Some(0xffa0), UsageRule::Is(0x01), None));
+        assert!(rules[0].path.is_none());
+        let step = &entry.steps[0];
+        assert_eq!(step.request.build(&p()), Some(pad(&[0x07, 0x03, 0x0a, 0x01], 32)));
+        // The device-info answer (report 06, echoing 0A 01), the owner's 95 %.
+        let mut info = frame(&[0x06, 0x0e, 0x0a, 0x01]);
+        info[13] = 95;
+        assert_eq!((step.parse)(&info, 0x103e, &p()), Some(Part::new(95, false)));
+        info[13] = 0xff;
+        assert_eq!((step.parse)(&info, 0x103e, &p()), Some(Part::charging(true)));
+        info[13] = 0;
+        assert_eq!((step.parse)(&info, 0x103e, &p()), None);
+        info[13] = 120;
+        assert_eq!((step.parse)(&info, 0x103e, &p()), Some(Part::new(100, false)), "JS Math.min(f[13], 100)");
+        // The owner's scan: report 06 frames the controller sends by itself (its state, sticks at
+        // 80 80), with the changing bytes as zeros. They don't echo 0A 01, so they are no answer.
+        let state = frame(&[
+            0x06, 0, 0, 0, 0, 0, 0, 0x80, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0x0e, 0x00, 0x65, 0x01, 0x67, 0x14, 0x3f, 0x00, 0x14, 0x3f,
+        ]);
+        assert_eq!((step.parse)(&state, 0x103e, &p()), None);
+        assert_eq!((step.parse)(&info[..14], 0x103e, &p()), None, "JS f.length < 15");
+        assert!(crate::unconfirmed::IDS.contains(&"3537:103e"));
+    }
+
+    // upgrade-electron 61c88e0 (#428, #438): 3537:1040 is no longer claimed.
+    #[test]
+    fn gamesir_nova_2_lite_no_longer_claims_3537_1040() {
+        let nova = entries().into_iter().find(|e| e.name == "GameSir Nova 2 Lite").unwrap();
+        assert_eq!(nova.product_ids, [0x1098, 0x100f]);
+        let lite = test_device(0x3537, 0x1040, "XBOX 360 For Windows", &[(0xff7a, 1)]);
+        assert!(crate::drivers::table::find(&lite).is_none());
+        assert!(!crate::unconfirmed::IDS.contains(&"3537:1040"));
     }
 }

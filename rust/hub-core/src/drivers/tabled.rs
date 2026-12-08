@@ -169,6 +169,7 @@ fn feature_read<P: HidPort + ?Sized>(
     channel: &Channel,
     step: &Step,
     request: Option<&[u8]>,
+    reading: &Partial,
     accept: &mut dyn FnMut(&[u8]) -> Option<Part>,
 ) -> Res<Part> {
     let path = channel.path.as_c_str();
@@ -195,7 +196,11 @@ fn feature_read<P: HidPort + ?Sized>(
                 length = step.length;
                 hid.acquire(path)?; // the refused read dropped the handle
                 if let Some(request) = request {
-                    hid.send_feature_report(path, request)?;
+                    // A request made fresh each time (the Delux M800's sequence number must change,
+                    // #428) is made again: JS `step.request() || request`. JS calls it without the
+                    // reading; the only one on a feature step (the Delux M800's) ignores it.
+                    let again = step.request.build(reading).unwrap_or_else(|| request.to_vec());
+                    hid.send_feature_report(path, &again)?;
                     sleep_ms(wait);
                 }
                 hid.get_feature_report(path, step.report_id, length)?
@@ -276,7 +281,7 @@ pub fn run_step<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, step: &Step
     let request = step.request.build(reading);
     let mut accept = |frame: &[u8]| (step.parse)(frame, product_id, reading);
     match step.via {
-        Via::Feature => return feature_read(hid, channel, step, request.as_deref(), &mut accept),
+        Via::Feature => return feature_read(hid, channel, step, request.as_deref(), reading, &mut accept),
         Via::FeatureInput => return feature_then_input(hid, channel, step, request.as_deref(), &mut accept),
         Via::Exchange => {}
     }
@@ -550,6 +555,31 @@ mod tests {
         assert_eq!(dev.last_get, Some((0x05, 8)));
         assert_eq!(dev.features_sent, [pad(&[0x05, 0x90], 8), pad(&[0x05, 0x90], 8)], "the request goes again on the reopened handle");
         assert_eq!(dev.acquires, 2, "the refused read dropped the handle, so it is opened again");
+    }
+
+    #[test]
+    fn the_delux_m800_retry_at_its_own_length_sends_a_new_sequence_number_428() {
+        let mut answer = vec![0u8; 33];
+        answer[0] = 0x0c;
+        answer[2] = 0x20;
+        answer[18] = 64;
+        answer[19] = 1;
+        let mut dev = Fake { features: VecDeque::from([answer]), feature_length_only: Some(33), ..Default::default() };
+        let entry = table::devices().iter().find(|e| e.name == "Delux M800 Pro").expect("the Delux M800 entry");
+        let reading = run_steps(&mut dev, &channel("t-428", 0xff00, 1, 0), entry, &entry.steps, 1).unwrap();
+        assert_eq!((reading.capacity, reading.charging), (64, Some(true)));
+        assert_eq!(dev.features_sent.len(), 2);
+        assert_ne!(dev.features_sent[0][4], dev.features_sent[1][4], "a fresh sequence number");
+        assert_eq!(dev.features_sent[1][..4], [0x0c, 0x01, 0x20, 0x00]);
+        assert_eq!(dev.last_get, Some((0x0c, 33)));
+    }
+
+    #[test]
+    fn a_fixed_request_is_sent_again_as_it_was() {
+        let mut dev = Fake { features: VecDeque::from([vec![0x05, 0x90, 0x11, 40]]), feature_length_only: Some(8), ..Default::default() };
+        let entry = entry_of(vec![Step::feature(0x05, 8, |f, _, _| (f.get(1) == Some(&0x90)).then(|| Part::level(f[3]))).with_request(pad(&[0x05, 0x90, 0x07], 8)).with_wait(0)]);
+        assert_eq!(run_steps(&mut dev, &channel("t-429", 0xff00, 1, 0), &entry, &entry.steps, 1).unwrap().capacity, 40);
+        assert_eq!(dev.features_sent, [pad(&[0x05, 0x90, 0x07], 8), pad(&[0x05, 0x90, 0x07], 8)]);
     }
 
     #[test]

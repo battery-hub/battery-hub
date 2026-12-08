@@ -764,6 +764,15 @@ mod tests {
         detect(d).map(|x| x.id())
     }
 
+    // test/check-1208.test.js 'Redragon King Pro 4K receiver 3554:f54f is already read as a Compx (VXE
+    // family) receiver (issue #432)'
+    #[test]
+    fn redragon_king_pro_4k_receiver_is_read_as_a_compx_receiver() {
+        // The collections other projects saw on this receiver: FF02:0002, FF03:0000, FF04:0002.
+        let d = test_device(0x3554, 0xf54f, "", &[(0xff02, 2), (0xff03, 0), (0xff04, 2)]);
+        assert_eq!(detected(&d), Some("kysona"));
+    }
+
     // test/check-1203 'Ardor Gaming Renegade 25a7:fa4a (#406): the receiver counts in tens, 07 = 70 %'
     #[test]
     fn ardor_gaming_renegade_counts_in_tens() {

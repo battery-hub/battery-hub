@@ -622,7 +622,7 @@ mod tests {
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 66] = [
+    const NAMES: [&str; 68] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
@@ -644,6 +644,8 @@ mod tests {
         "SteelSeries Rival Pro",
         "ASUS ROG Chakram X",
         "ASUS ROG Chakram X (cable)",
+        "ASUS ROG Chakram",
+        "ASUS ROG Chakram (cable)",
         "ASUS ROG Gladius III Wireless",
         "ASUS ROG Gladius III Wireless (cable)",
         "ASUS ROG Gladius III AimPoint (cable)",

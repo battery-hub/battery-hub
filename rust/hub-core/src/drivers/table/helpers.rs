@@ -916,30 +916,35 @@ pub fn delux_request() -> Vec<u8> {
     pad(&[0x0c, 0x01, 0x20, 0x00, seq], 33)
 }
 
+/// One [`ASUS_MICE`] row: `(wireless, cable, name, interface, 64-byte cable report, level in quarters)`.
+pub type AsusMouseRow = (Option<u16>, Option<u16>, &'static str, i32, bool, bool);
+
 /// ASUS ROG and TUF mice in G-Helper's lists (AsusMouse.cs, Models/*.cs) with a percent-level
 /// battery, read like the Gladius III AimPoint: 12 07 on interface N, page 0xFF01 when Windows shows
 /// it, else the interface's collection. Some take a 64-byte report on the cable (+ in G-Helper).
-/// `(wireless, cable, name, interface, 64-byte cable report)`.
-pub const ASUS_MICE: &[(Option<u16>, Option<u16>, &str, i32, bool)] = &[
-    (Some(0x1a1a), Some(0x1a18), "ROG Chakram X", 0, false),
-    (Some(0x197f), Some(0x197d), "ROG Gladius III Wireless", 0, false),
-    (None, Some(0x1a70), "ROG Gladius III AimPoint", 0, false),
-    (Some(0x1b0c), Some(0x1b0a), "ROG Gladius III AimPoint EVA-02", 0, false),
-    (Some(0x1a94), Some(0x1a92), "ROG Harpe Ace Aim Lab Edition", 0, false),
-    (None, Some(0x1b67), "ROG Harpe Ace Extreme", 0, false),
-    (None, Some(0x1b63), "ROG Harpe Ace Mini", 0, true),
-    (None, Some(0x1c69), "ROG Harpe II Ace", 0, true),
-    (None, Some(0x1b16), "ROG Keris II Ace", 0, false),
-    (None, Some(0x1c0c), "ROG Keris II Origin", 0, true),
-    (None, Some(0x1d4c), "ROG Keris II Origin", 0, true),
-    (Some(0x1a68), Some(0x1a66), "ROG Keris Wireless AimPoint", 0, false),
-    (Some(0x1a24), None, "ASUS MD200", 2, false),
-    (Some(0x1cd3), Some(0x1cd5), "ProArt MD301", 3, false),
-    (Some(0x1979), Some(0x1977), "ROG Spatha X", 0, false),
-    (Some(0x19f4), None, "TUF Gaming M4 Wireless", 0, false),
-    (Some(0x1a8d), None, "TX Gaming Mouse", 0, false),
-    (Some(0x1af5), Some(0x1af3), "TX Gaming Mouse Mini", 0, false),
-    (Some(0x1c57), Some(0x1c56), "TUF Gaming Mini Miku Edition", 0, false),
+/// `(wireless, cable, name, interface, 64-byte cable report, level in quarters)`.
+pub const ASUS_MICE: &[AsusMouseRow] = &[
+    (Some(0x1a1a), Some(0x1a18), "ROG Chakram X", 0, false, false),
+    // The first ROG Chakram (G-Helper Chakram.cs, #437): receiver 18e5, cable 18e3; level in quarters.
+    (Some(0x18e5), Some(0x18e3), "ROG Chakram", 0, false, true),
+    (Some(0x197f), Some(0x197d), "ROG Gladius III Wireless", 0, false, false),
+    (None, Some(0x1a70), "ROG Gladius III AimPoint", 0, false, false),
+    (Some(0x1b0c), Some(0x1b0a), "ROG Gladius III AimPoint EVA-02", 0, false, false),
+    (Some(0x1a94), Some(0x1a92), "ROG Harpe Ace Aim Lab Edition", 0, false, false),
+    (None, Some(0x1b67), "ROG Harpe Ace Extreme", 0, false, false),
+    (None, Some(0x1b63), "ROG Harpe Ace Mini", 0, true, false),
+    (None, Some(0x1c69), "ROG Harpe II Ace", 0, true, false),
+    (None, Some(0x1b16), "ROG Keris II Ace", 0, false, false),
+    (None, Some(0x1c0c), "ROG Keris II Origin", 0, true, false),
+    (None, Some(0x1d4c), "ROG Keris II Origin", 0, true, false),
+    (Some(0x1a68), Some(0x1a66), "ROG Keris Wireless AimPoint", 0, false, false),
+    (Some(0x1a24), None, "ASUS MD200", 2, false, false),
+    (Some(0x1cd3), Some(0x1cd5), "ProArt MD301", 3, false, false),
+    (Some(0x1979), Some(0x1977), "ROG Spatha X", 0, false, false),
+    (Some(0x19f4), None, "TUF Gaming M4 Wireless", 0, false, false),
+    (Some(0x1a8d), None, "TX Gaming Mouse", 0, false, false),
+    (Some(0x1af5), Some(0x1af3), "TX Gaming Mouse Mini", 0, false, false),
+    (Some(0x1c57), Some(0x1c56), "TUF Gaming Mini Miku Edition", 0, false, false),
 ];
 
 /// table.js `asusMice()`: the entries for [`ASUS_MICE`] (wireless, then cable, per row), then the
@@ -949,12 +954,13 @@ pub const ASUS_MICE: &[(Option<u16>, Option<u16>, &str, i32, bool)] = &[
 /// (HaloBattery: 03 12 07 00 00 35 02 14 fd 0e = 53 %).
 pub fn asus_mice() -> Vec<Entry> {
     let mut entries = Vec::new();
-    for &(wireless, cable, name, iface, short) in ASUS_MICE {
+    for &(wireless, cable, name, iface, short, quarters) in ASUS_MICE {
         let channel = vec![Rule::page(0xff01).interface(iface), Rule::any().interface(iface)];
+        let parse = if quarters { asus_mouse_quarters } else { asus_mouse };
         if let Some(wireless) = wireless {
             entries.push(Entry {
                 channel: Some(channel.clone()),
-                steps: vec![Step::new(pad(&[0x00, 0x12, 0x07], 65), asus_mouse)],
+                steps: vec![Step::new(pad(&[0x00, 0x12, 0x07], 65), parse)],
                 ..Entry::new(&format!("ASUS {name}"), "mouse", 0x0b05, &[wireless])
             });
         }
@@ -970,7 +976,7 @@ pub fn asus_mice() -> Vec<Entry> {
                 family,
                 wired: true,
                 channel: Some(channel),
-                steps: vec![Step::new(pad(&[0x00, 0x12, 0x07], if short { 64 } else { 65 }), asus_mouse)],
+                steps: vec![Step::new(pad(&[0x00, 0x12, 0x07], if short { 64 } else { 65 }), parse)],
                 ..Entry::new(&format!("ASUS {name} (cable)"), "mouse", 0x0b05, &[cable])
             });
         }
@@ -1718,9 +1724,33 @@ mod tests {
         let rules = md200.channel.as_ref().unwrap();
         assert_eq!((rules[0].usage_page, rules[0].interface, rules[1].usage_page, rules[1].interface), (Some(0xff01), Some(2), None, Some(2)));
         // one entry per id, wireless before cable per row, the receiver last
-        assert_eq!(entries.len(), 12 + 16 + 2, "the Strix Impact II and the Harpe II Ace receiver");
+        assert_eq!(entries.len(), 13 + 17 + 2, "the Strix Impact II and the Harpe II Ace receiver");
         assert_eq!(entries.last().unwrap().product_ids, [0x1ad0]);
         assert!(find(0x1a72).is_none(), "the Gladius III AimPoint's own receiver entry is elsewhere");
+    }
+
+    // test/check-1208-evening.test.js 'ASUS ROG Chakram (#437): 12 07 like the other ROG mice, level in
+    // quarters'
+    #[test]
+    fn asus_rog_chakram_reads_12_07_level_in_quarters() {
+        let rx = super::super::find(&test_device(0x0b05, 0x18e5, "ROG CHAKRAM", &[])).unwrap();
+        let cable = super::super::find(&test_device(0x0b05, 0x18e3, "ROG CHAKRAM", &[])).unwrap();
+        assert_eq!((rx.name.as_str(), cable.name.as_str()), ("ASUS ROG Chakram", "ASUS ROG Chakram (cable)"));
+        assert!(cable.wired && !rx.wired);
+        assert_eq!((rx.family.as_deref(), cable.family.as_deref()), (None, None), "it has a receiver of its own");
+        assert!(crate::unconfirmed::IDS.contains(&"0b05:18e5") && crate::unconfirmed::IDS.contains(&"0b05:18e3"));
+        assert_eq!(request(&rx.steps[0])[..3], [0x00, 0x12, 0x07]);
+        assert_eq!((request(&rx.steps[0]).len(), request(&cable.steps[0]).len()), (65, 65));
+        // The reporter's mouse was at 50 %: level 2 of 4.
+        assert_eq!(run(&rx.steps[0], &frame(&[0x12, 0x07, 0, 0, 2, 0, 0, 0, 0, 0])), Some(Part::new(50, false)));
+        assert_eq!(run(&cable.steps[0], &frame(&[0x12, 0x07, 0, 0, 4, 0, 0, 0, 0, 1])), Some(Part::new(100, true)));
+        assert_eq!(run(&rx.steps[0], &frame(&[0x12, 0x07, 0, 0, 50, 0, 0, 0, 0, 0])), None);
+        // The Chakram X still reads percent.
+        let x = super::super::find(&test_device(0x0b05, 0x1a1a, "ROG CHAKRAM X", &[])).unwrap();
+        assert_eq!(run(&x.steps[0], &frame(&[0x12, 0x07, 0, 0, 64, 0, 0, 0, 0, 0])), Some(Part::new(64, false)));
+        let mut d = test_device(0x0b05, 0x18e5, "", &[(0x000c, 1), (0x0001, 0x80), (0xff00, 1), (0xff01, 1), (0x0001, 5), (0x0001, 6)]);
+        d.channels.iter_mut().for_each(|c| c.interface = 0);
+        assert_eq!(crate::drivers::detect(&d).map(|drv| drv.id()), Some("tabled"));
     }
 
     // test/webdrivers-2026-11-27.test.js 'MCHOSE 0x4D, VGN ldMs and king, Pulsar Fusion2'
