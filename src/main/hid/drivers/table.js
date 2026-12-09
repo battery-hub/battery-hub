@@ -292,9 +292,15 @@ const nuphyFuncRequest = (off) => [0x00, 0x55, 0x05, 0x00, (1 + (off & 0xff) + (
 // The battery byte of the keyboard's current mode (NuPhy IO getBatteryState: mode x 64 + 32).
 const nuphyOffset = (reading) => ((reading && reading._nuphyMode) || 0) * 64 + 32;
 
+// The U1 dongle 19f5:2620 refuses NuPhy IO's reads: on a real Air75 V3 ISO Dongle it answered GetBase and
+// GetFunc (offsets 20, 60, A0) with AA <cmd> FF <the request's bytes 3-7> and no data, and pushed nothing.
+const nuphyRefused = (f, cmd, productId) => productId === 0x2620 && f.length >= 3 && f[0] === 0xaa && f[1] === cmd && f[2] === 0xff;
+const NUPHY_NO_LEVEL = 'keyboard gives no battery level over its 2.4 GHz dongle';
+
 // NuPhy IO's GetFunc 05 reply for the battery byte at offset off (see the NuPhy entry):
 // AA 05 00 <sum> 01 <off lo> <off hi> 00 <value>.
-function nuphyBattery(f, off = 0x20) {
+function nuphyBattery(f, off = 0x20, productId) {
+  if (nuphyRefused(f, 0x05, productId)) throw new Error(NUPHY_NO_LEVEL);
   if (f.length < 9 || f[0] !== 0xaa || f[1] !== 0x05 || f[2] !== 0 || f[4] !== 1 || f[5] !== (off & 0xff) || f[6] !== (off >> 8) || f[7] !== 0) return null;
   let sum = 0;
   for (let i = 4; i < f.length; i++) sum += f[i];
@@ -1140,8 +1146,12 @@ const DEVICES = [
     // gives the current mode at byte 8; the battery is one byte of GetFunc (05) at mode x 64 + 32
     // (getBatteryState): percent in bits 0-6, charging in bit 7. When GetBase gets no answer, offset 0x20
     // (mode 0) is read, as TaskbarVitals nuphy.cpp does (checked on a WH80 on its cable 19f5:a011). NuPhy IO
-    // drives the WH80's dongle 8f01 as the keyboard itself (issue #300); the Node series' U1 dongle 2620
-    // (#291) it opens only to update its firmware, so that one may never answer. Dongles not yet confirmed.
+    // drives the WH80's dongle 8f01 as the keyboard itself (issue #300); the U1 dongle 2620 (#291) it opens
+    // only to update its firmware, and it shows a battery only for the WH80 (isSupportBatteryShow). On a
+    // real Air75 V3 ISO Dongle (2620) GetBase and GetFunc were refused (AA <cmd> FF, no data), so that
+    // answer says the dongle gives no level, as for the AK820 Pro; the same keyboard is read over
+    // Bluetooth (Windows' own level). Not checked with the Node, Kick75 or Halo Lite on 2620. Dongles not
+    // yet confirmed.
     // The Node 75 and Node 100 on their cables (1030-103c, every layout NuPhy IO lists, read 2026-12-04;
     // issue #291) are keyboards to NuPhy IO, read the same way. Not yet confirmed.
     name: 'NuPhy keyboards (NuPhy IO)', kind: 'keyboard', vendorId: 0x19f5,
@@ -1150,12 +1160,15 @@ const DEVICES = [
     steps: [
       {
         request: [0x00, 0x55, 0x04, 0x00, 0x10, 0x10, 0x00, 0x00, 0x00],
-        parse: (f) => (f.length < 9 || f[0] !== 0xaa || f[1] !== 0x04 || f[5] !== 0 || f[6] !== 0 ? null
-          : { _nuphyMode: f[8] <= 7 ? f[8] : 0 }),
+        parse(f, p) {
+          if (nuphyRefused(f, 0x04, p)) throw new Error(NUPHY_NO_LEVEL);
+          return f.length < 9 || f[0] !== 0xaa || f[1] !== 0x04 || f[5] !== 0 || f[6] !== 0 ? null
+            : { _nuphyMode: f[8] <= 7 ? f[8] : 0 };
+        },
       },
-      { request: (reading) => nuphyFuncRequest(nuphyOffset(reading)), parse: (f, _p, reading) => nuphyBattery(f, nuphyOffset(reading)) },
+      { request: (reading) => nuphyFuncRequest(nuphyOffset(reading)), parse: (f, p, reading) => nuphyBattery(f, nuphyOffset(reading), p) },
     ],
-    fallbackSteps: [{ request: nuphyFuncRequest(0x20), parse: nuphyBattery }],
+    fallbackSteps: [{ request: nuphyFuncRequest(0x20), parse: (f, p) => nuphyBattery(f, 0x20, p) }],
   },
   {
     // AJAZZ AJ200 / AJ200P "NL AI" mice on their receivers (vendor 0x363c, issue #293), from OpenMouse

@@ -205,3 +205,24 @@ test('PULSE 3D: a remembered "charging" is dropped when the handle is reopened (
   handle = { n: 2 };
   assert.deepEqual(await pulse.readBattery(device), { capacity: 60, charging: false });
 });
+
+test('NuPhy U1 dongle (19f5:2620): a refused read says the dongle gives no level', () => {
+  const nuphy = table.find({ vendorId: 0x19f5, productId: 0x2620 });
+  // An owner's Air75 V3 ISO Dongle: AA <cmd> FF, the request's bytes 3-7 echoed, no data.
+  const frame = (bytes) => bytes.concat(new Array(64 - bytes.length).fill(0));
+  const base = frame([0xaa, 0x04, 0xff, 0x10, 0x10, 0x00, 0x00, 0x00]);
+  const func = frame([0xaa, 0x05, 0xff, 0x21, 0x01, 0x20, 0x00, 0x00]);
+  assert.throws(() => nuphy.steps[0].parse(base, 0x2620), /no battery level/);
+  assert.throws(() => nuphy.steps[1].parse(func, 0x2620, {}), /no battery level/);
+  assert.throws(() => nuphy.fallbackSteps[0].parse(func, 0x2620), /no battery level/);
+  // the same frames from another NuPhy id are just not an answer
+  assert.equal(nuphy.fallbackSteps[0].parse(func, 0x8f01), null);
+});
+
+test('NuPhy fallback reads offset 0x20 whatever the product id', () => {
+  const nuphy = table.find({ vendorId: 0x19f5, productId: 0xa011 });
+  const f = [0xaa, 0x05, 0x00, 0x00, 0x01, 0x20, 0x00, 0x00, 0x80 | 42].concat(new Array(55).fill(0));
+  f[3] = f.slice(4).reduce((a, b) => a + b, 0) & 0xff;
+  // the runner passes (frame, productId, reading): the product id must not be taken as the offset
+  assert.deepEqual(nuphy.fallbackSteps[0].parse(f, 0xa011, {}), { capacity: 42, charging: true });
+});
