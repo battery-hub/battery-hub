@@ -7,7 +7,7 @@ All notable changes to this project are documented here. Versions follow
 ## [Unreleased]
 
 ### Added
-- A TrafficMonitor-style taskbar strip: with **Settings → System tray → Taskbar display** (on by default) each wireless device gets a chip — its icon and battery level, toned like the tray flyout's rows — drawn on the taskbar itself, not only in the notification area. The strip follows the taskbar's edge and thickness (bottom, top, left, right; auto-hide included), never takes focus, ends in a "+N" chip past eight devices, and opens the app on a click.
+- Battery levels on the taskbar itself, not only in the notification area (**Settings → System tray → Taskbar display**, on by default): one chip per device, its tray picture and level, right next to the tray, the way [TrafficMonitor](https://github.com/zhongyang219/TrafficMonitor) shows its speed readout. Another program's readout already there is never covered: the strip moves left of it, and back when it goes. The strip follows a light or dark taskbar, ends in a "+N" chip past eight devices, shows every device's level on hover and opens the app on a click. Its look can be changed in Settings: next to the tray or at the left end of the taskbar, small, medium or large text, the pill behind each device, the device picture, and coloured levels. Drawn by a small helper, `taskbar-strip.exe` (`src/main/batteries/TaskbarStrip.cs`), built with the others by `scripts/build-batteries.js`.
 
 ## [2.0.13] - 2026-12-08
 

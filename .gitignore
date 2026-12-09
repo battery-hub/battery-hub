@@ -15,3 +15,4 @@ src/main/local-tools.js
 src/main/system-batteries.exe
 src/main/ble-batteries.exe
 src/main/usb-watch.exe
+src/main/taskbar-strip.exe

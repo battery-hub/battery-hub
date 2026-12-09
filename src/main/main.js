@@ -93,6 +93,10 @@ function applyLoginItem() {
   });
 }
 
+// The taskbar strip (taskbar.js): a click on it opens the app.
+const taskbarOptions = () => ({ log: logLine, tr, settings: store.getSettings(), onClick: () => { flyout.hide(); showWindow(); } });
+const TASKBAR_STYLE = ['taskbarPosition', 'taskbarTextSize', 'taskbarPill', 'taskbarShowIcon', 'taskbarColorLevels'];
+
 // The flyout and the taskbar strip both draw from the tray's ordered list.
 function updateLists() {
   const list = tray.list();
@@ -270,7 +274,7 @@ app.whenReady().then(() => {
   tray.setSortMode(store.getSetting('sortMode'));
   tray.setMode(store.getSetting('trayMode'));
   if (store.getSetting('trayEnabled')) tray.start();
-  if (store.getSetting('taskbarEnabled')) taskbar.start();
+  if (store.getSetting('taskbarEnabled')) taskbar.start(taskbarOptions());
   tray.watchTaskbarTheme(nativeTheme);
   // The installer opens the window whatever the startup setting. Started hidden, there is no window
   // until it is opened from the tray.
@@ -455,9 +459,10 @@ ipcMain.handle('settings:set', (evt, patch) => {
   }
   if ('trayMode' in patch) tray.setMode(patch.trayMode); // draws nothing while the tray is off
   if ('taskbarEnabled' in patch) {
-    if (patch.taskbarEnabled) { taskbar.start(); updateLists(); }
+    if (patch.taskbarEnabled) { taskbar.start(taskbarOptions()); updateLists(); }
     else taskbar.stop();
   }
+  if (TASKBAR_STYLE.some((k) => k in patch)) taskbar.setStyle(after);
 
   return after;
 });
@@ -594,12 +599,6 @@ ipcMain.on('app:quit', () => quitApp());
 
 ipcMain.handle('flyout:data', () => flyout.current());
 ipcMain.on('flyout:hide', () => flyout.hide());
-
-// ---- IPC: taskbar strip ----
-
-ipcMain.handle('taskbar:data', () => taskbar.current());
-ipcMain.on('taskbar:size', (evt, size) => taskbar.setContentSize(size && size.w, size && size.h));
-ipcMain.on('taskbar:open-app', () => { flyout.hide(); showWindow(); });
 
 // ---- IPC: personal test tools ----
 // local-tools.js is git-ignored, so this does nothing in a release.

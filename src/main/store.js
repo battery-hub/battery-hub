@@ -18,7 +18,12 @@ const DEFAULT_SETTINGS = {
   trayEnabled: true,        // show tray battery icons
   trayMode: 'list',         // 'perDevice' | 'list'
   trayShowType: true,       // per-device tray icons show the device type beside the battery
-  taskbarEnabled: true,     // show battery chips on the taskbar itself (TrafficMonitor-style)
+  taskbarEnabled: true,     // show battery chips on the taskbar itself, not only in the tray
+  taskbarPosition: 'tray',  // 'tray' (right next to the notification area) | 'left' (left end)
+  taskbarTextSize: 'medium', // 'small' | 'medium' | 'large'
+  taskbarPill: true,        // a soft pill behind each device on the taskbar
+  taskbarShowIcon: true,    // each device's picture beside its level
+  taskbarColorLevels: true, // green / amber / red by charge (off: plain text)
   closeToTray: true,        // hide to tray instead of quitting on close
   launchAtLogin: false,
   startMinimized: false,

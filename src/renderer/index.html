@@ -242,9 +242,51 @@
             <div class="settings-row">
               <div class="settings-label">
                 <span class="settings-title">Taskbar display</span>
-                <span class="settings-hint">Show battery levels on the taskbar itself, like TrafficMonitor.</span>
+                <span class="settings-hint">Show battery levels on the taskbar itself, not only in the tray.</span>
               </div>
               <button class="toggle" data-setting="taskbarEnabled" role="switch"><span class="toggle-knob"></span></button>
+            </div>
+            <div class="settings-row" data-depends="taskbarEnabled">
+              <div class="settings-label">
+                <span class="settings-title">Taskbar position</span>
+                <span class="settings-hint">Where the battery levels sit on the taskbar.</span>
+              </div>
+              <div class="segmented" data-setting="taskbarPosition">
+                <button data-value="tray">Next to the tray</button>
+                <button data-value="left">Left end</button>
+              </div>
+            </div>
+            <div class="settings-row" data-depends="taskbarEnabled">
+              <div class="settings-label">
+                <span class="settings-title">Taskbar text size</span>
+                <span class="settings-hint">The size of the levels on the taskbar.</span>
+              </div>
+              <div class="segmented" data-setting="taskbarTextSize">
+                <button data-value="small">Small</button>
+                <button data-value="medium">Medium</button>
+                <button data-value="large">Large</button>
+              </div>
+            </div>
+            <div class="settings-row" data-depends="taskbarEnabled">
+              <div class="settings-label">
+                <span class="settings-title">Chip background</span>
+                <span class="settings-hint">A soft pill behind each device on the taskbar.</span>
+              </div>
+              <button class="toggle" data-setting="taskbarPill" role="switch"><span class="toggle-knob"></span></button>
+            </div>
+            <div class="settings-row" data-depends="taskbarEnabled">
+              <div class="settings-label">
+                <span class="settings-title">Device icon on the taskbar</span>
+                <span class="settings-hint">Show each device's picture beside its level.</span>
+              </div>
+              <button class="toggle" data-setting="taskbarShowIcon" role="switch"><span class="toggle-knob"></span></button>
+            </div>
+            <div class="settings-row" data-depends="taskbarEnabled">
+              <div class="settings-label">
+                <span class="settings-title">Colored levels</span>
+                <span class="settings-hint">Green, amber and red by charge; plain text when off.</span>
+              </div>
+              <button class="toggle" data-setting="taskbarColorLevels" role="switch"><span class="toggle-knob"></span></button>
             </div>
             <div class="settings-row" data-depends="trayEnabled">
               <div class="settings-label">

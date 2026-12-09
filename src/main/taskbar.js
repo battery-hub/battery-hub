@@ -1,159 +1,144 @@
-const { BrowserWindow, screen } = require('electron');
+const { spawn } = require('child_process');
+const fs = require('fs');
 const path = require('path');
+const readline = require('readline');
+const { imageFile } = require('./tray');
+const { TRAY_KINDS, deviceIconName } = require('../renderer/icons');
 
-// A TrafficMonitor-style strip on the taskbar: one chip per wireless device — the device's icon and
-// battery percent — drawn on the taskbar itself, not only in the notification area.
+// Battery Hub on the taskbar itself, just left of the notification area, the way TrafficMonitor puts
+// its speed readout there: one chip per device, its tray picture and battery level.
 //
-// Windows gives ordinary apps no way to draw into the taskbar (TrafficMonitor reparents its own
-// window into Shell_TrayWnd), so the strip is a frameless, transparent, always-on-top window laid
-// over the taskbar's own rectangle. That rectangle is the display's bounds minus its work area —
-// exactly where the taskbar sits — and it is re-derived on a clock and on display-metric changes,
-// so an auto-hiding, moved or re-thickened taskbar is all followed. The window never takes focus
-// and sits at the left end of the taskbar, where nothing else lives; a click on it opens the app.
-//
-// The strip's size comes from the renderer: the page measures its chips and reports the width (and
-// height, for a taskbar on the left or right edge) it needs, and the window is sized to that. Until
-// the first measurement arrives the window stays hidden, so nothing half-drawn ever shows.
+// taskbar-strip.exe (src/main/batteries/TaskbarStrip.cs) draws the chips in a window of its own that
+// it makes a child of the taskbar. That is the only way onto the taskbar: on Windows 11 the taskbar
+// stays above every other window, so an overlay is hidden behind it, and an Electron window doesn't
+// draw once it is inside Explorer's window. The helper keeps the strip placed (right next to the
+// tray, or left of another program's readout there such as TrafficMonitor's) and follows the
+// taskbar's theme; this module only tells it what to show. Without the exe (not on Windows, or it
+// couldn't be built) there is no strip; the tray icons are unaffected.
 
-const MARGIN = 10;      // px gap between the strip and the ends of the taskbar
-const MAX_THICK = 40;   // the strip never grows thicker than this, however thick the taskbar is
-const MIN_W = 8;
-const POLL_MS = 2000;   // auto-hide and taskbar moves need no event; re-check on a clock anyway
+const PROGRAM = path.join(__dirname, 'taskbar-strip.exe');
+const ASSETS = path.join(__dirname, '..', '..', 'assets');
+const RESTART_MS = 3000;
+const MAX_FAILS = 5;       // in a row, without it once getting onto the taskbar
+const EXPLORER_GONE = 3;   // the helper's exit code when Explorer restarted and took the strip with it
 
-let win = null;
+let child = null;
 let active = false;
 let items = [];
-let contentW = 0;
-let contentH = 0;
-let pollTimer = null;
-let watching = false;
-let lastKey = '';
+let fails = 0;
+let log = () => {};
+let onClick = () => {};
+let translate = (t) => t;
+let style = null; // the look chosen in Settings, as the helper's style line
 
-// The taskbar's rectangle on one display: the part of its bounds the work area does not cover, on
-// whichever edge is thickest. null when the taskbar is hidden (auto-hide) or absent, so the strip
-// hides with it.
-function taskbarRect(display) {
-  const b = display.bounds;
-  const w = display.workArea;
-  const edges = [
-    { edge: 'bottom', x: b.x, y: w.y + w.height, width: b.width, height: (b.y + b.height) - (w.y + w.height) },
-    { edge: 'top', x: b.x, y: b.y, width: b.width, height: w.y - b.y },
-    { edge: 'left', x: b.x, y: w.y, width: w.x - b.x, height: b.height },
-    { edge: 'right', x: w.x + w.width, y: w.y, width: (b.x + b.width) - (w.x + w.width), height: b.height },
-  ];
-  let best = null;
-  for (const c of edges) {
-    const thick = c.edge === 'left' || c.edge === 'right' ? c.width : c.height;
-    if (thick > 0 && (!best || thick > best.thick)) best = { ...c, thick };
-  }
-  return best;
+const available = () => process.platform === 'win32' && fs.existsSync(PROGRAM);
+
+// A device's chip: its tray picture (type and level), the text beside it and how it is toned, as
+// the flyout's rows are.
+function chipOf(d, tr = (t) => t) {
+  const off = !!d.offline || d.capacity == null;
+  const kind = deviceIconName({ product: d.product, driverId: d.driverId, customIcon: d.customIcon, deviceType: d.deviceType });
+  const file = imageFile(d.capacity, !!d.charging && !off, off, TRAY_KINDS.includes(kind) ? kind : null);
+  const text = d.capacity != null ? `${d.capacity}%` : tr('Off');
+  const tone = off ? 'off' : d.charging ? 'charging' : d.capacity <= 10 ? 'bad' : d.capacity <= 20 ? 'warn' : 'ok';
+  // Tabs and line breaks would break the line format: names are shown, never parsed.
+  const name = String(d.name || 'Device').replace(/[\t\r\n]+/g, ' ');
+  return { file, text, tone, name };
 }
 
-function create() {
-  win = new BrowserWindow({
-    width: 120,
-    height: MAX_THICK,
-    show: false,
-    frame: false,
-    transparent: true,
-    hasShadow: false,
-    resizable: false,
-    movable: false,
-    minimizable: false,
-    maximizable: false,
-    skipTaskbar: true,
-    focusable: false, // the strip sits on the taskbar; it must never steal focus from what is under it
-    alwaysOnTop: true,
-    backgroundColor: '#00000000',
-    webPreferences: {
-      backgroundThrottling: false, // keep painting while hidden so it opens on current data
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-  win.setAlwaysOnTop(true, 'screen-saver'); // above the taskbar itself, not just above other windows
-  win.loadFile(path.join(__dirname, '..', 'renderer', 'taskbar.html'));
-  win.on('closed', () => { win = null; });
+// The look chosen in Settings, as the helper's style line (see TaskbarStrip.cs). Unknown values fall
+// back to the defaults, so a hand-edited settings file can't send the helper something it misreads.
+function styleLine(settings = {}) {
+  const size = ['small', 'medium', 'large'].includes(settings.taskbarTextSize) ? settings.taskbarTextSize : 'medium';
+  const flag = (v) => (v === false ? '0' : '1');
+  const where = settings.taskbarPosition === 'left' ? 'left' : 'tray';
+  return `style ${size} ${flag(settings.taskbarPill)} ${flag(settings.taskbarShowIcon)} ${flag(settings.taskbarColorLevels)} ${where}`;
 }
 
-// Lays the window over the taskbar, or hides it when there is no taskbar to lay over (auto-hide,
-// or the strip has nothing to show yet). Moves only when the place actually changed.
-function place() {
-  if (!win || win.isDestroyed()) return;
-  const rect = taskbarRect(screen.getPrimaryDisplay());
-  if (!active || !rect || !contentW) {
-    if (win.isVisible()) win.hide();
-    lastKey = '';
+// The lines that tell the helper what to show (its stdin format, see TaskbarStrip.cs).
+function itemLines(list, tr) {
+  return ['items', ...list.map((d) => {
+    const c = chipOf(d, tr);
+    return ['dev', c.file, c.text, c.tone, c.name].join('\t');
+  }), 'end'];
+}
+
+function send(lines) {
+  if (!child) return;
+  try { child.stdin.write(`${lines.join('\n')}\n`); } catch (_) {}
+}
+
+function startHelper() {
+  if (child || !active || !available()) return;
+  try {
+    child = spawn(PROGRAM, ['--parent', String(process.pid)], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  } catch (e) {
+    child = null;
+    log('ERROR', `taskbar strip failed to start: ${e && e.message}`);
     return;
   }
-  const vertical = rect.edge === 'left' || rect.edge === 'right';
-  let x, y, width, height;
-  if (vertical) {
-    width = Math.min(contentW, MAX_THICK);
-    height = Math.min(contentH, rect.height - 2 * MARGIN);
-    x = rect.x + Math.round((rect.thick - width) / 2);
-    y = rect.y + rect.height - MARGIN - height; // anchored to the bottom of the edge
-  } else {
-    width = Math.min(contentW, rect.width - 2 * MARGIN);
-    height = Math.min(MAX_THICK, rect.thick);
-    x = rect.x + MARGIN;
-    y = rect.y + Math.round((rect.thick - height) / 2);
-  }
-  const key = `${x},${y},${width},${height}`;
-  if (key === lastKey) return;
-  lastKey = key;
-  win.setBounds({ x, y, width: Math.max(width, MIN_W), height: Math.max(height, MIN_W) });
-  if (!win.isVisible()) win.show();
-}
-
-// The renderer reports the size its chips need after every render.
-function setContentSize(w, h) {
-  const nw = Math.ceil(Number(w)) || 0;
-  const nh = Math.ceil(Number(h)) || 0;
-  if (nw === contentW && nh === contentH) return;
-  contentW = nw;
-  contentH = nh;
-  place();
+  const self = child;
+  self.stdin.on('error', () => {}); // a helper that died mid-write is handled on 'exit'
+  readline.createInterface({ input: self.stdout }).on('line', (line) => {
+    if (line === 'click') onClick();
+    else if (line.startsWith('placed ')) fails = 0;
+  });
+  const ended = (code) => {
+    if (child !== self) return;
+    child = null;
+    if (!active) return;
+    // Explorer restarting takes the strip with it: come back as soon as the new taskbar is there.
+    // Anything else is a fault: try again a few times, then leave the tray icons to it.
+    if (code !== EXPLORER_GONE && ++fails > MAX_FAILS) {
+      log('ERROR', `taskbar strip keeps stopping (exit ${code}), it is off until the app restarts`);
+      return;
+    }
+    setTimeout(startHelper, RESTART_MS);
+  };
+  self.on('error', () => ended(null));
+  self.on('exit', ended);
+  send([`root ${ASSETS}`, ...(style ? [style] : []), ...itemLines(items, translate)]);
 }
 
 // devices come in the cards' order (tray.list()), most urgent first or the user's own.
 function update(devices) {
   items = [...devices];
-  if (win && !win.isDestroyed()) win.webContents.send('taskbar-data', items);
-  place();
+  send(itemLines(items, translate));
 }
 
-function watchScreen() {
-  if (watching) return;
-  watching = true;
-  screen.on('display-metrics-changed', place);
-  pollTimer = setInterval(place, POLL_MS);
-  pollTimer.unref?.();
+// A change of look in Settings: the strip is drawn again at once.
+function setStyle(settings) {
+  style = styleLine(settings);
+  send([style]);
 }
 
-// The strip is on (at start, or turned on in Settings): the window is made and laid over the
-// taskbar as soon as it has something to show.
-function start() {
+// The strip is on (at start, or turned on in Settings). opts: { log, onClick, tr, settings }.
+function start(opts = {}) {
+  if (opts.settings) style = styleLine(opts.settings);
+  if (opts.log) log = opts.log;
+  if (opts.onClick) onClick = opts.onClick;
+  if (opts.tr) translate = opts.tr;
   active = true;
-  if (!win || win.isDestroyed()) create();
-  watchScreen();
-  place();
+  fails = 0;
+  if (!available()) {
+    log('INFO', 'taskbar strip: taskbar-strip.exe not found, the strip is not shown');
+    return;
+  }
+  startHelper();
 }
 
-// The strip is turned off, or the app quits: the window goes until start(). A late device update
-// draws nothing meanwhile.
+// The strip is turned off, or the app quits: the helper takes its window off the taskbar as it ends.
 function stop() {
   active = false;
-  lastKey = '';
-  if (win && !win.isDestroyed()) win.destroy();
-  win = null;
+  if (!child) return;
+  const old = child;
+  child = null;
+  try { old.stdin.end('quit\n'); } catch (_) {}
+  const kill = setTimeout(() => { try { old.kill(); } catch (_) {} }, 1500);
+  kill.unref?.();
 }
 
-function destroy() {
-  stop();
-}
-
+const destroy = stop;
 const current = () => items;
 
-module.exports = { taskbarRect, start, stop, destroy, update, current, setContentSize, place };
+module.exports = { start, stop, destroy, update, current, setStyle, chipOf, itemLines, styleLine };
