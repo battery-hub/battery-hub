@@ -268,6 +268,10 @@ const BH_STRINGS = {
     "Notification test (this PC only)": "Проверка уведомлений (только этот компьютер)",
     "Low battery alerts are off in Settings": "Уведомления о низком заряде отключены в настройках",
     "This device is no longer saved": "Это устройство больше не сохранено",
+    "Windows has startup turned off for Battery Hub.": "Автозапуск Battery Hub отключён в Windows.",
+    "Turn Battery Hub on in Windows Settings > Apps > Startup.": "Включите Battery Hub в Windows: Параметры > Приложения > Автозагрузка.",
+    "Open Startup settings": "Открыть параметры автозагрузки",
+    "Updates come from the Microsoft Store. Open it and check for updates.": "Обновления приходят из Microsoft Store. Откройте его и проверьте наличие обновлений.",
   },
   es: {
     'Devices': 'Dispositivos',
@@ -442,6 +446,10 @@ const BH_STRINGS = {
     'Settings can be saved and read back.': 'Los ajustes se guardan y se leen bien.',
     'Reinstall Battery Hub.': 'Reinstala Battery Hub.',
     'Check your internet connection.': 'Comprueba tu conexión a internet.',
+    "Windows has startup turned off for Battery Hub.": "El inicio automático de Battery Hub está desactivado en Windows.",
+    "Turn Battery Hub on in Windows Settings > Apps > Startup.": "Activa Battery Hub en Configuración de Windows > Aplicaciones > Inicio.",
+    "Open Startup settings": "Abrir la configuración de Inicio",
+    "Updates come from the Microsoft Store. Open it and check for updates.": "Las actualizaciones llegan desde Microsoft Store. Ábrela y busca actualizaciones.",
   },
 
   zh: {
@@ -617,6 +625,10 @@ const BH_STRINGS = {
     'Settings can be saved and read back.': '设置可以正常保存和读取。',
     'Reinstall Battery Hub.': '请重新安装 Battery Hub。',
     'Check your internet connection.': '请检查网络连接。',
+    "Windows has startup turned off for Battery Hub.": "Windows 已关闭 Battery Hub 的开机启动。",
+    "Turn Battery Hub on in Windows Settings > Apps > Startup.": "请在 Windows 设置 > 应用 > 启动 中打开 Battery Hub。",
+    "Open Startup settings": "打开启动设置",
+    "Updates come from the Microsoft Store. Open it and check for updates.": "更新来自 Microsoft Store。请打开它并检查更新。",
   },
 
   he: {
@@ -792,6 +804,10 @@ const BH_STRINGS = {
     'Settings can be saved and read back.': 'ההגדרות נשמרות ונקראות כראוי.',
     'Reinstall Battery Hub.': 'התקינו מחדש את Battery Hub.',
     'Check your internet connection.': 'בדקו את החיבור לאינטרנט.',
+    "Windows has startup turned off for Battery Hub.": "ההפעלה האוטומטית של Battery Hub כבויה ב-Windows.",
+    "Turn Battery Hub on in Windows Settings > Apps > Startup.": "הפעילו את Battery Hub בהגדרות Windows > אפליקציות > אתחול.",
+    "Open Startup settings": "פתיחת הגדרות האתחול",
+    "Updates come from the Microsoft Store. Open it and check for updates.": "העדכונים מגיעים מ-Microsoft Store. פתחו אותו ובדקו אם יש עדכונים.",
   },
 
   // Português do Brasil. Termos do Windows em pt-BR (Configurações, Bandeja do sistema); avisos sem
@@ -1061,6 +1077,10 @@ const BH_STRINGS = {
     'This number is the battery percentage': 'Este número é a porcentagem da bateria',
     "Battery level shown in the device's own app": 'Nível da bateria mostrado no app do próprio dispositivo',
     'Save and add': 'Salvar e adicionar',
+    "Windows has startup turned off for Battery Hub.": "A inicialização automática do Battery Hub está desativada no Windows.",
+    "Turn Battery Hub on in Windows Settings > Apps > Startup.": "Ative o Battery Hub em Configurações do Windows > Aplicativos > Inicialização.",
+    "Open Startup settings": "Abrir configurações de inicialização",
+    "Updates come from the Microsoft Store. Open it and check for updates.": "As atualizações vêm da Microsoft Store. Abra-a e procure atualizações.",
   },
 };
 
