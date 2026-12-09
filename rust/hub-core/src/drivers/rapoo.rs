@@ -34,9 +34,21 @@ const VENDOR: u16 = 0x24ae;
 /// from an MT760 receiver (1870); the MT760PRO NearLink receiver 186a (issue #413) sent
 /// BB B0 02 00 00 01 31 01 at 49 % (owner: 50 %). Nothing is written to these (`LISTEN_ONLY`).
 /// Charging isn't known for this frame. Not confirmed on hardware.
-const PRODUCTS: [u16; 7] = [0x1413, 0x1417, 0x14a1, 0x14a9, 0x4613, 0x46a1, 0x186a];
+///
+/// Rapoo's V700DIY keyboards push a third frame on the same channel, report 0xBD, about every 5 s:
+///
+/// ```text
+/// BD 01 00 6E 64 64 00 <state: 01 battery, 02 charging> <percent> <15 changing bytes>
+/// ```
+///
+/// The V700DIY-98's receiver 1905 (issue #439): its owner's Set up profile reads byte 8 of this
+/// 24-byte report and shows the right level (86 %); so does the V700-DIY 87's owner for receiver
+/// 1906 (issue #446, 69 %). The layout and the charging byte are from Wireless-Device-Battery-Monitor
+/// (rapoo_v700.rs, captured live on a V700DIY-75, receiver 1907). Rapoo's web driver was not
+/// reachable here. Nothing is written. The built-in read is not confirmed on hardware.
+const PRODUCTS: [u16; 9] = [0x1413, 0x1417, 0x14a1, 0x14a9, 0x4613, 0x46a1, 0x186a, 0x1905, 0x1906];
 /// rapoo.js `LISTEN_ONLY`: receivers that get no unlock, only listened to.
-const LISTEN_ONLY: [u16; 1] = [0x186a];
+const LISTEN_ONLY: [u16; 3] = [0x186a, 0x1905, 0x1906];
 pub const UNLOCK: [u8; 33] = {
     let mut u = [0u8; 33];
     u[0] = 0x06;
@@ -47,9 +59,17 @@ pub const UNLOCK: [u8; 33] = {
 const TIMEOUT: Duration = Duration::from_millis(4000);
 /// The VT3 MAX (1417, issue #285) sends report 7 only every 6-10 s while idle, as
 /// Wireless-Device-Battery-Monitor measured on one (rapoo.rs, issue #424 there), so it is heard
-/// longer. 186a: one frame in three ~10 s scan windows.
-const SLOW_PUSHERS: [u16; 2] = [0x1417, 0x186a];
+/// longer. 186a: one frame in three ~10 s scan windows; 1905/1906: ~5 s.
+const SLOW_PUSHERS: [u16; 4] = [0x1417, 0x186a, 0x1905, 0x1906];
 const SLOW_TIMEOUT: Duration = Duration::from_millis(10500);
+/// rapoo.js `RARE_PUSHERS`: the MT760PRO (186a) sends its level only now and then (issue #413: one
+/// frame while it was switched off and on during a scan, nothing for minutes on the card), and
+/// nothing asks it for one: Rapoo's own web driver only listens too (read 2026-12-09). Until it
+/// sends one, the card waits instead of failing.
+const RARE_PUSHERS: [u16; 1] = [0x186a];
+/// What a rare pusher says when nothing came: "waiting ..." is an expected failure (diagnostics),
+/// so the card keeps its last level.
+const WAITING: &str = "waiting for the mouse to send its level";
 const REPOKE: Duration = Duration::from_millis(1000);
 const READ_SLICE_MS: i32 = 100;
 
@@ -65,10 +85,14 @@ fn command_channel(d: &LogicalDevice) -> Option<&Channel> {
 
 /// Report 7 to a reading, or `None` for any other frame. The level reads 0 or 1 for a moment
 /// after plugging in, so only 2-100 counts. The Telink BB B0 frame: a level (charging unknown) when
-/// byte 5 says byte 6 is one.
+/// byte 5 says byte 6 is one. The V700DIY's BD frame: state at byte 7 (1 battery, 2 charging),
+/// percent at byte 8.
 pub fn parse_status(f: &[u8]) -> Option<Reading> {
     if f.len() >= 7 && f[0] == 0xbb && f[1] == 0xb0 {
         return (f[5] == 1 && (1..=100).contains(&f[6])).then(|| Reading::level(f[6]));
+    }
+    if f.len() >= 9 && f[0] == 0xbd {
+        return ((f[7] == 1 || f[7] == 2) && (1..=100).contains(&f[8])).then(|| Reading::new(f[8], f[7] == 2));
     }
     if f.len() < 9 || f[0] != 0x07 {
         return None;
@@ -135,6 +159,9 @@ impl Driver for Rapoo {
             if let Some(r) = parse_status(&hid.read(status_path, READ_SLICE_MS)?) {
                 return Ok(r);
             }
+        }
+        if RARE_PUSHERS.contains(&d.product_id) {
+            return Err(WAITING.into());
         }
         Err("mouse is not answering".into())
     }
@@ -222,6 +249,34 @@ mod tests {
         assert_eq!(newest(&[b, a]), Some(Reading::new(50, false)));
         assert_eq!(newest(&[junk]), None);
         assert_eq!(newest(&[]), None);
+    }
+
+    // test/check-1209.test.js 'Rapoo V700DIY-98 24ae:1905 (#439): listens for report BD, level byte 8,
+    // state byte 7' and 'Rapoo V700-DIY 87 24ae:1906 (#446): same BD frame, listen only'
+    #[test]
+    fn v700diy_receivers_listen_for_report_bd_level_byte_8_state_byte_7() {
+        let channels = [(0xff00, 0x02), (0x0001, 0x06)];
+        for pid in [0x1905, 0x1906] {
+            assert_eq!(detect(&test_device(0x24ae, pid, "Rapoo 2.4G Wireless Device", &channels)).map(|x| x.id()), Some("rapoo"));
+            assert!(LISTEN_ONLY.contains(&pid) && SLOW_PUSHERS.contains(&pid) && !RARE_PUSHERS.contains(&pid));
+            assert_eq!(listen_for(pid), Duration::from_millis(10500));
+        }
+        let bd = |state: u8, level: u8| -> Vec<u8> { [0xbd, 0x01, 0x00, 0x6e, 0x64, 0x64, 0x00, state, level].into_iter().chain([0x5a; 15]).collect() };
+        assert_eq!(parse_status(&bd(1, 86)), Some(Reading::new(86, false))); // owner's profile: byte 8 of 24 = 86 %
+        assert_eq!(parse_status(&bd(2, 0x4a)), Some(Reading::new(74, true))); // V700DIY-75 capture (WDBM)
+        assert_eq!(parse_status(&bd(1, 69)), Some(Reading::new(69, false))); // the V700-DIY 87's owner
+        assert_eq!(parse_status(&bd(0, 50)), None);
+        assert_eq!(parse_status(&bd(1, 0)), None);
+        assert_eq!(parse_status(&bd(1, 101)), None);
+        assert_eq!(parse_status(&bd(1, 50)[..8]), None, "JS f.length >= 9");
+    }
+
+    // test/check-1209.test.js 'Rapoo MT760PRO 186a: no frame yet means waiting, not a failure (#413)'
+    #[test]
+    fn mt760pro_with_no_frame_yet_is_waiting_not_a_failure() {
+        assert_eq!(RARE_PUSHERS, [0x186a]);
+        assert!(crate::diagnostics::is_expected_failure(WAITING, false));
+        assert!(!crate::diagnostics::is_expected_failure("mouse is not answering", false));
     }
 
     #[test]

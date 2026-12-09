@@ -402,6 +402,15 @@ pub(super) fn entries() -> Vec<Entry> {
             steps: vec![Step::new(pad(&[0x55, 0x65, 0x01], 64), mchose_status)],
             ..Entry::new("MCHOSE X9", "headset", 0x3837, &[0x6045])
         },
+        // MCHOSE V9 Turbo (3837:600d, issue #442): the V9 Turbo+'s M HUB read (55 65 01 on FF90). The
+        // owner's scan has 55 65 32 02 at 50 % and 55 65 00 1a asleep; Wireless-Device-Battery-Monitor
+        // (mchose_x9.rs, via HaloBattery #193/#215) reads 600D the same way, 60 % as M HUB showed. M HUB
+        // itself was not reachable to re-read. Not confirmed on hardware here.
+        Entry {
+            channel: Some(vec![Rule::page(0xff90).usage(0x01)]),
+            steps: vec![Step::new(pad(&[0x55, 0x65, 0x01], 64), mchose_status)],
+            ..Entry::new("MCHOSE V9 Turbo", "headset", 0x3837, &[0x600d])
+        },
         // MCHOSE's "MC" headset protocol (mc_headset_battery above; issue #229).
         Entry {
             channel: Some(vec![Rule::page(0xff07).usage(0x0222)]),
@@ -559,9 +568,9 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_of_its_ids() {
         let mine = entries();
-        assert_eq!(mine.len(), 33);
+        assert_eq!(mine.len(), 34);
         assert_eq!(mine[0].name, "SteelSeries Arctis 1");
-        assert_eq!(mine[32].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
+        assert_eq!(mine[33].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
         for e in &mine {
             assert!(!e.steps.is_empty() && !e.kind.is_empty(), "{}", e.name);
             for s in e.steps.iter().chain(e.fallback_steps.iter().flatten()) {
@@ -836,6 +845,25 @@ mod tests {
     }
 
     // protocols.test.js 'MCHOSE V9 Pro 2 speaks the MC protocol, and the X9 reads charging, full and asleep'
+    // test/check-1209.test.js 'MCHOSE V9 Turbo 3837:600d (#442): asked 55 65 01 on ff90, the owner's
+    // scan frames'
+    #[test]
+    fn mchose_v9_turbo_is_asked_55_65_01_on_ff90() {
+        let dev = test_device(0x3837, 0x600d, "MCHOSE V9 Turbo", &[(0xff21, 1), (0xff90, 1), (0x000c, 1)]);
+        let entry = crate::drivers::table::find(&dev).unwrap();
+        assert_eq!((entry.name.as_str(), entry.kind), ("MCHOSE V9 Turbo", "headset"));
+        assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
+        let step = &entry.steps[0];
+        assert_eq!(step.request.build(&Partial::default()).unwrap()[..3], [0x55, 0x65, 0x01]);
+        let run = |f: &[u8]| (step.parse)(&pad(f, 64), 0x600d, &Partial::default());
+        assert_eq!(run(&[0x55, 0x65, 0x32, 0x02]), Some(Part::new(50, false))); // owner: 50 %
+        assert_eq!(run(&[0x55, 0x65, 0x00, 0x1a]), Some(OFFLINE));
+        for other in [[0x55, 0x22, 0x02, 0x04], [0x55, 0x22, 0x04, 0x05], [0x55, 0x11, 0x01, 0x00]] {
+            assert_eq!(run(&other), None);
+        }
+        assert!(crate::unconfirmed::IDS.contains(&"3837:600d"));
+    }
+
     #[test]
     fn mchose_v9_pro_2_and_x9() {
         let v9p2 = entry(0x3837, 0x6011);

@@ -43,6 +43,54 @@ fn redragon_power(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part
     }
 }
 
+/// table.js `dareuTgBattery`: DAREU's TG firmware reply (tgdevice.js): a 65-byte read or one whose
+/// first byte has no low nibble starts with the report id, which is dropped; then byte 0's low nibble
+/// 2 = ok, [6] status (1 or 2 charging), [7] level.
+fn dareu_tg_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    let g = if f.len() == 65 || (!f.is_empty() && f[0] & 0x0f == 0) { &f[1..] } else { f };
+    if g.len() < 8 || g[0] & 0x0f != 2 {
+        return None;
+    }
+    let charging = g[6] == 1 || g[6] == 2;
+    if g[7] == 0 {
+        return Some(if charging { Part::charging(true) } else { OFFLINE });
+    }
+    Some(Part::new(g[7].min(100), charging))
+}
+
+/// table.js `atkEvisionReply`: ATK HUB's EVISION_V2 keyboard replies (the YOGO 75 PRO entry): AA,
+/// byte 2 = FF an error, the request code echoed at bytes 5-6, data from byte 8.
+fn atk_evision_reply(f: &[u8], code: u8) -> bool {
+    f.len() >= 10 && f[0] == 0xaa && f[5] == code && f[6] == 0
+}
+
+/// table.js `atkEvisionStart`: the start (AA 10) reply; an error means the keyboard isn't there.
+fn atk_evision_start(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    if !atk_evision_reply(f, 0x01) {
+        None
+    } else if f[2] == 0xff {
+        Some(OFFLINE)
+    } else {
+        Some(Part::empty())
+    }
+}
+
+/// table.js `atkEvisionPower`: the power_info (AA 30) reply: level at byte 8 (capped at 100), byte 9
+/// = 2 charging; level 0 while not charging is off.
+fn atk_evision_power(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    if !atk_evision_reply(f, 0x02) {
+        return None;
+    }
+    if f[2] == 0xff {
+        return Some(OFFLINE);
+    }
+    let charging = f[9] == 2;
+    if f[8] == 0 && !charging {
+        return Some(OFFLINE);
+    }
+    Some(if f[8] == 0 { Part::charging(charging) } else { Part::new(f[8].min(100), charging) })
+}
+
 /// The Redragon M690 PRO's feature report 5 (8 bytes), sent then read back.
 fn m690_step(request: Vec<u8>, parse: impl Fn(&[u8], u16, &Partial) -> Option<Part> + Send + Sync + 'static) -> Step {
     Step::feature(0x05, 8, parse).with_request(request).with_wait(30).with_tries(3)
@@ -163,6 +211,37 @@ pub(super) fn entries() -> Vec<Entry> {
                 }),
             ],
             ..Entry::new("ATK A9 PRO MAX (Hechi)", "mouse", 0x373b, &[0x1147, 0x1148, 0x1196])
+        },
+        // DAREU's "USB 2.4G Receiver" 260D:0042 (issue #434, thought to be an EK75 Pro's), as DAREU's own
+        // web driver reads the keyboard behind it (dr.dareu.com, read 2026-12-09: products/0042 = Type 2
+        // dongle, FwType 0 -> TgDongleHidDevice; tgdevice.js GetBatteryStatus). FwType 0 uses feature
+        // report 0 (64 bytes) on the 0x000C/0x0001 collection: <target> 03 07 80, the target 0x10 for the
+        // first slot (DAREU's default). A reply is valid when its first byte's low nibble is 2; then [6]
+        // status (1 or 2 charging), [7] the level in percent. DAREU strips a leading report-id byte first.
+        // Not confirmed on hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0x000c).usage(0x01)]),
+            steps: vec![Step::feature(0x00, 65, dareu_tg_battery).with_request(pad(&[0x00, 0x10, 0x03, 0x07, 0x80], 65)).with_wait(50).with_tries(6)],
+            ..Entry::new("DAREU 2.4G receiver (TG)", "keyboard", 0x260d, &[0x0042])
+        },
+        // ATK YOGO 75 PRO keyboard on its 2.4G dongle 373B:11FF (issue #444), as ATK's own ATK HUB reads it
+        // (v3.2.35, read 2026-12-09: device table "0x11ff":"yogo_75pro", EVISION_V2 keyboard controller).
+        // On 0xFF60/0x61 it writes 32-byte frames AA <cmd> <offset lo> <offset hi> <length> <request code
+        // lo> <hi> 00..: first AA 10 (start), then AA 30 (power_info). A reply echoes the request code at
+        // bytes 5-6, byte 2 = FF is an error, and its data starts at byte 8: the level (capped at 100),
+        // then 2 = charging. ATK HUB tries a 64-byte frame when 32 gets no answer. Not confirmed on
+        // hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0xff60).usage(0x61)]),
+            steps: vec![
+                Step::new(pad(&[0x00, 0xaa, 0x10, 0, 0, 0, 0x01, 0x00], 33), atk_evision_start),
+                Step::new(pad(&[0x00, 0xaa, 0x30, 0, 0, 0, 0x02, 0x00], 33), atk_evision_power),
+            ],
+            fallback_steps: Some(vec![
+                Step::new(pad(&[0x00, 0xaa, 0x10, 0, 0, 0, 0x01, 0x00], 65), atk_evision_start),
+                Step::new(pad(&[0x00, 0xaa, 0x30, 0, 0, 0, 0x02, 0x00], 65), atk_evision_power),
+            ]),
+            ..Entry::new("ATK YOGO 75 PRO (dongle)", "keyboard", 0x373b, &[0x11ff])
         },
         // ATK "Waizowl" mice (ATK's web hub, class Qr; vendor driver decoded, not hardware-confirmed):
         // report 2, 0E 81 01 = get control data; byte 5 the level, 6 the state (1 charging, 2 asleep or
@@ -471,6 +550,19 @@ pub(super) fn entries() -> Vec<Entry> {
             ],
             ..Entry::new("Ninjutso Sora V3", "mouse", 0x093a, &[0xeb02, 0xe010])
         },
+        // Ninjutso TEN / TEN AIR receiver 093a:eb01 (issue #445): OpenMouse's mouse-protocol (from the
+        // JavaScript of Ninjutso's NinjaForce web panel; not checked on hardware there) puts it in the Sora
+        // V3's protocol group, read the same way. The owner's scan saw feature 6 all zeros, which is what
+        // it returns before a request is set. NinjaForce itself was not reachable to re-read. Not confirmed
+        // on hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0xff01)]),
+            steps: vec![
+                ninjutso_step(0x12, |v| (1..=100).contains(&v).then(|| Part::level(v))),
+                ninjutso_step(0x11, |v| Some(Part::charging(v == 1))),
+            ],
+            ..Entry::new("Ninjutso TEN", "mouse", 0x093a, &[0xeb01])
+        },
         // G-Wolves VUK on its 8K Receiver-N (33e4:3917, issue #375) and its cable (3908). G-Wolves' web
         // driver (mouse.xyz) marks the VUK "old protocol"; its getOldBattery (read in a copy of that
         // driver's code): feature report 0 of 64 bytes, 00 02 8F <1 on the receiver, 0 on the cable>,
@@ -622,13 +714,15 @@ mod tests {
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 68] = [
+    const NAMES: [&str; 71] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
         "SteelSeries Apex Pro Wireless",
         "SteelSeries Apex Pro TKL Wireless (cable)",
         "ATK A9 PRO MAX (Hechi)",
+        "DAREU 2.4G receiver (TG)",
+        "ATK YOGO 75 PRO (dongle)",
         "ATK Duckbill ELITE (Waizowl)",
         "MCHOSE A5 V3, A7 V3, K7 V2, R7 Ultra, V7 Pro, G3 V3",
         "VGN Dragonfly F1 V2 Extreme, Falcon3 Extreme",
@@ -683,6 +777,7 @@ mod tests {
         "CROCIRIS X7",
         "DARKRIM SHADOW",
         "Ninjutso Sora V3",
+        "Ninjutso TEN",
         "G-Wolves VUK",
         "G-Wolves VUK (cable)",
         "Delux M800 Pro",
@@ -716,7 +811,9 @@ mod tests {
                 assert_eq!((global.name.as_str(), global.vendor_id), (e.name.as_str(), e.vendor_id), "entry {i}");
                 assert_eq!(global.product_ids, e.product_ids);
             }
-            assert!(e.fallback_steps.is_none() && !e.fallback_on_refusal && e.wake.is_none());
+            // the YOGO 75 PRO's 64-byte frames are its only fallback (ATK HUB tries them when 32 gets no answer)
+            assert_eq!(e.fallback_steps.is_some(), e.name == "ATK YOGO 75 PRO (dongle)", "{}", e.name);
+            assert!(!e.fallback_on_refusal && e.wake.is_none());
             assert!(!e.steps.is_empty());
         }
     }
@@ -1113,5 +1210,106 @@ mod tests {
                 }
             }
         }
+    }
+
+    // test/check-1209.test.js 'Ninjutso TEN 093a:eb01 (#445): feature 6, 06 12 level / 06 11 charging,
+    // value at byte 8'
+    #[test]
+    fn ninjutso_ten_reads_feature_6_like_the_sora_v3() {
+        let channels = [(0x000c, 1), (0x0001, 0x80), (0xff00, 1), (0xff01, 1), (0xff02, 1), (0x0001, 2), (0x0001, 6)];
+        let dev = test_device(0x093a, 0xeb01, "Ninjutso Ten Air", &channels);
+        let entry = crate::drivers::table::find(&dev).unwrap();
+        assert_eq!((entry.name.as_str(), entry.kind), ("Ninjutso TEN", "mouse"));
+        assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
+        let (level, charge) = (&entry.steps[0], &entry.steps[1]);
+        assert_eq!(req(level)[..5], [0x06, 0x12, 0x00, 0x00, 0x01]);
+        assert_eq!((level.via, level.report_id, level.length), (Via::Feature, 0x06, 16));
+        let r = |cmd: u8, v: u8| [0x06, cmd, 0, 0, 1, 0, 0, 0, v, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(p(level, &r(0x12, 15)), Some(Part::level(15))); // owner: 15 %
+        assert_eq!(p(level, &[0u8; 16]), None); // the scan's all-zero report 6
+        assert_eq!(p(charge, &r(0x11, 1)), Some(Part::charging(true)));
+        assert!(crate::unconfirmed::IDS.contains(&"093a:eb01"));
+    }
+
+    // test/check-1209.test.js 'ATK YOGO 75 PRO dongle 373b:11ff: AA 10 then AA 30, level at byte 8 (ATK
+    // HUB, #444)'
+    #[test]
+    fn atk_yogo_75_pro_dongle_asks_aa_10_then_aa_30() {
+        let dev = test_device(0x373b, 0x11ff, "", &[(0xff60, 0x61)]);
+        let yogo = crate::drivers::table::find(&dev).unwrap();
+        assert_eq!((yogo.name.as_str(), yogo.kind), ("ATK YOGO 75 PRO (dongle)", "keyboard"));
+        assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
+        let rules = yogo.channel.as_ref().unwrap();
+        assert_eq!((rules.len(), rules[0].usage_page, rules[0].usage), (1, Some(0xff60), UsageRule::Is(0x61)));
+        assert_eq!(req(&yogo.steps[0])[..8], [0x00, 0xaa, 0x10, 0, 0, 0, 0x01, 0x00]);
+        assert_eq!(req(&yogo.steps[0]).len(), 33);
+        assert_eq!(req(&yogo.steps[1])[..8], [0x00, 0xaa, 0x30, 0, 0, 0, 0x02, 0x00]);
+        assert_eq!(req(&yogo.steps[1]).len(), 33);
+        let fallback = yogo.fallback_steps.as_ref().unwrap();
+        assert_eq!((req(&fallback[0]), req(&fallback[1])), (pad(&req(&yogo.steps[0]), 65), pad(&req(&yogo.steps[1]), 65)));
+        assert!(!yogo.fallback_on_refusal);
+        let reply = |code: u8, b2: u8, level: u8, state: u8| {
+            let mut f = vec![0u8; 32];
+            f[0] = 0xaa;
+            f[1] = 0x30;
+            f[2] = b2;
+            f[5] = code;
+            f[8] = level;
+            f[9] = state;
+            f
+        };
+        assert_eq!(p(&yogo.steps[0], &reply(0x01, 0, 0, 0)), Some(Part::empty()));
+        assert_eq!(p(&yogo.steps[0], &reply(0x01, 0xff, 0, 0)), Some(OFFLINE));
+        assert_eq!(p(&yogo.steps[1], &reply(0x02, 0, 51, 1)), Some(Part::new(51, false)));
+        assert_eq!(p(&yogo.steps[1], &reply(0x02, 0, 80, 2)), Some(Part::new(80, true)));
+        assert_eq!(p(&yogo.steps[1], &reply(0x02, 0xff, 0, 0)), Some(OFFLINE));
+        assert_eq!(p(&yogo.steps[1], &reply(0x01, 0, 51, 1)), None); // the start's reply is not the level
+        // edges: level 0 off unless charging, above 100 capped, short or a non-zero byte 6 is no reply
+        assert_eq!(p(&yogo.steps[1], &reply(0x02, 0, 0, 1)), Some(OFFLINE));
+        assert_eq!(p(&yogo.steps[1], &reply(0x02, 0, 0, 2)), Some(Part::charging(true)));
+        assert_eq!(p(&yogo.steps[1], &reply(0x02, 0, 120, 1)), Some(Part::new(100, false)));
+        assert_eq!(p(&yogo.steps[1], &reply(0x02, 0, 51, 1)[..9]), None);
+        let mut b6 = reply(0x02, 0, 51, 1);
+        b6[6] = 1;
+        assert_eq!(p(&yogo.steps[1], &b6), None);
+        assert!(crate::unconfirmed::IDS.contains(&"373b:11ff"));
+    }
+
+    // test/check-1209.test.js 'DAREU 2.4G receiver 260d:0042: TG battery read on feature report 0
+    // (dr.dareu.com, #434)'
+    #[test]
+    fn dareu_tg_receiver_reads_feature_report_0() {
+        let dev = test_device(0x260d, 0x0042, "", &[(0x000c, 0x01)]);
+        let dareu = crate::drivers::table::find(&dev).unwrap();
+        assert_eq!((dareu.name.as_str(), dareu.kind), ("DAREU 2.4G receiver (TG)", "keyboard"));
+        assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
+        let step = &dareu.steps[0];
+        assert_eq!((step.via, step.report_id, step.length, step.wait_ms, step.tries), (Via::Feature, 0x00, 65, Some(50), Some(6)));
+        assert_eq!(req(step)[..5], [0x00, 0x10, 0x03, 0x07, 0x80]);
+        assert_eq!(req(step).len(), 65);
+        let reply = |status: u8, level: u8| {
+            let mut f = vec![0u8; 65];
+            f[1] = 0x12;
+            f[2] = 3;
+            f[3] = 7;
+            f[4] = 0x80;
+            f[7] = status;
+            f[8] = level;
+            f
+        };
+        assert_eq!(p(step, &reply(0, 87)), Some(Part::new(87, false)));
+        assert_eq!(p(step, &reply(1, 60)), Some(Part::new(60, true)));
+        assert_eq!(p(step, &reply(0, 0)), Some(OFFLINE));
+        let mut bad = reply(0, 87);
+        bad[1] = 0x11;
+        assert_eq!(p(step, &bad), None);
+        // edges: status 2 charges too, level 0 while charging has no level, above 100 is capped, and a
+        // reply without its report id (first byte's low nibble 2) is read as it is
+        assert_eq!(p(step, &reply(2, 50)), Some(Part::new(50, true)));
+        assert_eq!(p(step, &reply(1, 0)), Some(Part::charging(true)));
+        assert_eq!(p(step, &reply(0, 150)), Some(Part::new(100, false)));
+        assert_eq!(p(step, &reply(0, 87)[1..]), Some(Part::new(87, false)));
+        assert_eq!(p(step, &reply(0, 87)[1..8]), None, "short");
+        assert!(crate::unconfirmed::IDS.contains(&"260d:0042"));
     }
 }

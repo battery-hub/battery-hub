@@ -40,8 +40,16 @@ const MCHOSE_VENDORS: [u16; 3] = [0x3837, 0xa8a4, 0xa8a5];
 const VGN: u16 = 0x391d;
 /// VGN's YJX ids: the Dragonfly Y2 and F1 V2 families, cable and receiver.
 const VGN_YJX: [u16; 12] = [0x1001, 0x1a01, 0x1003, 0x1a03, 0x100a, 0x1a09, 0x100b, 0x1a0a, 0x1017, 0x1a14, 0x1019, 0x1a16];
-/// VGN's Dragonfly3 SE, under MCHOSE's vendor id.
+/// VGN's Dragonfly3 SE, under MCHOSE's vendor id. MCHOSE's own M HUB lists 3837:4042 as the G3 V2
+/// Pro on its cable (read 2026-12-09); the read is the same 55 30, and on a cable MCHOSE's gmouse
+/// skips the 55 ED online check, as this path does.
 const VGN_ON_MCHOSE: (u16, u16) = (0x3837, 0x4042);
+/// MCHOSE G3 V2 / G3 V2 Pro (issue #443): receiver 3837:4245, cable 418c. Its FF01/0x0010 collection
+/// is the gmouse one (vigil-watt read 89 % on a real G3 V2 receiver; MCHOSE-Monitor, WDBM
+/// mchose_g3.rs and MyFinder mchose_g3v2.py send the same 55 30 and 55 ED). M HUB itself was not
+/// reachable to re-read.
+const MCHOSE: u16 = 0x3837;
+const MCHOSE_G3V2: [u16; 2] = [0x4245, 0x418c];
 const PAGE: u16 = 0xff01;
 const USAGE: u16 = 0x10;
 /// Report id 0 and the 64-byte report.
@@ -97,6 +105,11 @@ fn channel_of(d: &LogicalDevice) -> Option<&Channel> {
 fn is_g3a(d: &LogicalDevice) -> bool {
     let mchose = MCHOSE_VENDORS.contains(&d.vendor_id) || MCHOSE_NAME.is_match(&format!("{} {}", d.manufacturer, d.product));
     mchose && G3A_NAME.is_match(&d.product)
+}
+
+/// yjx.js `isG3v2`: an MCHOSE G3 V2 by its ids, asked like a G3 A.
+fn is_g3v2(d: &LogicalDevice) -> bool {
+    d.vendor_id == MCHOSE && MCHOSE_G3V2.contains(&d.product_id)
 }
 
 fn is_vgn_yjx(d: &LogicalDevice) -> bool {
@@ -196,7 +209,7 @@ fn read(link: &mut impl Link, d: &LogicalDevice) -> Res<Reading> {
 /// The JS `try` block of readBattery: the G3 A's online question, then the battery request (VGN's
 /// form too for VGN's mice when the first gets no answer).
 fn ask_battery(link: &mut impl Link, d: &LogicalDevice) -> Res<Reply> {
-    if is_g3a(d) {
+    if is_g3a(d) || is_g3v2(d) {
         // Receivers that only answer the battery command can still provide a reading.
         let online = match link.exchange(&STATUS_REQUEST, parse_status) {
             Ok(online) => Some(online),
@@ -220,7 +233,7 @@ impl Driver for Yjx {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        (VENDORS.contains(&d.vendor_id) || is_g3a(d) || is_vgn_yjx(d)) && channel_of(d).is_some()
+        (VENDORS.contains(&d.vendor_id) || is_g3a(d) || is_g3v2(d) || is_vgn_yjx(d)) && channel_of(d).is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
@@ -235,6 +248,7 @@ mod tests {
     use crate::device::test_device;
     use crate::drivers::detect;
     use crate::drivers::exchange::TIMEOUT;
+    use crate::drivers::exchange::pad;
     use crate::hid::ERR_WRITE;
 
     fn level(capacity: u8, charging: bool) -> Option<Reply> {
@@ -437,6 +451,27 @@ mod tests {
         let mut fake = Fake::new(None);
         assert_eq!(read(&mut fake, &receiver), Ok(Reading::new(68, false)));
         assert_eq!(fake.commands, [0x30]);
+    }
+
+    // test/check-1209.test.js 'MCHOSE G3 V2 Pro 3837:4245 (#443): yjx gmouse read on FF01/0x0010'
+    #[test]
+    fn mchose_g3_v2_receiver_and_cable_are_read_like_a_g3_a() {
+        // the reporter's channels
+        let channels = [(0x0001, 0x06), (0x0001, 0x02), (0xff01, 0x10), (0x000c, 0x01), (0x0001, 0x80), (0xffa5, 0x88), (0xff05, 0x02), (0xff06, 0x02)];
+        for pid in [0x4245, 0x418c] {
+            let mut d = test_device(0x3837, pid, "YJX-CHIP MCHOSE G3 V2 Pro", &channels);
+            d.manufacturer = "YJX-CHIP".into();
+            assert_eq!(crate::drivers::detect(&d).map(|x| x.id()), Some("yjx"), "{pid:04x}");
+            assert!(is_g3v2(&d) && !is_g3a(&d));
+            // asked whether the mouse is online first, then the battery, as gmouse does
+            let mut fake = Fake::new(Some(true));
+            assert_eq!(read(&mut fake, &d), Ok(Reading::new(68, false)));
+            assert_eq!(fake.commands, [0xed, 0x30]);
+        }
+        assert!(!is_g3v2(&test_device(0x3837, 0x4042, "", &[(0xff01, 0x10)])), "4042 stays the VGN path, no online check");
+        let frame = |level: u8, charging: u8| pad(&[0xaa, 0x30, 0, 0, 0, 0, 0, 0, level, charging], 64);
+        assert_eq!(parse_reply(&frame(80, 0)), Some(Reply::Level(Reading::new(80, false))));
+        assert_eq!(parse_reply(&frame(89, 1)), Some(Reply::Level(Reading::new(89, true))));
     }
 
     /// A receiver whose collection has its own path, since the F0 form is remembered by path.

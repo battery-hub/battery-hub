@@ -603,16 +603,24 @@ pub fn nuphy_offset(reading: &Partial) -> u16 {
     mode.wrapping_mul(64).wrapping_add(32) as u16
 }
 
+/// What the NuPhy U1 dongle's refusal means (the AK820 Pro's words too).
+pub const NUPHY_NO_LEVEL: &str = "keyboard gives no battery level over its 2.4 GHz dongle";
+
+/// table.js `nuphyRefused`: the U1 dongle 19f5:2620 refuses NuPhy IO's reads: on a real Air75 V3
+/// ISO Dongle it answered GetBase and GetFunc (offsets 20, 60, A0) with AA <cmd> FF <the request's
+/// bytes 3-7> and no data, and pushed nothing (found by fanatic789, PR #450).
+pub fn nuphy_refused(f: &[u8], cmd: u8, product_id: u16) -> bool {
+    product_id == 0x2620 && f.len() >= 3 && f[0] == 0xaa && f[1] == cmd && f[2] == 0xff
+}
+
 /// NuPhy IO's GetFunc 05 reply for the battery byte at offset `off` (see the NuPhy entry):
 /// AA 05 00 <sum of bytes 4..> 01 <off lo> <off hi> 00 <value>: percent in bits 0-6, charging in
-/// bit 7. JS default `off` 0x20 (mode 0).
-///
-/// Note for the NuPhy entry's fallback step (`parse: nuphyBattery`, used bare): tabled.js calls a
-/// parse as `parse(frame, productId, reading)`, so there `off` is the product id, not 0x20, and the
-/// reply to the 0x20 request never matches (for a011, 8f01 and 2620 alike). test/scan-1129 calls
-/// that parse with the frame alone, so it gets 0x20. `|f, _, _| nuphy_battery(f, 0x20)` is what the
-/// request asks for; `|f, pid, _| nuphy_battery(f, pid)` is what the Electron app does at run time.
-pub fn nuphy_battery(f: &[u8], off: u16) -> Option<Part> {
+/// bit 7. JS default `off` 0x20 (mode 0). The U1 dongle's refusal fails the read
+/// ([`NUPHY_NO_LEVEL`], JS throws it).
+pub fn nuphy_battery(f: &[u8], off: u16, product_id: u16) -> Option<Part> {
+    if nuphy_refused(f, 0x05, product_id) {
+        return Some(Part::fail(NUPHY_NO_LEVEL));
+    }
     if f.len() < 9
         || f[0] != 0xaa
         || f[1] != 0x05
@@ -1405,13 +1413,13 @@ mod tests {
         let mut nu = vec![0u8; 64];
         nu[..9].copy_from_slice(&[0xaa, 0x05, 0x00, 0, 0x01, 0x20, 0x00, 0x00, 0x80 | 50]);
         nu[3] = nu[4..].iter().fold(0u8, |a, b| a.wrapping_add(*b));
-        assert_eq!(nuphy_battery(&nu, 0x20), Some(Part::new(50, true)));
-        assert_eq!(nuphy_battery(&nu, nuphy_offset(&with_mode(0))), Some(Part::new(50, true)));
-        // what the bare `parse: nuphyBattery` gets at run time: the product id as the offset
-        assert_eq!(nuphy_battery(&nu, 0x2620), None);
+        assert_eq!(nuphy_battery(&nu, 0x20, 0x2620), Some(Part::new(50, true)));
+        assert_eq!(nuphy_battery(&nu, nuphy_offset(&with_mode(0)), 0x2620), Some(Part::new(50, true)));
+        // another offset's reply is not this one's
+        assert_eq!(nuphy_battery(&nu, 0x60, 0x2620), None);
         let mut bad = nu.clone();
         bad[3] ^= 1;
-        assert_eq!(nuphy_battery(&bad, 0x20), None);
+        assert_eq!(nuphy_battery(&bad, 0x20, 0x2620), None);
         // NuPhy IO reads the battery of the current mode: mode 1 (Windows on a WH80) at offset 96
         assert_eq!(nuphy_func_request(nuphy_offset(&with_mode(1))), [0x00, 0x55, 0x05, 0x00, 0x61, 0x01, 0x60, 0x00, 0x00]);
         assert_eq!(nuphy_func_request(nuphy_offset(&none())), [0x00, 0x55, 0x05, 0x00, 0x21, 0x01, 0x20, 0x00, 0x00]);
@@ -1419,9 +1427,9 @@ mod tests {
         let mut m1 = vec![0u8; 64];
         m1[..9].copy_from_slice(&[0xaa, 0x05, 0x00, 0, 0x01, 0x60, 0x00, 0x00, 77]);
         m1[3] = m1[4..].iter().fold(0u8, |a, b| a.wrapping_add(*b));
-        assert_eq!(nuphy_battery(&m1, nuphy_offset(&with_mode(1))), Some(Part::new(77, false)));
-        assert_eq!(nuphy_battery(&m1, nuphy_offset(&with_mode(0))), None, "another mode's byte");
-        assert_eq!(nuphy_battery(&m1[..8], 0x60), None, "short");
+        assert_eq!(nuphy_battery(&m1, nuphy_offset(&with_mode(1)), 0x2620), Some(Part::new(77, false)));
+        assert_eq!(nuphy_battery(&m1, nuphy_offset(&with_mode(0)), 0x2620), None, "another mode's byte");
+        assert_eq!(nuphy_battery(&m1[..8], 0x60, 0x2620), None, "short");
     }
 
     // test/scan-1130.test.js 'MCHOSE K87 V3: QHW request and reply (#305)'

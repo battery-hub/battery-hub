@@ -376,27 +376,30 @@ pub(super) fn entries() -> Vec<Entry> {
         // at mode x 64 + 32 (getBatteryState): percent in bits 0-6, charging in bit 7. When GetBase gets
         // no answer, offset 0x20 (mode 0) is read, as TaskbarVitals nuphy.cpp does (checked on a WH80 on
         // its cable 19f5:a011). NuPhy IO drives the WH80's dongle 8f01 as the keyboard itself (issue
-        // #300); the Node series' U1 dongle 2620 (#291) it opens only to update its firmware, so that one
-        // may never answer. Dongles not yet confirmed. The Node 75 and Node 100 on their cables
-        // (1030-103c, every layout NuPhy IO lists, read 2026-12-04; issue #291) are keyboards to NuPhy
-        // IO, read the same way. Not yet confirmed.
+        // #300); the U1 dongle 2620 (#291) it opens only to update its firmware, and it shows a battery
+        // only for the WH80. On a real Air75 V3 ISO Dongle (2620; PR #450, issue #448) GetBase and GetFunc
+        // were refused (AA <cmd> FF, no data), so that answer says the dongle gives no level, as for the
+        // AK820 Pro. Not checked with the Node, Kick75 or Halo Lite on 2620. Dongles not yet confirmed.
+        // The Node 75 and Node 100 on their cables (1030-103c, every layout NuPhy IO lists, read
+        // 2026-12-04; issue #291) are keyboards to NuPhy IO, read the same way. Not yet confirmed.
         Entry {
             channel: Some(vec![Rule::page(0x01).no_usage()]),
             steps: vec![
-                Step::new(vec![0x00, 0x55, 0x04, 0x00, 0x10, 0x10, 0x00, 0x00, 0x00], |f, _, _| {
-                    if f.len() < 9 || f[0] != 0xaa || f[1] != 0x04 || f[5] != 0 || f[6] != 0 {
+                Step::new(vec![0x00, 0x55, 0x04, 0x00, 0x10, 0x10, 0x00, 0x00, 0x00], |f, p, _| {
+                    if nuphy_refused(f, 0x04, p) {
+                        Some(Part::fail(NUPHY_NO_LEVEL))
+                    } else if f.len() < 9 || f[0] != 0xaa || f[1] != 0x04 || f[5] != 0 || f[6] != 0 {
                         None
                     } else {
                         let mode = if f[8] <= 7 { f[8] } else { 0 };
                         Some(Fields::default().with_scratch(NUPHY_MODE, i64::from(mode)).into())
                     }
                 }),
-                Step::dynamic(|r| nuphy_func_request(nuphy_offset(r)), |f, _, r| nuphy_battery(f, nuphy_offset(r))),
+                Step::dynamic(|r| nuphy_func_request(nuphy_offset(r)), |f, p, r| nuphy_battery(f, nuphy_offset(r), p)),
             ],
-            // JS `parse: nuphyBattery` (bare): tabled.js would pass the product id as its `off`, so the
-            // reply to this 0x20 request could never match; the offset the request asks for is read
-            // (what test/scan-1129 checks, calling the parse with the frame alone).
-            fallback_steps: Some(vec![Step::new(nuphy_func_request(0x20), |f, _, _| nuphy_battery(f, 0x20))]),
+            // The runner calls parse(frame, productId, reading): the offset is fixed here, not taken from
+            // it (PR #450; this port read 0x20 here already).
+            fallback_steps: Some(vec![Step::new(nuphy_func_request(0x20), |f, p, _| nuphy_battery(f, 0x20, p))]),
             ..Entry::new(
                 "NuPhy keyboards (NuPhy IO)",
                 "keyboard",
@@ -1114,6 +1117,41 @@ mod tests {
         assert_eq!((nuphy.steps[1].parse)(&m1, 0x2620, &mode(0)), None, "another mode's byte");
         // mode 7: offset 0x1e0, both bytes of the offset in the request and its sum
         assert_eq!(nuphy.steps[1].request.build(&mode(7)), Some(vec![0x00, 0x55, 0x05, 0x00, 0xe2, 0x01, 0xe0, 0x01, 0x00]));
+    }
+
+    // test/scan-1129.test.js 'NuPhy U1 dongle (19f5:2620): a refused read says the dongle gives no level
+    // (PR #450)'
+    #[test]
+    fn nuphy_u1_dongle_a_refused_read_says_the_dongle_gives_no_level() {
+        let nuphy = get(0x19f5, 0x2620, "");
+        // An owner's Air75 V3 ISO Dongle: AA <cmd> FF, the request's bytes 3-7 echoed, no data.
+        let base = frame(&[0xaa, 0x04, 0xff, 0x10, 0x10, 0x00, 0x00, 0x00]);
+        let func = frame(&[0xaa, 0x05, 0xff, 0x21, 0x01, 0x20, 0x00, 0x00]);
+        let refused = Some(Part::fail("keyboard gives no battery level over its 2.4 GHz dongle"));
+        let fallback = &nuphy.fallback_steps.as_ref().unwrap()[0];
+        assert_eq!((nuphy.steps[0].parse)(&base, 0x2620, &p()), refused);
+        assert_eq!((nuphy.steps[1].parse)(&func, 0x2620, &p()), refused);
+        assert_eq!((fallback.parse)(&func, 0x2620, &p()), refused);
+        // the same frames from another NuPhy id are just not an answer (GetBase's, with bytes 5-6 zero,
+        // reads as mode 0 there, as in the JS)
+        assert_eq!((fallback.parse)(&func, 0x8f01, &p()), None);
+        assert_eq!((nuphy.steps[0].parse)(&base, 0xa011, &p()), Some(Fields::default().with_scratch(NUPHY_MODE, 0).into()));
+        // GetBase's refusal is not GetFunc's
+        assert_eq!((nuphy.steps[0].parse)(&func, 0x2620, &p()), None);
+        assert_eq!((fallback.parse)(&base, 0x2620, &p()), None);
+    }
+
+    // test/check-1209.test.js 'NuPhy fallback read checks offset 0x20, not the product id the runner
+    // passes (PR #450)'
+    #[test]
+    fn nuphy_fallback_read_checks_offset_0x20_not_the_product_id() {
+        let mut d = test_device(0x19f5, 0xa011, "", &[(1, 0)]);
+        d.channels[0].path = std::ffi::CString::new("a").unwrap();
+        let nuphy = crate::drivers::table::find(&d).unwrap();
+        let mut f = vec![0u8; 64];
+        f[..9].copy_from_slice(&[0xaa, 0x05, 0x00, 0x00, 0x01, 0x20, 0x00, 0x00, 0x80 | 42]);
+        f[3] = f[4..].iter().fold(0u8, |a, b| a.wrapping_add(*b));
+        assert_eq!((nuphy.fallback_steps.as_ref().unwrap()[0].parse)(&f, 0xa011, &p()), Some(Part::new(42, true)));
     }
 
     #[test]

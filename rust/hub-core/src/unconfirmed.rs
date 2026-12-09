@@ -3,10 +3,11 @@
 //! is right, so an owner can confirm it in one click. Add every new device here; take it out once
 //! someone confirms it (and drop "not confirmed yet" from the README and the site).
 //!
-//! Port of src/main/hid/unconfirmed.js (upgrade-electron 61c88e0).
+//! Port of src/main/hid/unconfirmed.js (upgrade-electron 094dd7c).
 
 /// 'vvvv:pppp' (lowercase hex), as in unconfirmed.js IDS.
 pub const IDS: &[&str] = &[
+    "093a:eb01", // Ninjutso TEN / TEN AIR receiver (#445, table.js)
     "03f0:018b", // HyperX Cloud II Wireless HP-era dongle (README, CHANGELOG, table.js)
     "04a5:800a", // BenQ ZOWIE DW mice 4K receiver (README, CHANGELOG, zowie.js)
     "04a5:800d", // BenQ ZOWIE EC-DW cable (README, CHANGELOG, zowie.js)
@@ -32,7 +33,6 @@ pub const IDS: &[&str] = &[
     "10f5:5002", // Turtle Beach Burst II Air cable (README, CHANGELOG, turtle-beach.js)
     "10f5:5004", // Turtle Beach Burst II Air receiver (README, CHANGELOG, turtle-beach.js)
     "1532:052c", // Razer Kraken V3 Pro
-    "1532:051e", // Razer Nari Essential dongle (#412, table.js)
     "1532:0536", // Razer Barracuda X (2021) 2.4 GHz dongle (README, CHANGELOG, table.js)
     "1532:0550", // Razer Barracuda X (2022) dongles, own request (CHANGELOG 'not confirmed here yet', barracuda-x.js; unsure, README lists it plain)
     "1532:0552", // Razer Barracuda X (2022) dongles, own request (CHANGELOG 'not confirmed here yet', barracuda-x.js; unsure, README lists it plain)
@@ -54,6 +54,8 @@ pub const IDS: &[&str] = &[
     "24ae:14a1", // Rapoo VT0 Air MAX dongle (#388, rapoo.js)
     "24ae:46a1", // Rapoo VT0 Air MAX on its cable (#388, rapoo.js)
     "24ae:186a", // Rapoo MT760PRO NearLink receiver (#413, rapoo.js BB frame)
+    "24ae:1905", // Rapoo V700DIY-98 receiver (#439, rapoo.js BD frame)
+    "24ae:1906", // Rapoo V700-DIY 87 receiver (#446, rapoo.js BD frame)
     "258a:2033", // Glorious Model O 2 PRO 1K receiver (#423, sinowealth.js)
     "258a:2034", // Glorious Model D 2 PRO 1K receiver (#423, sinowealth.js)
     "258a:2035", // Glorious Model O 2 PRO 4K/8K receiver (#423, sinowealth.js)
@@ -72,6 +74,8 @@ pub const IDS: &[&str] = &[
     "33e4:3908", // G-Wolves VUK cable (README, CHANGELOG, table.js)
     "3554:fc0a", // Zebronics receiver: level only ever seen at 100 % (table.js, TaskbarVitals)
     "3537:100f", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
+    "260d:0042", // DAREU 2.4G receiver, TG firmware (#434, table.js, dr.dareu.com)
+    "373b:11ff", // ATK YOGO 75 PRO 2.4G dongle (#444, table.js, ATK HUB)
     "3537:103e", // GameSir Super Nova receiver (#430, table.js)
     "3537:1098", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
     "35bb:d3fb", // HECATE G3M PRO receiver (#391, kysona.js)
@@ -89,7 +93,10 @@ pub const IDS: &[&str] = &[
     "379a:0921", // Icefall PRO G375, I-CHIP (#297, table.js)
     "379a:a006", // HATOR HELLYBERRY HK75WL dongle (README, CHANGELOG, compx.js)
     "3837:3033", // MCHOSE G75 V2/G87 V2/K87S/K99 V3 2.4G receiver, command 5 (CHANGELOG, table.js; unsure, README lists it plain)
+    "3837:4245", // MCHOSE G3 V2 / G3 V2 Pro receiver (#443, yjx.js)
+    "3837:418c", // MCHOSE G3 V2 / G3 V2 Pro on its cable (#443, yjx.js)
     "3837:6013", // MCHOSE R9 headset (README, CHANGELOG, table.js)
+    "3837:600d", // MCHOSE V9 Turbo headset dongle (#442, table.js)
     "391d:2a03", // VGN V98Pro V4 2.4G dongles (README, CHANGELOG, table.js)
     "391d:2a04", // VGN V98Pro V4 2.4G dongles (README, CHANGELOG, table.js)
     "391d:2a0a", // VGN V98Pro V4 2.4G dongles (README, CHANGELOG, table.js)
@@ -157,8 +164,18 @@ mod tests {
         }
     }
 
+    // upgrade-electron 63d261c..094dd7c (2026-12-09): the new devices are asked about; the Razer Nari
+    // Essential is confirmed by its owner (#412) and GameSir 3537:1040 is no longer read (#428, #438).
+    #[test]
+    fn the_devices_added_on_2026_12_09_are_asked_about() {
+        for id in ["093a:eb01", "24ae:1905", "24ae:1906", "260d:0042", "373b:11ff", "3837:4245", "3837:418c", "3837:600d"] {
+            assert!(IDS.contains(&id), "{id}");
+        }
+        assert!(!IDS.contains(&"1532:051e") && !IDS.contains(&"3537:1040"));
+    }
+
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 93);
+        assert_eq!(IDS.len(), 100);
     }
 }
