@@ -6,6 +6,9 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- A TrafficMonitor-style taskbar strip: with **Settings → System tray → Taskbar display** (on by default) each wireless device gets a chip — its icon and battery level, toned like the tray flyout's rows — drawn on the taskbar itself, not only in the notification area. The strip follows the taskbar's edge and thickness (bottom, top, left, right; auto-hide included), never takes focus, ends in a "+N" chip past eight devices, and opens the app on a click.
+
 ## [2.0.13] - 2026-12-08
 
 ### Added

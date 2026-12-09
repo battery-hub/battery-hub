@@ -1,0 +1,45 @@
+/* The taskbar strip: chips in a row (or a column, on a taskbar at the left or right edge), drawn
+   over the taskbar itself. Dark pills with light text read on both light and dark taskbars; the
+   tone colours match the flyout's rows. */
+html, body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+}
+body { width: max-content; }
+
+.strip {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  box-sizing: border-box;
+}
+body.vertical .strip {
+  flex-direction: column;
+  padding: 6px 3px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(12, 12, 16, 0.55);
+  color: #f2f2f5;
+  font: 600 11px/1 'Segoe UI', system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chip:hover { background: rgba(12, 12, 16, 0.8); }
+.chip .icon { display: inline-flex; }
+.chip .icon svg { display: block; }
+.chip[data-tone='ok'] { color: #7ce38b; }
+.chip[data-tone='warn'] { color: #ffd166; }
+.chip[data-tone='bad'] { color: #ff6b6b; }
+.chip.off { color: #9a9aa2; }
+.chip.more { font-weight: 700; }

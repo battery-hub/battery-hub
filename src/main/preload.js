@@ -59,6 +59,16 @@ contextBridge.exposeInMainWorld('batteryHub', {
   hideFlyout: () => ipcRenderer.send('flyout:hide'),
   openApp: () => ipcRenderer.send('flyout:open-app'),
 
+  // taskbar strip
+  getTaskbarData: () => ipcRenderer.invoke('taskbar:data'),
+  onTaskbarData: (cb) => {
+    const listener = (evt, data) => cb(data);
+    ipcRenderer.on('taskbar-data', listener);
+    return () => ipcRenderer.removeListener('taskbar-data', listener);
+  },
+  taskbarSize: (size) => ipcRenderer.send('taskbar:size', size),
+  taskbarOpenApp: () => ipcRenderer.send('taskbar:open-app'),
+
   // window / app
   minimizeWindow: () => ipcRenderer.send('window:minimize'),
   closeWindow: () => ipcRenderer.send('window:close'),
