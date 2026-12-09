@@ -151,7 +151,7 @@ Battery Hub reads the devices below directly, plus any Bluetooth device that rep
 | CROCIRIS | X7 |
 | DARKRIM | SHADOW |
 | Delux | M800 Pro |
-| NuPhy | WH80 on its cable; not confirmed yet: the WH80 dongle, Node 75 and Node 100 on their cables, and Node series keyboards on the U1 dongle |
+| NuPhy | WH80 on its cable, Air75 V3 over Bluetooth; not confirmed yet: the WH80 dongle, Node 75 and Node 100 on their cables, and Node series keyboards on the U1 dongle. The Air75 V3 gives no battery level over the U1 dongle (19f5:2620) |
 | AJAZZ | AJ200 and AJ200P (NL AI) mice, AJ179 V2 (2.4G receiver); not confirmed yet: AJ159 NL, AJ159 NL P and AJ179 NL P (NearLink dongle and cable) |
 | HECATE | G5 Max headset (receiver and cable); not confirmed yet: the dock edition (base and cable), the G5 MAX v2, and the G3M PRO mouse on its receiver (35bb:d3fb) |
 | ATK headsets | N9 PRO, N9 Ultra (first generation) |
