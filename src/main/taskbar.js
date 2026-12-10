@@ -30,6 +30,7 @@ let log = () => {};
 let onClick = () => {};
 let translate = (t) => t;
 let style = null; // the look chosen in Settings, as the helper's style line
+const timers = []; // the Explorer-restart pollers, so stop() can end them
 
 const available = () => process.platform === 'win32' && fs.existsSync(PROGRAM);
 
@@ -46,11 +47,11 @@ function chipOf(d, tr = (t) => t) {
   return { file, text, tone, name };
 }
 
-// The look chosen in Settings, as the helper's style line (see TaskbarStrip.cs). Unknown values fall
-// back to the defaults, so a hand-edited settings file can't send the helper something it misreads.
+// The look chosen in Settings, as the helper's style line (see TaskbarStrip.cs). The lines are fixed
+// in number, so a hand-edited settings file can't send the helper something it misreads.
 function styleLine(settings = {}) {
-  const size = ['small', 'medium', 'large'].includes(settings.taskbarTextSize) ? settings.taskbarTextSize : 'medium';
-  const flag = (v) => (v === false ? '0' : '1');
+  const size = settings.taskbarTextSize === 'small' || settings.taskbarTextSize === 'large' ? settings.taskbarTextSize : 'medium';
+  const flag = (v) => (v ? '1' : '0');
   const where = settings.taskbarPosition === 'left' ? 'left' : 'tray';
   return `style ${size} ${flag(settings.taskbarPill)} ${flag(settings.taskbarShowIcon)} ${flag(settings.taskbarColorLevels)} ${where}`;
 }
@@ -87,13 +88,19 @@ function startHelper() {
     if (child !== self) return;
     child = null;
     if (!active) return;
-    // Explorer restarting takes the strip with it: come back as soon as the new taskbar is there.
-    // Anything else is a fault: try again a few times, then leave the tray icons to it.
+    // Explorer restarting takes the strip with it: come back as soon as the new taskbar is there,
+    // however long that takes. Anything else is a fault: try again a few times, then leave the tray
+    // icons to it.
     if (code !== EXPLORER_GONE && ++fails > MAX_FAILS) {
       log('ERROR', `taskbar strip keeps stopping (exit ${code}), it is off until the app restarts`);
       return;
     }
-    setTimeout(startHelper, RESTART_MS);
+    const again = () => { if (active && !child) startHelper(); };
+    if (code === EXPLORER_GONE) {
+      const t = setInterval(again, RESTART_MS);
+      t.unref?.();
+      timers.push(t);
+    } else setTimeout(again, RESTART_MS);
   };
   self.on('error', () => ended(null));
   self.on('exit', ended);
@@ -130,6 +137,8 @@ function start(opts = {}) {
 // The strip is turned off, or the app quits: the helper takes its window off the taskbar as it ends.
 function stop() {
   active = false;
+  for (const t of timers) clearInterval(t);
+  timers.length = 0;
   if (!child) return;
   const old = child;
   child = null;

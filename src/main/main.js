@@ -410,6 +410,7 @@ ipcMain.handle('devices:set-hidden', (evt, { id, hidden }) => {
   if (hidden) {
     notifier.reset(id);
     tray.removeDevice(id);
+    updateLists(); // the flyout and the taskbar strip lose it at once, not at the next reading
   }
   restartPoller();
   return saved;

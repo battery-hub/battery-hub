@@ -168,6 +168,12 @@ class Strip : Form {
     return img;
   }
 
+  // Pictures are cached for the lifetime of the app; a long run must not keep every one loaded.
+  void ForgetPictures() {
+    foreach (var img in images.Values) img.Dispose();
+    images.Clear();
+  }
+
   Color ToneColor(string tone, bool light) {
     if (!colorLevels && tone != "off") tone = "plain";
     switch (tone) {
@@ -204,12 +210,14 @@ class Strip : Form {
     int chipH = Math.Min(thick, (int)Math.Round(28 * k * s)), pad = (int)Math.Round(7 * s);
     int icon = showIcon ? (int)Math.Round(20 * k * s) : 0, inner = showIcon ? (int)Math.Round(3 * s) : 0;
     int between = (int)Math.Round(4 * s);
-    using (var font = new Font("Segoe UI Semibold", textPx * s, FontStyle.Regular, GraphicsUnit.Pixel))
+    var font = new Font("Segoe UI Semibold", textPx * s, FontStyle.Regular, GraphicsUnit.Pixel);
     using (var probe = new Bitmap(1, 1))
     using (var pg = Graphics.FromImage(probe)) {
       pg.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+      // Text is centred in the chip beside the picture, as measured here; the chip's second pad
+      // makes a chip with no picture the width the text needs.
       var widths = new List<int>();
-      foreach (var c in shown) widths.Add(pad + icon + inner + (int)Math.Ceiling(pg.MeasureString(c.Text, font).Width) + pad - (showIcon ? (int)(4 * s) : (int)(2 * s)));
+      foreach (var c in shown) widths.Add(pad * (showIcon ? 2 : 1) + (showIcon ? icon + inner : 0) + (int)Math.Ceiling(pg.MeasureString(c.Text, font).Width));
       if (more > 0) widths.Add(pad * 2 + (int)Math.Ceiling(pg.MeasureString("+" + more, font).Width));
 
       int w, h;
@@ -247,7 +255,11 @@ class Strip : Form {
             if (img != null && showIcon) g.DrawImage(img, ix, iy, icon, icon);
             using (var brush = new SolidBrush(ToneColor(c.Tone, light))) {
               var size = g.MeasureString(c.Text, font);
-              g.DrawString(c.Text, font, brush, ix + icon + inner, r.Y + (chipH - size.Height) / 2f);
+              // Centred in the room left of the chip's right pad: beside the picture when it is shown,
+              // in the middle of the chip when it isn't.
+              float textX = showIcon ? ix + icon + inner : r.X + pad;
+              float room = r.Right - pad - textX;
+              g.DrawString(c.Text, font, brush, textX + Math.Max(0, (room - size.Width) / 2f), r.Y + (chipH - size.Height) / 2f);
             }
           } else {
             using (var brush = new SolidBrush(ToneColor("plain", light))) {
@@ -261,6 +273,7 @@ class Strip : Form {
         }
         pillBrush.Dispose();
       }
+      font.Dispose();
       return bmp;
     }
   }
@@ -332,7 +345,7 @@ class Strip : Form {
       if (taskbar == IntPtr.Zero) return; // Explorer restarting: the strip went with the old taskbar
       if (bar != taskbar || GetParent(Handle) != taskbar) { if (!Embed(taskbar)) return; }
       if (chips.Count == 0 || root == "") {
-        if (Visible || lastKey != "hidden") { ShowWindow(Handle, SW_HIDE); lastKey = "hidden"; Program.Say("hidden"); }
+        if (lastKey != "hidden") { ShowWindow(Handle, SW_HIDE); lastKey = "hidden"; Program.Say("hidden"); }
         return;
       }
       RECT b;
@@ -344,6 +357,7 @@ class Strip : Form {
       int thick = vertical ? b.R - b.L : b.B - b.T;
       string look = theme + s + thick + vertical;
       if (dirty || look != lastLook) {
+        if (!dirty) ForgetPictures(); // only a look change can mean other pictures are needed
         string tooltip;
         using (var bmp = Render(s, vertical, thick, out tooltip)) {
           width = bmp.Width; height = bmp.Height;
@@ -401,6 +415,9 @@ static class Program {
     GC.KeepAlive(made);
     bool explorerGone = false;
     strip.HandleDestroyed += (s, e) => { if (!quitting) { explorerGone = true; Application.ExitThread(); } };
+    // The strip is a child of the taskbar: it is never closed by the user, and a closed form is a
+    // closed window, so any close but the app's own is taken as the taskbar having gone.
+    strip.FormClosing += (s, e) => { if (e.CloseReason != CloseReason.WindowsShutDown && e.CloseReason != CloseReason.TaskManagerClosing) Quit(); };
 
     var reader = new Thread(() => {
       string line;

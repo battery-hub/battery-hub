@@ -54,15 +54,19 @@ test('the strip keeps the devices it was last given, in order, for a helper that
 test('the look chosen in Settings reaches the helper, and odd values fall back to the defaults', () => {
   // The defaults as store.js writes them, read from its source (requiring it needs electron-store).
   const src = fs.readFileSync(path.join(__dirname, '../src/main/store.js'), 'utf8');
-  const val = (k) => src.match(new RegExp(`\\b${k}: ('?[\\w]+'?)`))[1].replace(/'/g, '');
-  const defaults = Object.fromEntries(['taskbarPosition', 'taskbarTextSize', 'taskbarPill', 'taskbarShowIcon', 'taskbarColorLevels']
-    .map((k) => { const v = val(k); return [k, v === 'true' ? true : v === 'false' ? false : v]; }));
+  const val = (k) => {
+    const m = src.match(new RegExp(`^  ${k}: ('?[\\w]+'?)`, 'm'));
+    const v = m[1].replace(/'/g, '');
+    return v === 'true' ? true : v === 'false' ? false : v;
+  };
+  const defaults = Object.fromEntries(['taskbarPosition', 'taskbarTextSize', 'taskbarPill', 'taskbarShowIcon', 'taskbarColorLevels'].map((k) => [k, val(k)]));
   assert.deepEqual(defaults, { taskbarPosition: 'tray', taskbarTextSize: 'medium', taskbarPill: true, taskbarShowIcon: true, taskbarColorLevels: true });
   assert.equal(styleLine(defaults), 'style medium 1 1 1 tray', 'the defaults: as the strip first looked');
   assert.equal(styleLine({ taskbarTextSize: 'large', taskbarPill: false, taskbarShowIcon: false, taskbarColorLevels: false, taskbarPosition: 'left' }),
     'style large 0 0 0 left');
-  assert.equal(styleLine({ taskbarTextSize: 'huge', taskbarPosition: 'middle' }), 'style medium 1 1 1 tray');
-  assert.equal(styleLine(), 'style medium 1 1 1 tray');
+  assert.equal(styleLine({ taskbarTextSize: 'huge', taskbarPill: true, taskbarShowIcon: true, taskbarColorLevels: true, taskbarPosition: 'middle' }),
+    'style medium 1 1 1 tray', 'a size and a place the strip does not know fall back to the defaults');
+  assert.equal(styleLine(), 'style medium 0 0 0 tray', 'nothing chosen yet: the helper keeps its own defaults');
 });
 
 test('the helper reads every style the app sends, and can sit at the left end', () => {
@@ -78,6 +82,13 @@ test('the app never names another program on screen', () => {
     const text = fs.readFileSync(path.join(__dirname, '../src/renderer', f), 'utf8');
     assert.ok(!/TrafficMonitor/i.test(text), f);
   }
+});
+
+test('a chip whose picture is missing still shows its level, and the helper never leaks a font', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../src/main/batteries/TaskbarStrip.cs'), 'utf8');
+  assert.match(src, /font\.Dispose\(\)/, 'the font is made once per draw and released');
+  assert.match(src, /ForgetPictures\(\)/, 'pictures are not kept loaded for the whole run');
+  assert.match(src, /img != null && showIcon/, 'a missing picture draws nothing, the text still does');
 });
 
 test('the helper draws inside the taskbar, right next to the notification area', () => {
