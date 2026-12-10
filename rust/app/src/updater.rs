@@ -1,5 +1,6 @@
 //! Updates, as main.js does them with electron-updater, on tauri-plugin-updater: a look shortly
-//! after the start and then every 6 hours, the download in the background, and the page told
+//! after the start and then every 6 hours (sooner again after a look that failed, see
+//! [`next_wait`]), the download in the background, and the page told
 //! through the same "update-event" messages ({status: checking | available | downloading |
 //! downloaded | not-available | error}). "Restart and install" runs the installer with its progress
 //! bar and starts the app again; quitting with an update downloaded installs it on the way out
@@ -18,9 +19,9 @@
 //! Every download is checked against the public key in tauri.conf.json before it can run; the
 //! private key that signs releases is kept by the maintainer (GitHub secret TAURI_SIGNING_PRIVATE_KEY).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, Url};
@@ -31,6 +32,15 @@ use hub_core::support::http::{self, Request};
 
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// After a look that failed, the next one comes after this, doubling with each failure in a row
+/// (15 min, 30 min, 1 h, 2 h, 4 h) up to [`CHECK_EVERY`].
+const RETRY_FIRST: Duration = Duration::from_secs(15 * 60);
+/// GitHub lets an address without a token ask its API 60 times an hour, counted over the hour: when
+/// it says that is used up (403 or 429), no look (scheduled, the page's own, or the button) asks it
+/// again for this long.
+const RATE_LIMIT_WAIT: Duration = Duration::from_secs(60 * 60);
+/// While another look is running, the scheduled one waits for it in steps of this.
+const BUSY_POLL: Duration = Duration::from_secs(5);
 const RELEASES: &str = "https://api.github.com/repos/battery-hub/battery-hub/releases?per_page=30";
 pub const TEST_URL_VAR: &str = "BATTERY_HUB_UPDATE_URL";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -38,6 +48,10 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Default)]
 pub struct Updates {
     checking: AtomicBool,
+    /// Looks that failed in a row (0 after one that worked).
+    failures: AtomicU32,
+    /// Until when GitHub said its request limit was used up.
+    limited_until: Mutex<Option<Instant>>,
     /// A downloaded (and signature-checked) update, ready to install.
     ready: Mutex<Option<(Update, Vec<u8>)>>,
 }
@@ -51,7 +65,64 @@ fn send(app: &AppHandle, payload: Value) {
     let _ = app.emit("update-event", payload);
 }
 
-/// Looks shortly after the start and then every 6 hours, until an update is downloaded.
+/// The wait before the next scheduled look: 6 hours after one that worked; after `failures` failed
+/// looks in a row 15 min, doubling up to 6 hours; and never before GitHub's limit is over
+/// (`limit_left`). A few extra requests a day at most, well inside GitHub's 60 an hour.
+pub fn next_wait(failures: u32, limit_left: Option<Duration>) -> Duration {
+    let wait = if failures == 0 { CHECK_EVERY } else { RETRY_FIRST.saturating_mul(1 << (failures - 1).min(16)).min(CHECK_EVERY) };
+    limit_left.map_or(wait, |left| wait.max(left))
+}
+
+impl Updates {
+    /// Notes how a look went: one that worked (an update or none) clears the failures and the
+    /// limit; one that failed counts, and GitHub's limit answer holds every look back an hour.
+    fn record(&self, outcome: Result<(), &str>, now: Instant) {
+        let mut limited = self.limited_until.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match outcome {
+            Ok(()) => {
+                self.failures.store(0, Ordering::SeqCst);
+                *limited = None;
+            }
+            Err(e) => {
+                // under the lock above, so two looks ending at once both count
+                self.failures.store(self.failures.load(Ordering::SeqCst).saturating_add(1), Ordering::SeqCst);
+                if is_rate_limited(e) {
+                    *limited = Some(now + RATE_LIMIT_WAIT);
+                }
+            }
+        }
+    }
+
+    /// How long GitHub's limit still holds at `now`, if it does.
+    fn limit_left(&self, now: Instant) -> Option<Duration> {
+        let limited = self.limited_until.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        limited.and_then(|until| until.checked_duration_since(now)).filter(|left| !left.is_zero())
+    }
+
+    /// The wait before the next scheduled look, from how the looks so far went ([`next_wait`]).
+    fn scheduled_wait(&self, now: Instant) -> Duration {
+        next_wait(self.failures.load(Ordering::SeqCst), self.limit_left(now))
+    }
+}
+
+/// What a look held back by GitHub's limit tells the page (shown only after the button).
+fn held_back(left: Duration) -> String {
+    format!("GitHub asked to wait before the next look for updates. Try again in {} min.", left.as_secs().div_ceil(60).max(1))
+}
+
+/// GitHub's answer when an address has used up its requests for the hour.
+fn is_rate_limited(error: &str) -> bool {
+    error == github_error(403) || error == github_error(429)
+}
+
+/// The error a GitHub answer other than 2xx gives.
+fn github_error(status: u16) -> String {
+    format!("GitHub answered {status}")
+}
+
+/// Looks shortly after the start and then every 6 hours (sooner after a failed look, [`next_wait`]),
+/// until an update is downloaded. A look that finds another one (the page's or the button's)
+/// running waits for it and goes by how that one went.
 pub fn schedule(app: &AppHandle) {
     if !installed() {
         return;
@@ -60,10 +131,17 @@ pub fn schedule(app: &AppHandle) {
     let _ = std::thread::Builder::new().name("updates".into()).spawn(move || {
         std::thread::sleep(FIRST_CHECK);
         loop {
-            if app.state::<Updates>().ready.lock().unwrap().is_none() {
-                tauri::async_runtime::block_on(check(&app));
+            let state = app.state::<Updates>();
+            if state.ready.lock().unwrap().is_none() && !tauri::async_runtime::block_on(check(&app)) {
+                while state.checking.load(Ordering::SeqCst) {
+                    std::thread::sleep(BUSY_POLL);
+                }
             }
-            std::thread::sleep(CHECK_EVERY);
+            let wait = state.scheduled_wait(Instant::now());
+            if state.failures.load(Ordering::SeqCst) > 0 {
+                applog::info(&format!("updater: looking again in {} min", wait.as_secs().div_ceil(60)));
+            }
+            std::thread::sleep(wait);
         }
     });
 }
@@ -90,13 +168,22 @@ pub fn check_now(app: &AppHandle) -> Value {
     json!({ "status": "checking", "version": VERSION })
 }
 
-async fn check(app: &AppHandle) {
+/// One look. False when another look was already running (that one tells the page).
+async fn check(app: &AppHandle) -> bool {
     let state = app.state::<Updates>();
     if state.checking.swap(true, Ordering::SeqCst) {
-        return; // one at a time; the one running tells the page
+        return false;
+    }
+    if let Some(left) = state.limit_left(Instant::now()) {
+        // GitHub said its limit is used up: nothing is asked until the hour is over.
+        send(app, json!({ "status": "error", "message": held_back(left) }));
+        state.checking.store(false, Ordering::SeqCst);
+        return true;
     }
     send(app, json!({ "status": "checking" }));
-    match find_and_download(app).await {
+    let outcome = find_and_download(app).await;
+    state.record(outcome.as_ref().map(|_| ()).map_err(String::as_str), Instant::now());
+    match outcome {
         Ok(Some(version)) => {
             applog::info(&format!("updater: {version} downloaded"));
             send(app, json!({ "status": "downloaded", "version": version }));
@@ -108,6 +195,7 @@ async fn check(app: &AppHandle) {
         }
     }
     state.checking.store(false, Ordering::SeqCst);
+    true
 }
 
 enum Source {
@@ -128,7 +216,7 @@ fn source() -> Result<Source, String> {
     let headers = [("User-Agent", "Battery-Hub"), ("Accept", "application/vnd.github+json")];
     let response = http::fetch(&Request::get(RELEASES, &headers, 20_000))?;
     if !response.ok() {
-        return Err(format!("GitHub answered {}", response.status));
+        return Err(github_error(response.status));
     }
     Ok(match newest_manifest(&response.json()?) {
         Some((_, url)) => Source::Url(Url::parse(&url).map_err(|e| e.to_string())?),
@@ -236,6 +324,58 @@ fn install(app: &AppHandle, restart: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_look_is_tried_again_sooner_but_politely() {
+        let min = |m: u64| Duration::from_secs(m * 60);
+        assert_eq!(next_wait(0, None), CHECK_EVERY);
+        let waits: Vec<Duration> = (1..=7).map(|n| next_wait(n, None)).collect();
+        assert_eq!(waits, [min(15), min(30), min(60), min(120), min(240), min(360), min(360)]);
+        assert_eq!(next_wait(u32::MAX, None), CHECK_EVERY, "no overflow");
+        // GitHub's hourly limit used up: never before it is over
+        assert_eq!(next_wait(1, Some(min(60))), min(60));
+        assert_eq!(next_wait(4, Some(min(60))), min(120));
+        assert_eq!(next_wait(0, Some(min(60))), CHECK_EVERY);
+        assert!(is_rate_limited("GitHub answered 403") && is_rate_limited("GitHub answered 429"));
+        assert!(is_rate_limited(&github_error(403)) && is_rate_limited(&github_error(429)));
+        assert!(!is_rate_limited("GitHub answered 500") && !is_rate_limited("timed out"));
+        // a day of failures: 8 looks (at 0, 15, 45, 105, 225, 465, 825 and 1185 min), far inside
+        // GitHub's 60 requests an hour
+        let mut spent = Duration::ZERO;
+        let mut looks = 0;
+        while spent < Duration::from_secs(24 * 3600) {
+            looks += 1;
+            spent += next_wait(looks, None);
+        }
+        assert_eq!(looks, 8);
+    }
+
+    #[test]
+    fn how_the_looks_went_sets_the_next_scheduled_one() {
+        let min = |m: u64| Duration::from_secs(m * 60);
+        let state = Updates::default();
+        let t0 = Instant::now();
+        assert_eq!(state.scheduled_wait(t0), CHECK_EVERY);
+        state.record(Err("error sending request: operation timed out"), t0);
+        state.record(Err("error sending request: operation timed out"), t0);
+        assert_eq!((state.scheduled_wait(t0), state.limit_left(t0)), (min(30), None));
+        // GitHub's limit, here seen by the page's own look: every look is held back for the hour
+        state.record(Err("GitHub answered 403"), t0 + min(5));
+        assert_eq!(state.limit_left(t0 + min(5)), Some(min(60)));
+        assert_eq!(state.scheduled_wait(t0 + min(5)), min(60), "3 failures: 60 min, and the limit");
+        assert_eq!(state.limit_left(t0 + min(50)), Some(min(15)));
+        assert_eq!(state.scheduled_wait(t0 + min(50)), min(60), "the backoff is longer than what is left");
+        assert_eq!(state.limit_left(t0 + min(65)), None, "over");
+        assert_eq!(held_back(min(15)), "GitHub asked to wait before the next look for updates. Try again in 15 min.");
+        assert_eq!(held_back(Duration::from_secs(61)), "GitHub asked to wait before the next look for updates. Try again in 2 min.");
+        assert_eq!(held_back(Duration::from_millis(10)), "GitHub asked to wait before the next look for updates. Try again in 1 min.");
+        // a look that works (an update or none) clears both
+        state.record(Ok(()), t0 + min(70));
+        assert_eq!((state.scheduled_wait(t0 + min(70)), state.limit_left(t0 + min(70))), (CHECK_EVERY, None));
+        state.record(Err("GitHub answered 429"), t0 + min(80));
+        state.record(Ok(()), t0 + min(81));
+        assert_eq!(state.limit_left(t0 + min(81)), None);
+    }
 
     #[test]
     fn the_newest_3x_release_with_a_manifest_wins() {
