@@ -23,7 +23,8 @@ pub fn address(text: &str) -> Option<String> {
 static RECEIVER_CHILD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^:]*:[^:]*:[^:]*:[0-9a-f]{4}$").unwrap());
 static WINDOWS_DEV: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"dev_([0-9a-f]{12})").unwrap());
 static BLE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^ble:([0-9a-f]{12})$").unwrap());
-static WINDOWS_ROUTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(bt|ble|xinput):").unwrap());
+/// identity.js `isWindowsRoute`; `audio:` is a device read through its maker's audio driver (Misiom, dddee42).
+static WINDOWS_ROUTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(bt|ble|xinput|audio):").unwrap());
 
 /// identity.js `identityOf(device)`. `serial` is the live device's HID serial (JS `serialNumber`),
 /// or `None` for a card, whose serial is the third part of its id.
@@ -54,7 +55,7 @@ pub fn identity_of_live(device: &LogicalDevice) -> Option<String> {
     identity_of(None, &device.id, Some(&device.serial))
 }
 
-/// identity.js `isWindowsRoute`: ids the poller reads through Windows (bt:, ble:, xinput:).
+/// identity.js `isWindowsRoute`: ids the poller reads through Windows (bt:, ble:, xinput:, audio:).
 pub fn is_windows_route(id: &str) -> bool {
     WINDOWS_ROUTE.is_match(id)
 }
@@ -128,6 +129,17 @@ pub fn plan_receiver_moves<'a>(cards: &[Card], live: &'a [LogicalDevice]) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // identity.js isWindowsRoute: /^(bt|ble|xinput|audio):/ (audio: added in dddee42 for Misiom)
+    #[test]
+    fn windows_routes() {
+        for id in ["bt:X", "ble:D228599C0140", "xinput:0", "audio:39a5:3ff1"] {
+            assert!(is_windows_route(id), "{id}");
+        }
+        for id in ["1:2:abc", "audio", "AUDIO:39a5:3ff1", "usb:1"] {
+            assert!(!is_windows_route(id), "{id}");
+        }
+    }
 
     #[test]
     fn addresses() {

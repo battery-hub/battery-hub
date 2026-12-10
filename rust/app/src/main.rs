@@ -86,6 +86,16 @@ impl Shared {
 
 /// Run `job` on the poller thread with the HID devices to itself, and wait for it (blocking).
 fn with_hid<T: Send + 'static>(app: &AppHandle, fresh: bool, job: impl FnOnce(&mut hub_core::Hid, &[LogicalDevice]) -> T + Send + 'static) -> Option<T> {
+    hid_job(app, fresh, job).recv().ok()
+}
+
+/// Hands `job` to the HID thread; its result comes on the returned channel (a caller that gives up
+/// waiting just drops it, as hid-client.js `call` gives up on a worker that takes too long).
+fn hid_job<T: Send + 'static>(
+    app: &AppHandle,
+    fresh: bool,
+    job: impl FnOnce(&mut hub_core::Hid, &[LogicalDevice]) -> T + Send + 'static,
+) -> std::sync::mpsc::Receiver<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     app.state::<Shared>().send(Command::WithHid {
         fresh,
@@ -93,7 +103,7 @@ fn with_hid<T: Send + 'static>(app: &AppHandle, fresh: bool, job: impl FnOnce(&m
             let _ = tx.send(job(hid, live));
         }),
     });
-    rx.recv().ok()
+    rx
 }
 
 fn devices_object(cards: &[Card]) -> Value {
@@ -408,6 +418,7 @@ async fn devices_list_live(app: AppHandle) -> Result<Vec<Value>, String> {
             let source = match d.kind.as_str() {
                 "bluetooth" => "Bluetooth",
                 "xinput" => "Xbox wireless",
+                "misiom" => "Misiom driver", // main.js SYSTEM_SOURCE (dddee42)
                 _ => "",
             };
             let mut v = json!({ "id": d.id, "product": d.name, "manufacturer": source, "channelCount": 0, "suggestedDriver": "system" });

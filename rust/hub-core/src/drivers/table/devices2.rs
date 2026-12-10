@@ -204,6 +204,23 @@ pub(super) fn entries() -> Vec<Entry> {
             steps: vec![Step::new(pad(&[0x00, 0x12, 0x07], 65), asus_mouse)],
             ..Entry::new("ASUS ROG Gladius III AimPoint", "mouse", 0x0b05, &[0x1a72])
         },
+        // HUAWEI 星跃鼠标 GT 竞技版 CD28-S on its NearLink receiver 12d1:10db (issue #319), as HUAWEI
+        // GoPlay 13.0.5.185 reads it (HidReadDevicePowerInfo; read 2026-12-10): output report 5 (4 off
+        // the receiver) on 0xFFB3/1, 05 <sum lo hi of bytes 3-63> 1A 06; the answer repeats 1A at byte
+        // 3, FF or FE at byte 7 is an error, AA at byte 3 means no data. Level at byte 8, state at byte
+        // 9 (1 on power, 2 full). The ATK NearLink power info, framed Huawei's way. Not confirmed on
+        // hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0xffb3).usage(0x01)]),
+            steps: vec![Step::new(pad(&[0x05, 0x20, 0x00, 0x1a, 0x06], 64), |f, _, _| {
+                if f.len() < 10 || f[0] != 0x05 || f[3] != 0x1a || f[7] == 0xff || f[7] == 0xfe {
+                    return None;
+                }
+                Some(if f[8] == 0 { OFFLINE } else { Part::new(f[8].min(100), f[9] > 0) })
+            })
+            .with_timeout(2000)],
+            ..Entry::new("HUAWEI CD28-S (NearLink receiver)", "mouse", 0x12d1, &[0x10db])
+        },
         // MSI VERSA 300 Elite Wireless (issue #154): the battery query MSI's GM31 answers (0F 20) on
         // 0xFF0D/0x00B0. Reply 0F 20 ..., byte 14: bit 7 charging, the rest the percent. MSI Center's
         // 41 80 is never sent.
@@ -603,6 +620,7 @@ mod tests {
                 "GANSS GS3075T",
                 "2.4G mouse (1EA7 receiver)",
                 "ASUS ROG Gladius III AimPoint",
+                "HUAWEI CD28-S (NearLink receiver)",
                 "MSI VERSA 300 Elite Wireless",
                 "Waizowl OGM 8K",
                 "Corsair Void Wireless v2 (cable)",
@@ -753,6 +771,29 @@ mod tests {
         assert_eq!((mouse.parse)(&[0xb5, 0x67, 1], 0x0064, &p()), None);
         assert_eq!((mouse.parse)(&[0xb4, 0x67, 0, 0, 0, 0, 0, 0x40], 0x0064, &p()), None);
         assert_eq!(get(0x1ea7, 0x0066, "").name, "2.4G mouse (1EA7 receiver)");
+    }
+
+    // test/research-1210.test.js 'HECATE G3 Max (#453), ENDORFY Viro (#401), HUAWEI CD28-S (#319), MSI
+    // GM41 (#155)': the CD28-S part
+    #[test]
+    fn huawei_cd28_s_nearlink_receiver() {
+        let hex = |s: &str| s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect::<Vec<u8>>();
+        let e = get(0x12d1, 0x10db, "");
+        assert_eq!((e.name.as_str(), e.kind), ("HUAWEI CD28-S (NearLink receiver)", "mouse"));
+        let cd28 = &e.steps[0];
+        assert_eq!(req(cd28)[..6], [0x05, 0x20, 0x00, 0x1a, 0x06, 0x00]);
+        assert_eq!((req(cd28).len(), cd28.timeout_ms), (64, Some(2000)));
+        assert_eq!((cd28.parse)(&hex("05 00 00 aa 00 00 00 00 ff 00"), 0x10db, &p()), None); // the owner's frames
+        assert_eq!((cd28.parse)(&hex("05 20 00 07 0f 00 00 00 10 01"), 0x10db, &p()), None);
+        assert_eq!((cd28.parse)(&hex("05 20 00 1a 06 00 00 00 28 00"), 0x10db, &p()), Some(Part::new(40, false)));
+        assert_eq!((cd28.parse)(&hex("05 22 00 1a 06 00 00 00 64 02"), 0x10db, &p()), Some(Part::new(100, true)));
+        assert_eq!((cd28.parse)(&hex("05 22 00 1a 06 00 00 00 00 02"), 0x10db, &p()), Some(OFFLINE));
+        assert_eq!((cd28.parse)(&hex("05 22 00 1a 06 00 00 ff 40 02"), 0x10db, &p()), None);
+        assert_eq!((cd28.parse)(&hex("05 22 00 1a 06 00 00 fe 40 02"), 0x10db, &p()), None);
+        assert_eq!((cd28.parse)(&hex("05 22 00 1a 06 00 00 00 c8 00"), 0x10db, &p()), Some(Part::new(100, false)));
+        assert_eq!((cd28.parse)(&hex("05 22 00 1a 06 00 00 00 40"), 0x10db, &p()), None);
+        let rule = &e.channel.as_ref().unwrap()[0];
+        assert_eq!((rule.usage_page, rule.usage), (Some(0xffb3), crate::drivers::table::UsageRule::Is(0x01)));
     }
 
     // test/protocols 'ASUS ROG mice, MSI VERSA 300, Waizowl OGM 8K and the Void v2 on its cable'

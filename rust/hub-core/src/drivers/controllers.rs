@@ -14,8 +14,10 @@
 //! SInput pads (Hand Held Legend ProGCC and others)        SDL_hidapi_sinput.c
 //! ```
 
+use std::collections::HashMap;
 use std::ffi::CStr;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use super::exchange::{js_round, READ_SLICE_MS};
@@ -145,6 +147,64 @@ pub fn parse_flydigi(f: &[u8], product_id: u16) -> Option<Reading> {
     }
     let level = u16::from(r[11] & 0x0f) * if product_id == 0x2502 { 10 } else { 20 };
     (1..=100).contains(&level).then(|| Reading::new(level as u8, status == 1))
+}
+
+// ---- Flydigi Controller Charging Dock 2 Pro ----
+
+/// The Flydigi Controller Charging Dock 2 Pro (37d7:6001, issue #373), as Flydigi Space Station
+/// 4.2.3.1 reads it (Flydigi.ChargerSdk ChargerProtocol, ChargerRepository.OnRawDataReceived; read
+/// 2026-12-10): the dock sends 5A A5 EF frames by itself on 0xFFA0/0x0001; byte 7 = 1 while a
+/// controller sits on it, byte 8 = that controller's level in bars, 1-5, and 6 while it charges
+/// (Space Station then shows only a charging icon). Nothing is sent to it. Not confirmed on hardware.
+const FLYDIGI_DOCK: u16 = 0x6001;
+
+/// What one dock frame says (JS `parseFlydigiDock`: `{ offline }`, `{ capacity, charging: false }`,
+/// `{ charging: true }`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockFrame {
+    /// No controller on the dock.
+    Empty,
+    /// The controller's level, from its bars.
+    Level(u8),
+    /// It charges; the dock gives no level then.
+    Charging,
+}
+
+/// JS `parseFlydigiDock(f)`: a 5A A5 EF frame, with a report id 0 kept in front or not.
+pub fn parse_flydigi_dock(f: &[u8]) -> Option<DockFrame> {
+    let r = if f.first() != Some(&0x5a) && f.get(1) == Some(&0x5a) { &f[1..] } else { f };
+    if r.len() < 9 || r[0] != 0x5a || r[1] != 0xa5 || r[2] != 0xef {
+        return None;
+    }
+    if r[7] != 1 {
+        return Some(DockFrame::Empty);
+    }
+    if (1..=5).contains(&r[8]) {
+        return Some(DockFrame::Level(r[8] * 20));
+    }
+    (r[8] == 6).then_some(DockFrame::Charging)
+}
+
+/// JS `dockLevels`: device id -> the last level, shown while the controller charges.
+static DOCK_LEVELS: LazyLock<Mutex<HashMap<String, u8>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The dock's read in JS `plan`: a level is remembered; while the controller charges the last
+/// one is shown as charging.
+fn read_flydigi_dock<P: Port>(port: &mut P, d: &LogicalDevice, channel: &Channel) -> Res<Option<Answer>> {
+    let frame = listen(port, channel, parse_flydigi_dock, 3000, None)?;
+    let mut levels = DOCK_LEVELS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    Ok(match frame {
+        None => None,
+        Some(DockFrame::Empty) => Some(Answer::Offline),
+        Some(DockFrame::Level(capacity)) => {
+            levels.insert(d.id.clone(), capacity);
+            Some(Answer::Reading(Reading::new(capacity, false)))
+        }
+        Some(DockFrame::Charging) => match levels.get(&d.id) {
+            Some(&capacity) => Some(Answer::Reading(Reading::new(capacity, true))),
+            None => return Err("waiting for the controller level (it is charging on the dock)".into()),
+        },
+    })
 }
 
 // ---- 8BitDo ----
@@ -295,6 +355,7 @@ const SINPUT: [(u16, u16); 6] =
 #[derive(Debug, Clone, Copy)]
 enum Kind<'a> {
     Flydigi,
+    FlydigiDock,
     /// The pad's own reports (6012, 6011, 202f), else what is behind 310b on its 0xFF7A
     /// collection. The two id lists don't overlap, so only one of them is set.
     EightBitDo { pad: Option<&'a Channel>, config: Option<&'a Channel> },
@@ -322,6 +383,9 @@ fn plan(d: &LogicalDevice) -> Option<Plan<'_>> {
     let (vendor, product) = (d.vendor_id, d.product_id);
     if vendor == FLYDIGI && FLYDIGI_PIDS.contains(&product) {
         return plan_on(has(d, 0xffa0, Some(0x01)), Kind::Flydigi);
+    }
+    if vendor == FLYDIGI && product == FLYDIGI_DOCK {
+        return plan_on(has(d, 0xffa0, Some(0x01)), Kind::FlydigiDock);
     }
     if vendor == EIGHTBITDO && (EIGHTBITDO_PIDS.contains(&product) || EIGHTBITDO_CONFIG.contains(&product)) {
         let config = if EIGHTBITDO_CONFIG.contains(&product) { has(d, 0xff7a, Some(0x01)) } else { None };
@@ -377,6 +441,7 @@ fn read<P: Port>(port: &mut P, d: &LogicalDevice, p: &Plan<'_>) -> Res<Option<An
             let ask = Ask { next: &mut next, repoke_ms: 500 };
             listen(port, c, |f| parse_flydigi(f, d.product_id), 1500, Some(ask))?
         }
+        Kind::FlydigiDock => return read_flydigi_dock(port, d, c),
         Kind::EightBitDo { pad, config } => {
             let mut reading = None;
             if let Some(pad) = pad {
@@ -715,6 +780,53 @@ mod tests {
         f[4] = f4;
         f[14] = percent;
         f
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
+    }
+
+    // test/research-1210.test.js 'Flydigi Charging Dock 2 Pro 37d7:6001: 5A A5 EF frames, docked flag
+    // and bars (#373)'
+    #[test]
+    fn flydigi_charging_dock_frames_docked_flag_and_bars() {
+        let owner = hex("5a a5 ef 08 01 00 39 00 01 00 32 00 00");
+        assert_eq!(parse_flydigi_dock(&owner), Some(DockFrame::Empty)); // the owner's scan: no controller on the dock
+        assert_eq!(parse_flydigi_dock(&hex("5a a5 ef 08 01 00 39 01 04 00 32")), Some(DockFrame::Level(80)));
+        assert_eq!(parse_flydigi_dock(&hex("00 5a a5 ef 08 01 00 39 01 06 00 32")), Some(DockFrame::Charging));
+        assert_eq!(parse_flydigi_dock(&hex("5a a5 01 08 01 00 39 01 04")), None);
+        assert_eq!(parse_flydigi_dock(&hex("5a a5 ef 08 01 00 39 01 00")), None, "no bars");
+        assert_eq!(parse_flydigi_dock(&hex("5a a5 ef 08 01 00 39 01 07")), None);
+        assert_eq!(parse_flydigi_dock(&hex("5a a5 ef 08 01 00 39 01")), None, "too short");
+        assert_eq!(parse_flydigi_dock(&hex("5a a5 ef 08 01 00 39 01 01")), Some(DockFrame::Level(20)));
+        assert_eq!(parse_flydigi_dock(&hex("5a a5 ef 08 01 00 39 01 05")), Some(DockFrame::Level(100)));
+        let dock = device(0x37d7, 0x6001, &[(0xffa0, 1)]);
+        assert_eq!(detected(&dock), Some("controllers"));
+        assert_eq!(detected(&device(0x37d7, 0x6001, &[(1, 5)])), None);
+    }
+
+    #[test]
+    fn the_dock_shows_the_last_level_while_the_controller_charges() {
+        let mut dock = device(0x37d7, 0x6001, &[(0xffa0, 1)]);
+        dock.id = "dock-research-1210".into();
+        let mut fake = Fake::new(silent);
+        fake.queued = vec![hex("5a a5 ef 08 01 00 39 01 03 00 32")];
+        assert_eq!(read_controller(&mut fake, &dock), Ok(Reading::new(60, false)));
+        let mut fake = Fake::new(silent);
+        fake.pending = vec![hex("00 5a a5 ef 08 01 00 39 01 06 00 32")].into();
+        assert_eq!(read_controller(&mut fake, &dock), Ok(Reading::new(60, true)));
+        assert!(fake.writes.is_empty(), "nothing is sent to the dock");
+        let mut fake = Fake::new(silent);
+        fake.queued = vec![hex("5a a5 ef 08 01 00 39 00 06 00 32")];
+        assert_eq!(read_controller(&mut fake, &dock), Err("controller is off".into()));
+        // charging before any level was seen
+        let mut fresh = dock.clone();
+        fresh.id = "dock-research-1210-fresh".into();
+        let mut fake = Fake::new(silent);
+        fake.queued = vec![hex("5a a5 ef 08 01 00 39 01 06 00 32")];
+        assert_eq!(read_controller(&mut fake, &fresh), Err("waiting for the controller level (it is charging on the dock)".into()));
+        // diagnostics.js ASLEEP /^(not connected|waiting\b)/: the card waits, it isn't a failed read
+        assert!(crate::diagnostics::is_expected_failure("waiting for the controller level (it is charging on the dock)", false));
     }
 
     #[test]

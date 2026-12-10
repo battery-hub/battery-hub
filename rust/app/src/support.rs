@@ -49,6 +49,19 @@ fn runtime() -> String {
     }
 }
 
+/// hid-client.js `enumerate`'s timeout.
+const ENUMERATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The device count, or the error hid-client.js gives: "enumerate timed out" when the HID thread
+/// took longer than [`ENUMERATE_TIMEOUT`], else the reader is gone.
+fn enumerate_result(answer: Result<usize, std::sync::mpsc::RecvTimeoutError>) -> Result<usize, String> {
+    match answer {
+        Ok(n) => Ok(n),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err("enumerate timed out".into()),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err("the device reader stopped".into()),
+    }
+}
+
 /// Run `job` with main.js `supportDeps()`.
 fn with_deps<T>(app: &AppHandle, job: impl FnOnce(&Deps) -> T) -> T {
     let (root, packaged) = install_folder();
@@ -58,8 +71,10 @@ fn with_deps<T>(app: &AppHandle, job: impl FnOnce(&Deps) -> T) -> T {
         let store = shared.store.lock().unwrap();
         (store.devices().iter().map(Card::to_value).collect(), store.setting("reportedDevices"))
     };
-    // A fresh list (as Add device asks for): the cached one would leave the reader untested.
-    let enumerate = || crate::with_hid(app, true, |_hid, live| live.len()).ok_or_else(|| "the device reader stopped".to_string());
+    // A fresh list (as Add device asks for): the cached one would leave the reader untested. Given
+    // up on after 20 s with "enumerate timed out", as hid-client.js `call('enumerate', .., 20000)`
+    // does, so a USB list Windows is slow to give shows as that (issue #355) instead of a hang.
+    let enumerate = || enumerate_result(crate::hid_job(app, true, |_hid, live| live.len()).recv_timeout(ENUMERATE_TIMEOUT));
     let self_test = || SystemBatteries::global().self_test();
     let fetcher = http::fetch;
     let deps = Deps {
@@ -196,4 +211,25 @@ fn check_replies(app: &AppHandle) {
             crate::post(app, &Alert { title: "New reply to your report".into(), body, icon: "app" });
         })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::RecvTimeoutError;
+
+    use super::*;
+
+    // upgrade-electron e3a9270 (#355): a device list that took too long reaches Run check as
+    // "enumerate timed out", which it shows as Windows being slow, not as "reinstall".
+    #[test]
+    fn a_slow_device_list_reaches_run_check_as_timed_out() {
+        assert_eq!(enumerate_result(Ok(7)), Ok(7));
+        assert_eq!(enumerate_result(Err(RecvTimeoutError::Timeout)), Err("enumerate timed out".to_string()));
+        assert_eq!(enumerate_result(Err(RecvTimeoutError::Disconnected)), Err("the device reader stopped".to_string()));
+        let slow = diagnostics::check_device_reader(&|| enumerate_result(Err(RecvTimeoutError::Timeout)));
+        assert_eq!(slow.detail, "Windows took too long to list your USB devices.");
+        let gone = diagnostics::check_device_reader(&|| enumerate_result(Err(RecvTimeoutError::Disconnected)));
+        assert_eq!(gone.detail, "The part that talks to your devices didn't start.");
+        assert_eq!(ENUMERATE_TIMEOUT, std::time::Duration::from_millis(20_000));
+    }
 }

@@ -1056,3 +1056,17 @@ fn this_pc() {
         assert!(!report.report.contains(&device.serial) || device.serial.is_empty());
     }
 }
+
+// test/research-1210.test.js 'Run check: a device list that timed out says so, not "reinstall" (#355)'
+// (upgrade-electron e3a9270)
+#[test]
+fn a_device_list_that_timed_out_says_so_not_reinstall() {
+    let timed_out = check_device_reader(&|| Err("enumerate timed out".into()));
+    let text = format!("{timed_out:?}");
+    assert!(text.contains("took too long to list your USB devices"), "{text}");
+    assert!(!text.contains("Reinstall"), "{text}");
+    assert_eq!((timed_out.status, timed_out.error.as_deref()), ("fail", Some("enumerate timed out")));
+    let other = check_device_reader(&|| Err("hid worker exited".into()));
+    assert!(format!("{other:?}").contains("Reinstall Battery Hub"));
+    assert!(format!("{:?}", check_device_reader(&|| Err("Timeout".into()))).contains("took too long"));
+}

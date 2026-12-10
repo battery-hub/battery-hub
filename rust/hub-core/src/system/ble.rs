@@ -6,6 +6,12 @@
 //! A device without the Battery Service, or asleep, is left out. Each WinRT call is waited for
 //! with a timeout of its own (3 s, 5 s for the service lookup), and the whole run stops starting
 //! new devices after 45 s: devices that are paired but away take seconds each.
+//!
+//! Two more readers run in the same pass, as in the C#: an XP-Pen tablet (issue #329) whose
+//! Battery Service gave nothing is asked through XP-Pen's own service ([`xppen`](super::xppen),
+//! 7ec2315), and after the LE devices, connected AirPods Max and Beats headphones (issues #452,
+//! #286) are heard from Apple's proximity pairing broadcast ([`apple`](super::apple), eef765b).
+//! Both list a charging state as well.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -48,10 +54,23 @@ fn only_set(only: Option<&[String]>) -> Option<HashSet<String>> {
     })
 }
 
+/// What `Main` lists for one LE device, from its Battery Service level (`battery`; `None` for no
+/// level or a failed read, the C#'s -1): that level with no charging state; or, when there is none
+/// and the address is an XP-Pen tablet's (`is_xppen`), XP-Pen's own reading (`pen`, asked only
+/// then; `None` when it failed or gave nothing) with whether it charges (`charging` was printed
+/// only for those); else nothing.
+fn le_reading(battery: Option<u8>, is_xppen: bool, pen: impl FnOnce() -> Option<(u8, bool)>) -> Option<(u8, Option<bool>)> {
+    match battery {
+        Some(level) => Some((level, None)),
+        None if is_xppen => pen().map(|(level, charging)| (level, Some(charging))),
+        None => None,
+    }
+}
+
 /// Any failure on the way to a level: BleBatteries.cs caught every exception and skipped the
-/// device.
+/// device (or, around the Apple part, all of it).
 #[derive(Debug, PartialEq, Eq)]
-struct Failed;
+pub(super) struct Failed;
 
 #[cfg(windows)]
 impl From<windows::core::Error> for Failed {
@@ -60,10 +79,20 @@ impl From<windows::core::Error> for Failed {
     }
 }
 
+/// Runs the closure when dropped: C# `using`, which closes the device and each service, and the
+/// clean-up of the Apple and XP-Pen listeners on every path.
+pub(super) struct Defer<F: FnMut()>(pub(super) F);
+
+impl<F: FnMut()> Drop for Defer<F> {
+    fn drop(&mut self) {
+        (self.0)()
+    }
+}
+
 /// BleBatteries.cs `Wait(op, timeoutMs)`: checks the operation every 10 ms; past the timeout it is
 /// cancelled and the read fails (TimeoutException), as does an operation that ended other than
 /// Completed (InvalidOperationException).
-fn wait_status(status: impl Fn() -> Result<i32, Failed>, cancel: impl Fn(), timeout_ms: u64) -> Result<(), Failed> {
+pub(super) fn wait_status(status: impl Fn() -> Result<i32, Failed>, cancel: impl Fn(), timeout_ms: u64) -> Result<(), Failed> {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     while status()? == STARTED {
         if Instant::now() > deadline {
@@ -78,14 +107,66 @@ fn wait_status(status: impl Fn() -> Result<i32, Failed>, cancel: impl Fn(), time
     Ok(())
 }
 
+/// `Wait(op, timeoutMs)` on a WinRT async operation, then its result; `Err(Failed)` (returned from
+/// the calling function) when the call failed, took too long or ended other than Completed. A
+/// macro because the operation's type (windows-future's IAsyncOperation) can't be named here.
+#[cfg(windows)]
+macro_rules! wait {
+    ($op:expr, $timeout_ms:expr) => {{
+        let op = $op?;
+        let cancel = || {
+            let _ = op.Cancel();
+        };
+        $crate::system::ble::wait_status(|| Ok(op.Status()?.0), cancel, $timeout_ms)?;
+        op.GetResults()?
+    }};
+}
+#[cfg(windows)]
+pub(super) use wait;
+
+/// The ids of a device list by enumerator, as BleBatteries.cs read `BTHENUM` (`AppleTargets`) and
+/// `HID` (`XpPenMacs`): `CM_Get_Device_ID_ListW(enumerator, FILTER_ENUMERATOR | FILTER_PRESENT)`.
+/// Empty when either call fails, as there.
+#[cfg(windows)]
+pub(super) fn enumerator_ids(enumerator: &str) -> Vec<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW, CM_GETIDLIST_FILTER_ENUMERATOR, CM_GETIDLIST_FILTER_PRESENT,
+        CR_SUCCESS,
+    };
+
+    let filter: Vec<u16> = enumerator.encode_utf16().chain(std::iter::once(0)).collect();
+    let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+    let mut length = 0u32;
+    // SAFETY: `filter` is NUL-terminated and outlives the call; `length` is a valid out pointer.
+    if unsafe { CM_Get_Device_ID_List_SizeW(&mut length, PCWSTR(filter.as_ptr()), flags) } != CR_SUCCESS {
+        return Vec::new();
+    }
+    let mut buffer = vec![0u16; length as usize];
+    // SAFETY: the wrapper passes the slice's own pointer and length.
+    if unsafe { CM_Get_Device_ID_ListW(PCWSTR(filter.as_ptr()), &mut buffer, flags) } != CR_SUCCESS {
+        return Vec::new();
+    }
+    split_ids(&buffer)
+}
+
+/// A NUL-separated id list as text, empty entries dropped (C# `Split('\0', RemoveEmptyEntries)`).
+fn split_ids(buffer: &[u16]) -> Vec<String> {
+    buffer.split(|&c| c == 0).filter(|id| !id.is_empty()).map(String::from_utf16_lossy).collect()
+}
+
 /// One BleBatteries.cs run: the paired Bluetooth LE devices' Battery Service levels, as
-/// `ble:<MAC>` entries (always connected). `only` limits it to those MACs (the app's timer asks
-/// only for the devices it tracks, so a paired device nobody added isn't woken every few
-/// minutes); `all` also reads devices Windows already has a level for (those are listed by
-/// [`read_windows`](super::read_windows) instead, so the app never sets it).
+/// `ble:<MAC>` entries (always connected); an XP-Pen tablet's level from XP-Pen's own service
+/// when the Battery Service gave none; then the connected Apple and Beats headsets heard from
+/// their proximity pairing broadcast, under their classic MAC. `only` limits all of it to those
+/// MACs (the app's timer asks only for the devices it tracks, so a paired device nobody added
+/// isn't woken every few minutes); `all` also reads LE devices Windows already has a level for
+/// (those are listed by [`read_windows`](super::read_windows) instead, so the app never sets it;
+/// the Apple part skips those whatever it says, as the C# did).
 ///
-/// Blocks for as long as the devices take (seconds each when asleep). Runs on a thread of its
-/// own set up for WinRT, so any thread may call it. Empty when not on Windows.
+/// Blocks for as long as the devices take (seconds each when asleep, up to 6 s more listening
+/// for Apple headsets). Runs on a thread of its own set up for WinRT, so any thread may call it.
+/// Empty when not on Windows.
 #[cfg(windows)]
 pub fn read_ble(only: Option<&[String]>, all: bool) -> Vec<Found> {
     let only = only.map(<[String]>::to_vec);
@@ -116,7 +197,10 @@ pub(super) fn read_on_this_thread(_only: Option<&[String]>, _all: bool) -> Vec<F
 }
 
 /// BleBatteries.cs `Main`: every LE device node, once per address, the ones asked for, skipping
-/// those Windows has a level for unless `all`.
+/// those Windows has a level for unless `all`; for an XP-Pen tablet (its address in an XP-Pen HID
+/// id) whose Battery Service gave nothing, XP-Pen's own request. Then the Apple headsets, also
+/// when the 45 s limit stopped the LE devices early, skipping an address the LE loop already went
+/// through.
 #[cfg(windows)]
 fn read_paired(only: Option<&[String]>, all: bool) -> Vec<Found> {
     use super::devnode::{ids, locate, property, text, BATTERY, BLUETOOTH_CLASS, NAME};
@@ -125,6 +209,7 @@ fn read_paired(only: Option<&[String]>, all: bool) -> Vec<Found> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
     let stop_at = Instant::now() + STOP_AFTER;
+    let xppen = super::xppen::macs();
     for id in ids(BLUETOOTH_CLASS) {
         if Instant::now() > stop_at {
             break;
@@ -141,10 +226,13 @@ fn read_paired(only: Option<&[String]>, all: bool) -> Vec<Found> {
             continue; // Windows already has it: read_windows lists it
         }
         let Ok(address) = u64::from_str_radix(&mac, 16) else { continue };
-        let Some(level) = winrt::level(address).ok().flatten() else { continue };
+        let battery = winrt::level(address).ok().flatten();
+        let pen = || super::xppen::level(address).ok().flatten();
+        let Some((level, charging)) = le_reading(battery, xppen.contains(&mac), pen) else { continue };
         let name = text(property(node, &NAME)).unwrap_or_else(|| "Bluetooth device".into());
-        found.push(Found { id: format!("ble:{mac}"), name, kind: "bluetooth".into(), capacity: level, connected: true, device_type: None });
+        found.push(Found { id: format!("ble:{mac}"), name, kind: "bluetooth".into(), capacity: level, connected: true, device_type: None, charging });
     }
+    found.extend(super::apple::read(only.as_ref(), &mut seen));
     found
 }
 
@@ -160,7 +248,7 @@ mod winrt {
     use windows::Win32::System::Com::CoIncrementMTAUsage;
     use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
-    use super::{wait_status, Failed, CHARACTERISTICS_TIMEOUT_MS, DEVICE_TIMEOUT_MS, READ_TIMEOUT_MS, SERVICES_TIMEOUT_MS};
+    use super::{Defer, Failed, CHARACTERISTICS_TIMEOUT_MS, DEVICE_TIMEOUT_MS, READ_TIMEOUT_MS, SERVICES_TIMEOUT_MS};
 
     /// Runs `f` with this thread in the multithreaded apartment (as the C# helper's main thread
     /// was), then leaves it. The apartment itself is kept for the life of the process
@@ -179,27 +267,6 @@ mod winrt {
             unsafe { RoUninitialize() };
         }
         result
-    }
-
-    /// Runs the closure when dropped: C# `using`, which closes the device and each service.
-    struct Defer<F: FnMut()>(F);
-
-    impl<F: FnMut()> Drop for Defer<F> {
-        fn drop(&mut self) {
-            (self.0)()
-        }
-    }
-
-    /// `Wait(op, timeoutMs)` on a WinRT async operation, then its result.
-    macro_rules! wait {
-        ($op:expr, $timeout_ms:expr) => {{
-            let op = $op?;
-            let cancel = || {
-                let _ = op.Cancel();
-            };
-            wait_status(|| Ok(op.Status()?.0), cancel, $timeout_ms)?;
-            op.GetResults()?
-        }};
     }
 
     /// BleBatteries.cs `Level(address)`: the first Battery Level characteristic that reads 0-100,
@@ -263,6 +330,51 @@ mod tests {
         assert_eq!(le_mac(r"BTHLEDEVICE\{0000180F-0000-1000-8000-00805F9B34FB}_DEV_VID&02046D_PID&B042_REV&0019_D228599C0140\9&61CB69D&0&001B"), None);
         assert_eq!(le_mac(r"BTHENUM\DEV_143A9AE2EA5C\8&39064831&0&BLUETOOTHDEVICE_143A9AE2EA5C"), None);
         assert_eq!(le_mac(r"BTH\MS_BTHLE\7&29FCB5CD&0&3"), None);
+    }
+
+    #[test]
+    fn enumerator_id_lists_split_on_nul() {
+        let list: Vec<u16> = "BTHENUM\\DEV_1\0HID\\VID&0228BD_PID&0937\\9&1\0\0".encode_utf16().collect();
+        assert_eq!(split_ids(&list), ["BTHENUM\\DEV_1", "HID\\VID&0228BD_PID&0937\\9&1"]);
+        assert!(split_ids(&[0, 0]).is_empty());
+        assert!(split_ids(&[]).is_empty());
+    }
+
+    /// An XP-Pen read giving `reading`, counting how often it is asked.
+    fn pen(asked: &Cell<u32>, reading: Option<(u8, bool)>) -> impl FnOnce() -> Option<(u8, bool)> + '_ {
+        move || {
+            asked.set(asked.get() + 1);
+            reading
+        }
+    }
+
+    #[test]
+    fn xp_pen_is_asked_only_when_the_battery_service_gave_nothing() {
+        let asked = Cell::new(0);
+        // a Battery Service level: the pen is never asked and there is no charging state
+        assert_eq!(le_reading(Some(64), true, pen(&asked, Some((30, true)))), Some((64, None)));
+        assert_eq!(le_reading(Some(0), false, pen(&asked, Some((30, true)))), Some((0, None)));
+        assert_eq!(asked.get(), 0);
+        // none, and not an XP-Pen tablet: skipped, the pen not asked
+        assert_eq!(le_reading(None, false, pen(&asked, Some((30, true)))), None);
+        assert_eq!(asked.get(), 0);
+        // none, on an XP-Pen tablet: its own reading, with whether it charges
+        assert_eq!(le_reading(None, true, pen(&asked, Some((30, true)))), Some((30, Some(true))));
+        assert_eq!(le_reading(None, true, pen(&asked, Some((85, false)))), Some((85, Some(false))));
+        assert_eq!(asked.get(), 2);
+        // and when that gave nothing (or failed): skipped
+        assert_eq!(le_reading(None, true, pen(&asked, None)), None);
+        assert_eq!(asked.get(), 3);
+    }
+
+    #[test]
+    fn defer_runs_when_dropped() {
+        let ran = Cell::new(0);
+        {
+            let _guard = Defer(|| ran.set(ran.get() + 1));
+            assert_eq!(ran.get(), 0);
+        }
+        assert_eq!(ran.get(), 1);
     }
 
     #[test]

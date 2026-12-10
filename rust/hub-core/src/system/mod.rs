@@ -1,12 +1,14 @@
-//! Batteries read through Windows rather than HID: paired Bluetooth devices (Classic and LE) and
-//! Xbox controllers, plus Windows' notice when a HID device comes or goes. Port of
+//! Batteries read through Windows rather than HID: paired Bluetooth devices (Classic and LE), Xbox
+//! controllers and Misiom headsets (through Misiom's audio driver), plus Windows' notice when a HID
+//! device comes or goes. Port of
 //! src/main/system-batteries.js and src/main/usb-watch.js (upgrade-electron branch).
 //!
 //! The Electron app ran small C# helper programs for these (batteries/SystemBatteries.cs,
 //! BleBatteries.cs and UsbWatch.cs; before them PowerShell, which held about 125 MB) and read
 //! their output lines. Here they are direct Windows calls, on threads of our own:
 //! - [`read_windows`]: the levels Windows keeps on Bluetooth device nodes (cfgmgr32) and for
-//!   wireless Xbox controllers (XInput): ids "bt:<Windows device id>" and "xinput:<slot>".
+//!   wireless Xbox controllers (XInput), and Misiom headsets asked through Misiom's audio driver:
+//!   ids "bt:<Windows device id>", "xinput:<slot>" and "audio:<vid>:<pid>".
 //! - [`read_ble`]: Bluetooth LE devices whose level Windows doesn't show, read from their Battery
 //!   Service (WinRT GATT): ids "ble:<MAC>". Slower, and it wakes the radio.
 //! - [`SystemBatteries`]: what system-batteries.js kept: the latest Windows scan, refreshed every
@@ -15,11 +17,14 @@
 //! - [`UsbWatch`]: HID arrival and removal, so a device switching to its charging cable is seen
 //!   in seconds instead of at the next USB scan.
 
+mod apple;
 mod ble;
 #[cfg(windows)]
 mod devnode;
+mod misiom;
 mod scan;
 mod usb_watch;
+mod xppen;
 
 use std::sync::{mpsc, Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
@@ -52,10 +57,10 @@ pub const BLE_STALE_MS: u64 = 2 * BLE_EVERY_MS + BLE_TIMEOUT_MS;
 /// serializes to is the same).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {
-    /// "bt:<Windows device id>", "ble:<MAC>" or "xinput:<slot>".
+    /// "bt:<Windows device id>", "ble:<MAC>", "xinput:<slot>" or "audio:<vid>:<pid>".
     pub id: String,
     pub name: String,
-    /// "bluetooth" or "xinput".
+    /// "bluetooth", "xinput" or "misiom".
     pub kind: String,
     /// The level as Windows or the device gives it. [`read_windows`] passes on whatever byte
     /// Windows has; [`SystemBatteries`] keeps only 0-100.
@@ -66,6 +71,10 @@ pub struct Found {
     /// only that kind of device (issue #378), else none.
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub device_type: Option<String>,
+    /// Whether it charges, when the reader can tell (Apple's proximity pairing message, XP-Pen's
+    /// frame; eef765b, 7ec2315); Windows' own levels don't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charging: Option<bool>,
 }
 
 /// system-batteries.js `parseScan(line)`: one JSON line from a helper program, a list or a single
@@ -92,6 +101,7 @@ fn found_in(d: &Value) -> Option<Found> {
         capacity: capacity as u8,
         connected: d.get("connected").and_then(Value::as_bool).unwrap_or(false),
         device_type: d.get("type").and_then(Value::as_str).map(str::to_string),
+        charging: d.get("charging").and_then(Value::as_bool),
     })
 }
 
@@ -102,7 +112,7 @@ fn valid(d: &Found) -> bool {
 
 /// system-batteries.js `isSystemId(id)`: read through Windows rather than HID.
 pub fn is_system_id(id: &str) -> bool {
-    ["bt:", "ble:", "xinput:"].iter().any(|prefix| id.starts_with(prefix))
+    ["bt:", "ble:", "xinput:", "audio:"].iter().any(|prefix| id.starts_with(prefix))
 }
 
 /// Which Bluetooth LE devices the 5-minute reader asks (startWatching's `opts.ble`).
@@ -515,7 +525,7 @@ impl SystemBatteries {
         SystemBatteries { inner: Arc::new(Inner { source, timing, state: Mutex::new(State::default()) }) }
     }
 
-    /// `isSystemId(id)`: read through Windows rather than HID ("bt:", "ble:", "xinput:").
+    /// `isSystemId(id)`: read through Windows rather than HID ("bt:", "ble:", "xinput:", "audio:").
     pub fn is_system_id(id: &str) -> bool {
         is_system_id(id)
     }
@@ -636,7 +646,7 @@ mod tests {
     const MOUSE_MAC: &str = "AABBCCDDEEFF";
 
     fn found(id: &str, capacity: u8) -> Found {
-        Found { id: id.into(), name: "Mouse".into(), kind: "bluetooth".into(), capacity, connected: true, device_type: None }
+        Found { id: id.into(), name: "Mouse".into(), kind: "bluetooth".into(), capacity, connected: true, device_type: None, charging: None }
     }
 
     fn ids(list: &[Found]) -> Vec<&str> {
@@ -756,6 +766,7 @@ mod tests {
             capacity: 95,
             connected: false,
             device_type: None,
+            charging: None,
         });
         assert_eq!(ids(&list), ["bt:BTHLE\\Dev_d228599c0140\\8&1420c792&0&d228599c0140", "xinput:0"]);
         // what the helper printed is what Found serializes to
@@ -779,6 +790,9 @@ mod tests {
         assert!(!is_system_id("BT:x")); // the JS pattern is case-sensitive
         assert!(!is_system_id("btx:1"));
         assert!(!is_system_id("xinput"));
+        // dddee42: Misiom headsets through Misiom's audio driver
+        assert!(is_system_id("audio:39a5:3ff1"));
+        assert!(!is_system_id("audio"));
     }
 
     // review-fixes.test.js F1: a Bluetooth LE reading not refreshed for two rounds shows as not

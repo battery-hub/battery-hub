@@ -38,6 +38,7 @@ pub mod lightspeed;
 pub mod logitech_f2;
 pub mod mchose;
 pub mod mchose_mouse;
+pub mod msi_gm41;
 pub mod nintendo;
 pub mod playstation;
 pub mod pulse3d;
@@ -108,6 +109,7 @@ pub static KNOWN: &[&dyn Driver] = &[
     &gearhub::Gearhub,
     &bytech::Bytech,
     &bytech_8k::Bytech8k,
+    &msi_gm41::MsiGm41,
     &bloody::Bloody,
     &darmoshark::Darmoshark,
     &zowie::Zowie,
@@ -150,7 +152,7 @@ mod tests {
             ids,
             [
                 "atk-serial", "kraken-serial", "compx", "kysona", "mchose", "mchose-mouse", "sinowealth", "beken",
-                "bitmouse", "yjx", "cherry", "akko", "rapoo", "gearhub", "bytech", "bytech-8k", "bloody", "darmoshark", "zowie", "turtle-beach", "corsair-nxp", "atkHoltek", "rog-omni",
+                "bitmouse", "yjx", "cherry", "akko", "rapoo", "gearhub", "bytech", "bytech-8k", "msi-gm41", "bloody", "darmoshark", "zowie", "turtle-beach", "corsair-nxp", "atkHoltek", "rog-omni",
                 "tabled", "audeze", "barracuda-x", "logitech-f2", "pulse3d", "razer", "inzone", "playstation",
                 "nintendo", "controllers", "elecom", "hidpp"
             ]

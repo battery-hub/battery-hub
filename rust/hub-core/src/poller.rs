@@ -93,6 +93,8 @@ pub struct WinDevice {
     pub connected: bool,
     /// "keyboard" or "mouse": what Windows made of a Bluetooth device (issue #378).
     pub device_type: Option<String>,
+    /// Whether it charges, when the reader says (Apple and XP-Pen over Bluetooth LE).
+    pub charging: Option<bool>,
 }
 
 /// The Windows battery watcher the poller reads Windows routes from (system-batteries.js API).
@@ -785,7 +787,14 @@ impl Poller {
         }
         match self.windows.get(id) {
             Some(found) if found.connected => match found.capacity {
-                Some(capacity) => Attempt { status: "ok", reading: Some(Reading::level(capacity)), bluetooth: found.kind == "bluetooth", ..Default::default() },
+                // eef765b: a reader that knows whether it charges passes that on.
+                Some(capacity) => {
+                    let reading = match found.charging {
+                        Some(charging) => Reading::new(capacity, charging),
+                        None => Reading::level(capacity),
+                    };
+                    Attempt { status: "ok", reading: Some(reading), bluetooth: found.kind == "bluetooth", ..Default::default() }
+                }
                 None => Attempt { status: "no-candidates", ..Default::default() },
             },
             // "bluetooth" covers the Windows Bluetooth scan (bt:) and the LE reader (ble:); xinput
@@ -1151,6 +1160,7 @@ mod tests {
             capacity: Some(60),
             connected,
             device_type: None,
+            charging: (kind == "xinput").then_some(false),
         };
         let windows = SomeWindows(vec![entry("bt:A", "bluetooth", true), entry("ble:B", "bluetooth", false), entry("xinput:0", "xinput", true)]);
         let store = Arc::new(Mutex::new(Store::in_memory(serde_json::json!({"uiV2": true}))));
@@ -1164,6 +1174,9 @@ mod tests {
         let pad = p.read_windows_route("xinput:0");
         assert_eq!(pad.status, "ok");
         assert!(!pad.bluetooth);
+        // eef765b: a reader that says whether it charges passes it on; one that doesn't, doesn't
+        assert_eq!(pad.reading.unwrap().charging, Some(false));
+        assert_eq!(bt.reading.unwrap().charging, None);
         // A sleeping LE device: what Windows remembers, and that it is a Bluetooth entry.
         assert_eq!(p.read_windows_route("ble:B").remembered, Some((60, true)));
         // An earlier "not here" doesn't lend its route to a later reading, nor the other way.

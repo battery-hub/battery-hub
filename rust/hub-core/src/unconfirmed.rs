@@ -3,7 +3,7 @@
 //! is right, so an owner can confirm it in one click. Add every new device here; take it out once
 //! someone confirms it (and drop "not confirmed yet" from the README and the site).
 //!
-//! Port of src/main/hid/unconfirmed.js (upgrade-electron 094dd7c).
+//! Port of src/main/hid/unconfirmed.js (upgrade-electron e3a9270).
 
 /// 'vvvv:pppp' (lowercase hex), as in unconfirmed.js IDS.
 pub const IDS: &[&str] = &[
@@ -75,6 +75,17 @@ pub const IDS: &[&str] = &[
     "3554:fc0a", // Zebronics receiver: level only ever seen at 100 % (table.js, TaskbarVitals)
     "3537:100f", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
     "260d:0042", // DAREU 2.4G receiver, TG firmware (#434, table.js, dr.dareu.com)
+    "39a5:3ff1", // Misiom Alpha Pro through Misiom's audio driver (#421, SystemBatteries.cs, card id audio:39a5:3ff1)
+    "37d7:6001", // Flydigi Controller Charging Dock 2 Pro (#373, controllers.js, Space Station 4.2.3.1)
+    "3206:7015", // Misiom Scorpio through Misiom's audio driver (#451, SystemBatteries.cs, card id audio:3206:7015)
+    "35bb:a22b", // HECATE G3 Max dock base (#453, table.js, HECATE 1.2.0 / 5.1.3)
+    "35bb:a226", // HECATE G3 Max receiver (#453)
+    "35bb:a22a", // HECATE G3 Max dock edition on its cable (#453)
+    "35bb:a225", // HECATE G3 Max on its cable (#453)
+    "3738:00ee", // ENDORFY Viro Wireless (#401, table.js, Viro Studio 1.0.0.4)
+    "0db0:0d4c", // MSI GM41 receiver (#155, msi-gm41.js, MSI Center 2.0.76)
+    "0db0:0d4b", // MSI GM41 on its cable (#155)
+    "12d1:10db", // HUAWEI CD28-S NearLink receiver (#319, table.js, HUAWEI GoPlay 13.0.5.185)
     "258a:0150", // BASIKE BA-KEY391 / RK receiver (#89, compx, RK Keyboard Software 4.6)
     "3299:2736", // KRUX Drox dongle (#332, PMO AA frames from Krux's web driver)
     "372e:106c", // keyboards on BY Tech's 8K Wireless Receiver (#273, bytech-8k.js, AULA HUB)
@@ -114,8 +125,13 @@ pub const IDS: &[&str] = &[
 
 /// 'vvvv:pppp' (lowercase hex) for a saved device id ("vendor:product:serial", decimal), or None for
 /// a device that isn't a USB one (Bluetooth, Xbox wireless). unconfirmed.js hardwareOf:
-/// `/^(\d+):(\d+)(?::|$)/`.
+/// `/^(\d+):(\d+)(?::|$)/`; a device read through its maker's audio driver, "audio:vvvv:pppp"
+/// (dddee42), is that id.
 pub fn hardware_of(device_id: &str) -> Option<String> {
+    if let Some(hw) = device_id.strip_prefix("audio:") {
+        let hex = |s: &str| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        return hw.split_once(':').filter(|(v, p)| hex(v) && hex(p)).map(|_| hw.to_string());
+    }
     let mut parts = device_id.splitn(3, ':');
     let vendor = parts.next()?;
     let product = parts.next()?;
@@ -185,8 +201,21 @@ mod tests {
         }
     }
 
+    // test/research-1210 'Misiom Alpha Pro through Misiom's driver is a Windows route and not
+    // confirmed yet (#421)'; unconfirmed.js hardwareOf `/^audio:([0-9a-f]{4}:[0-9a-f]{4})$/`
+    #[test]
+    fn a_device_read_through_its_makers_audio_driver_is_its_usb_id() {
+        assert_eq!(hardware_of("audio:39a5:3ff1").as_deref(), Some("39a5:3ff1"));
+        assert_eq!(hardware_of("audio:39A5:3ff1"), None, "lowercase only, as the JS pattern");
+        assert_eq!(hardware_of("audio:39a5:3ff1:0"), None);
+        assert_eq!(hardware_of("audio:39a5"), None);
+        assert_eq!(hardware_of("audio:"), None);
+        assert!(is_unconfirmed("audio:39a5:3ff1"));
+        assert!(is_unconfirmed("audio:3206:7015"));
+    }
+
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 103);
+        assert_eq!(IDS.len(), 114);
     }
 }

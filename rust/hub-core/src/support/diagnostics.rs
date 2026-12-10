@@ -278,9 +278,18 @@ pub fn check_device_reader(enumerate: &dyn Fn() -> Res<usize>) -> Check {
     match enumerate() {
         Ok(n) => check("hid", "Device reader", "ok", format!("Working: found {} in {} ms.", count(n as f64, "device"), started.elapsed().as_millis())),
         Err(e) => {
-            let mut c = check("hid", "Device reader", "fail", "The part that talks to your devices didn't start.")
-                .side(PC)
-                .fix("Reinstall Battery Hub. If that doesn't help, antivirus software may be blocking it.");
+            // It did start, but Windows took too long to list the USB devices (issue #355, upgrade-electron
+            // e3a9270): reinstalling won't help. JS /timed out|timeout/i.
+            let lower = e.to_lowercase();
+            let mut c = if lower.contains("timed out") || lower.contains("timeout") {
+                check("hid", "Device reader", "fail", "Windows took too long to list your USB devices.")
+                    .side(PC)
+                    .fix("Restart Battery Hub and press Run check again. If it keeps happening, unplug USB hubs or receivers you don't use.")
+            } else {
+                check("hid", "Device reader", "fail", "The part that talks to your devices didn't start.")
+                    .side(PC)
+                    .fix("Reinstall Battery Hub. If that doesn't help, antivirus software may be blocking it.")
+            };
             c.error = Some(e);
             c
         }

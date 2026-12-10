@@ -1,6 +1,7 @@
 //! One look at the batteries Windows already knows: paired Bluetooth devices and Xbox
-//! controllers. Port of batteries/SystemBatteries.cs, the program system-batteries.js ran (and
-//! system-batteries.ps1, which did the same before it), with the same ids, names and levels.
+//! controllers; and Misiom headsets, read through Misiom's own audio driver (misiom.rs). Port of
+//! batteries/SystemBatteries.cs, the program system-batteries.js ran (and system-batteries.ps1,
+//! which did the same before it), with the same ids, names and levels.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -21,7 +22,7 @@ static SERVICE: LazyLock<Regex> =
 const XINPUT_LEVELS: [u8; 4] = [5, 35, 65, 100];
 
 /// The address of a Classic device node, upper case.
-fn classic_mac(id: &str) -> Option<String> {
+pub(super) fn classic_mac(id: &str) -> Option<String> {
     CLASSIC.captures(id).map(|c| c[1].to_ascii_uppercase())
 }
 
@@ -51,7 +52,7 @@ fn xinput_level(level: u8) -> u8 {
 }
 
 fn bluetooth_entry(id: &str, name: String, capacity: u8, connected: bool, device_type: Option<&'static str>) -> Found {
-    Found { id: format!("bt:{id}"), name, kind: "bluetooth".into(), capacity, connected, device_type: device_type.map(str::to_string) }
+    Found { id: format!("bt:{id}"), name, kind: "bluetooth".into(), capacity, connected, device_type: device_type.map(str::to_string), charging: None }
 }
 
 /// SystemBatteries.cs TypeOf: only a clear answer. A gaming mouse often has a keyboard part too,
@@ -65,14 +66,21 @@ fn type_of_kinds(kinds: u8) -> Option<&'static str> {
 }
 
 /// One scan, exactly as SystemBatteries.cs printed it: the Bluetooth devices Windows has a
-/// battery level for ("bt:<device id>"), then wireless Xbox controllers ("xinput:<slot>").
-/// Levels are as Windows gives them (a byte); [`SystemBatteries`](super::SystemBatteries) drops
-/// anything over 100, as system-batteries.js `parseScan` did. Empty when not on Windows.
+/// battery level for ("bt:<device id>"), then wireless Xbox controllers ("xinput:<slot>"), then
+/// Misiom headsets read through Misiom's own audio driver ("audio:<vid>:<pid>", dddee42 and
+/// eef765b; see misiom.rs). Levels are as Windows gives them (a byte);
+/// [`SystemBatteries`](super::SystemBatteries) drops anything over 100, as system-batteries.js
+/// `parseScan` did. Empty when not on Windows.
+///
+/// A Misiom headset is asked at most once a minute per thread, as the C# kept that in its
+/// process's statics: the watcher's thread lists the remembered level between asks, and a scan
+/// on a new thread asks at once.
 #[cfg(windows)]
 pub fn read_windows() -> Vec<Found> {
     let mut found = Vec::new();
     bluetooth(&mut found);
     xinput(&mut found);
+    super::misiom::read(&mut found);
     found
 }
 
@@ -199,6 +207,7 @@ fn xinput(found: &mut Vec<Found>) {
             capacity: xinput_level(info.BatteryLevel.0),
             connected: true,
             device_type: None,
+            charging: None,
         });
     }
 }
@@ -277,14 +286,16 @@ mod tests {
         );
     }
 
-    /// Reads this PC's device manager and XInput (nothing is sent to any device).
+    /// Reads this PC's device manager and XInput (nothing is sent to any device, except the
+    /// level request to a Misiom dongle with Misiom's driver, should one be there).
     #[cfg(windows)]
     #[test]
     fn a_real_scan_gives_well_formed_entries() {
         for d in read_windows() {
             let bluetooth = d.id.starts_with("bt:") && d.kind == "bluetooth";
             let xbox = d.id.starts_with("xinput:") && d.kind == "xinput" && d.connected && d.capacity <= 100;
-            assert!(bluetooth || xbox, "{d:?}");
+            let misiom = d.id.starts_with("audio:") && d.kind == "misiom" && (1..=100).contains(&d.capacity);
+            assert!(bluetooth || xbox || misiom, "{d:?}");
         }
     }
 }
