@@ -33,6 +33,22 @@ if (!(fs.existsSync(WATCH_OUT) && fs.statSync(WATCH_OUT).mtimeMs >= fs.statSync(
   }
 }
 
+// The taskbar strip draws the battery chips on the taskbar itself, left of the notification area (as
+// TrafficMonitor does). Its manifest declares Windows 8+, which a layered child window needs. Without
+// it the strip doesn't show; the tray icons are unaffected.
+const STRIP_SOURCE = path.join(ROOT, 'src', 'main', 'batteries', 'TaskbarStrip.cs');
+const STRIP_MANIFEST = path.join(ROOT, 'src', 'main', 'batteries', 'TaskbarStrip.manifest');
+const STRIP_OUT = path.join(ROOT, 'src', 'main', 'taskbar-strip.exe');
+if (!(fs.existsSync(STRIP_OUT) && fs.statSync(STRIP_OUT).mtimeMs >= Math.max(fs.statSync(STRIP_SOURCE).mtimeMs, fs.statSync(STRIP_MANIFEST).mtimeMs))) {
+  try {
+    execFileSync(CSC, ['/nologo', '/optimize+', '/target:winexe', '/platform:anycpu', `/out:${STRIP_OUT}`,
+      `/win32manifest:${STRIP_MANIFEST}`, '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', STRIP_SOURCE], { stdio: 'inherit' });
+    console.log(`Wrote ${path.relative(ROOT, STRIP_OUT)} (${Math.round(fs.statSync(STRIP_OUT).size / 1024)} KB)`);
+  } catch (e) {
+    console.log('build-batteries: could not build the taskbar strip, skipping it');
+  }
+}
+
 // The Bluetooth LE reader uses Windows' own Bluetooth API, described in the WinMetadata files every
 // Windows 10 and 11 has. If it can't be built, the app just doesn't read those devices directly.
 const BLE_SOURCE = path.join(ROOT, 'src', 'main', 'batteries', 'BleBatteries.cs');

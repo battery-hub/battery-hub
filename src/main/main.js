@@ -46,6 +46,7 @@ const poller = require('./poller');
 const usbWatch = require('./usb-watch');
 const tray = require('./tray');
 const flyout = require('./flyout');
+const taskbar = require('./taskbar');
 const system = require('./system-batteries');
 const diagnostics = require('./diagnostics');
 const notifier = require('./notifier');
@@ -92,31 +93,42 @@ function applyLoginItem() {
   });
 }
 
-// Single place that fans a device update out to the UI, tray, and notifications.
+// The taskbar strip (taskbar.js): a click on it opens the app.
+const taskbarOptions = () => ({ log: logLine, tr, settings: store.getSettings(), onClick: () => { flyout.hide(); showWindow(); } });
+const TASKBAR_STYLE = ['taskbarPosition', 'taskbarTextSize', 'taskbarPill', 'taskbarShowIcon', 'taskbarColorLevels'];
+
+// The flyout and the taskbar strip both draw from the tray's ordered list.
+function updateLists() {
+  const list = tray.list();
+  flyout.update(list);
+  taskbar.update(list);
+}
+
+// Single place that fans a device update out to the UI, tray, taskbar strip, and notifications.
 function broadcast(deviceState) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('battery-update', deviceState);
   }
   try { notifier.check(deviceState); } catch (e) { logLine('ERROR', `notifier failed: ${e && e.stack || e}`); }
-  if (store.getSetting('trayEnabled')) {
-    const reading = deviceState.lastReading;
-    try {
-      tray.updateDevice(deviceState.id, {
-        name: deviceState.customName || deviceState.product || 'Device',
-        capacity: reading ? reading.capacity : null,
-        charging: !!(reading && reading.charging) && deviceState.online !== false,
-        offline: deviceState.online === false,
-        offLabel: offLabel(deviceState),
-        readAt: deviceState.lastReadingAt || null,
-        product: deviceState.product,
-        driverId: deviceState.driverId,
-        customIcon: deviceState.customIcon,
-        deviceType: deviceState.deviceType,
-        order: deviceState.order,
-      });
-      flyout.update(tray.list());
-    } catch (e) { logLine('ERROR', `tray update failed: ${e && e.stack || e}`); }
-  }
+  // The tray's map stays current even while its icons are off (tray.js keeps it for exactly this),
+  // so the taskbar strip can draw from it whenever it is on.
+  const reading = deviceState.lastReading;
+  try {
+    tray.updateDevice(deviceState.id, {
+      name: deviceState.customName || deviceState.product || 'Device',
+      capacity: reading ? reading.capacity : null,
+      charging: !!(reading && reading.charging) && deviceState.online !== false,
+      offline: deviceState.online === false,
+      offLabel: offLabel(deviceState),
+      readAt: deviceState.lastReadingAt || null,
+      product: deviceState.product,
+      driverId: deviceState.driverId,
+      customIcon: deviceState.customIcon,
+      deviceType: deviceState.deviceType,
+      order: deviceState.order,
+    });
+    if (store.getSetting('trayEnabled') || store.getSetting('taskbarEnabled')) updateLists();
+  } catch (e) { logLine('ERROR', `tray update failed: ${e && e.stack || e}`); }
 }
 
 const STALE_CHECK_MS = 30 * 60 * 1000;
@@ -228,6 +240,7 @@ function createWindow(forceShow) {
 function quitApp() {
   isQuitting = true;
   flyout.destroy();
+  taskbar.destroy();
   system.stopWatching();
   tray.hideAll();
   poller.stop();
@@ -261,6 +274,7 @@ app.whenReady().then(() => {
   tray.setSortMode(store.getSetting('sortMode'));
   tray.setMode(store.getSetting('trayMode'));
   if (store.getSetting('trayEnabled')) tray.start();
+  if (store.getSetting('taskbarEnabled')) taskbar.start(taskbarOptions());
   tray.watchTaskbarTheme(nativeTheme);
   // The installer opens the window whatever the startup setting. Started hidden, there is no window
   // until it is opened from the tray.
@@ -275,7 +289,7 @@ app.whenReady().then(() => {
     if (droppedId) {
       notifier.reset(droppedId);
       tray.removeDevice(droppedId);
-      flyout.update(tray.list());
+      updateLists();
     }
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('devices-changed');
   });
@@ -347,7 +361,7 @@ ipcMain.handle('devices:remove', (evt, id) => {
   store.removeDevice(id);
   notifier.reset(id);
   tray.removeDevice(id);
-  flyout.update(tray.list());
+  updateLists();
   restartPoller();
   return true;
 });
@@ -356,7 +370,7 @@ ipcMain.handle('devices:remove', (evt, id) => {
 ipcMain.handle('devices:reorder', (evt, ids) => {
   const saved = store.reorderDevices(ids);
   tray.setOrders(saved);
-  flyout.update(tray.list());
+  updateLists();
   return saved;
 });
 
@@ -371,7 +385,7 @@ ipcMain.handle('devices:rename', (evt, { id, name }) => {
 // the device's tray picture is switched straight away.
 ipcMain.handle('devices:set-icon', (evt, { id, icon }) => {
   const saved = store.upsertDevice(id, { customIcon: icon || null });
-  try { tray.setDeviceIcon(id, icon || null); flyout.update(tray.list()); } catch (e) { logLine('ERROR', `tray icon change failed: ${e && e.stack || e}`); }
+  try { tray.setDeviceIcon(id, icon || null); updateLists(); } catch (e) { logLine('ERROR', `tray icon change failed: ${e && e.stack || e}`); }
   return saved;
 });
 
@@ -396,6 +410,7 @@ ipcMain.handle('devices:set-hidden', (evt, { id, hidden }) => {
   if (hidden) {
     notifier.reset(id);
     tray.removeDevice(id);
+    updateLists(); // the flyout and the taskbar strip lose it at once, not at the next reading
   }
   restartPoller();
   return saved;
@@ -441,9 +456,14 @@ ipcMain.handle('settings:set', (evt, patch) => {
   if ('trayShowType' in patch) tray.setShowType(patch.trayShowType);
   if ('sortMode' in patch) {
     tray.setSortMode(patch.sortMode);
-    flyout.update(tray.list());
+    updateLists();
   }
   if ('trayMode' in patch) tray.setMode(patch.trayMode); // draws nothing while the tray is off
+  if ('taskbarEnabled' in patch) {
+    if (patch.taskbarEnabled) { taskbar.start(taskbarOptions()); updateLists(); }
+    else taskbar.stop();
+  }
+  if (TASKBAR_STYLE.some((k) => k in patch)) taskbar.setStyle(after);
 
   return after;
 });
