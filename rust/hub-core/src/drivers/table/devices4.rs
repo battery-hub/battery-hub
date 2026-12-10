@@ -64,6 +64,11 @@ fn atk_evision_reply(f: &[u8], code: u8) -> bool {
     f.len() >= 10 && f[0] == 0xaa && f[5] == code && f[6] == 0
 }
 
+/// table.js `pmoReply`: PMO's SDK replies (KRUX Drox): AA <cmd> echoed, 55 at byte 7 when done.
+fn pmo_reply(f: &[u8], cmd: u8) -> bool {
+    f.len() >= 9 && f[0] == 0xaa && f[1] == cmd && f[7] == 0x55
+}
+
 /// table.js `atkEvisionStart`: the start (AA 10) reply; an error means the keyboard isn't there.
 fn atk_evision_start(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     if !atk_evision_reply(f, 0x01) {
@@ -242,6 +247,23 @@ pub(super) fn entries() -> Vec<Entry> {
                 Step::new(pad(&[0x00, 0xaa, 0x30, 0, 0, 0, 0x02, 0x00], 65), atk_evision_power),
             ]),
             ..Entry::new("ATK YOGO 75 PRO (dongle)", "keyboard", 0x373b, &[0x11ff])
+        },
+        // KRUX Drox keyboard on its 2.4G dongle 3299:2736 (issue #332). Krux's web driver
+        // (krux.tech/drox-soft, read 2026-12-10) talks to this id in PMO's AA frames on 0xFF60/0x61: AA
+        // <cmd> <offset lo hi> <length>, answered with the same header and 55 (done) or 0F (failed) at
+        // byte 7. Its command list names 0x30 = battery status; PMO's own hub (pmohub.cn, the same code)
+        // reads it as start AA 10, AA 30 with length 0x18, level at byte 8, then stop AA 11. Without the
+        // start the keyboard answers 0F. Not confirmed on hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0xff60).usage(0x61)]),
+            steps: vec![
+                Step::new(pad(&[0x00, 0xaa, 0x10, 0, 0, 0], 33), |f, _, _| pmo_reply(f, 0x10).then(Part::empty)),
+                Step::new(pad(&[0x00, 0xaa, 0x30, 0, 0, 0x18], 33), |f, _, _| {
+                    (pmo_reply(f, 0x30) && f[8] >= 1).then(|| Part::level(f[8].min(100)))
+                }),
+                Step::no_reply(pad(&[0x00, 0xaa, 0x11, 0, 0, 0], 33), 30),
+            ],
+            ..Entry::new("KRUX Drox (dongle)", "keyboard", 0x3299, &[0x2736])
         },
         // ATK "Waizowl" mice (ATK's web hub, class Qr; vendor driver decoded, not hardware-confirmed):
         // report 2, 0E 81 01 = get control data; byte 5 the level, 6 the state (1 charging, 2 asleep or
@@ -542,13 +564,19 @@ pub(super) fn entries() -> Vec<Entry> {
         },
         // Ninjutso Sora V3 (OpenMouse's ninjutso codecs; HaloBattery: both links matched NinjaForce):
         // feature report 6, 16 bytes; 06 12 = level, 06 11 = charging; the value at byte 8.
+        // Its 2.4G receiver is eb02 (#379): NinjaForce (ninjaforce.co, read 2026-12-10) sends report 6 to
+        // whichever collection declares it and, on its receivers (eb01, eb02, eb03), first asks 06 13
+        // whether the mouse is online (byte 8 = 1). Windows refused report 6 on the receiver's 0xFF01, so
+        // 0xFF00 and 0xFF02 follow.
         Entry {
-            channel: Some(vec![Rule::page(0xff01)]),
-            steps: vec![
-                ninjutso_step(0x12, |v| (1..=100).contains(&v).then(|| Part::level(v))),
-                ninjutso_step(0x11, |v| Some(Part::charging(v == 1))),
-            ],
-            ..Entry::new("Ninjutso Sora V3", "mouse", 0x093a, &[0xeb02, 0xe010])
+            channel: Some(ninjutso_channels()),
+            steps: ninjutso_steps(),
+            ..Entry::new("Ninjutso Sora V3", "mouse", 0x093a, &[0xe010])
+        },
+        Entry {
+            channel: Some(ninjutso_channels()),
+            steps: ninjutso_receiver_steps(),
+            ..Entry::new("Ninjutso Sora V3", "mouse", 0x093a, &[0xeb02, 0xeb03])
         },
         // Ninjutso TEN / TEN AIR receiver 093a:eb01 (issue #445): OpenMouse's mouse-protocol (from the
         // JavaScript of Ninjutso's NinjaForce web panel; not checked on hardware there) puts it in the Sora
@@ -556,11 +584,8 @@ pub(super) fn entries() -> Vec<Entry> {
         // it returns before a request is set. NinjaForce itself was not reachable to re-read. Not confirmed
         // on hardware.
         Entry {
-            channel: Some(vec![Rule::page(0xff01)]),
-            steps: vec![
-                ninjutso_step(0x12, |v| (1..=100).contains(&v).then(|| Part::level(v))),
-                ninjutso_step(0x11, |v| Some(Part::charging(v == 1))),
-            ],
+            channel: Some(ninjutso_channels()),
+            steps: ninjutso_receiver_steps(),
             ..Entry::new("Ninjutso TEN", "mouse", 0x093a, &[0xeb01])
         },
         // G-Wolves VUK on its 8K Receiver-N (33e4:3917, issue #375) and its cable (3908). G-Wolves' web
@@ -714,7 +739,7 @@ mod tests {
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 71] = [
+    const NAMES: [&str; 73] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
@@ -723,6 +748,7 @@ mod tests {
         "ATK A9 PRO MAX (Hechi)",
         "DAREU 2.4G receiver (TG)",
         "ATK YOGO 75 PRO (dongle)",
+        "KRUX Drox (dongle)",
         "ATK Duckbill ELITE (Waizowl)",
         "MCHOSE A5 V3, A7 V3, K7 V2, R7 Ultra, V7 Pro, G3 V3",
         "VGN Dragonfly F1 V2 Extreme, Falcon3 Extreme",
@@ -776,6 +802,7 @@ mod tests {
         "VAXEE wireless",
         "CROCIRIS X7",
         "DARKRIM SHADOW",
+        "Ninjutso Sora V3",
         "Ninjutso Sora V3",
         "Ninjutso TEN",
         "G-Wolves VUK",
@@ -1088,7 +1115,9 @@ mod tests {
             p(&find(&all, 0x3654, 0x6901).steps[0], &frame(&[0xfe, 0x03, 0x10, 0x00, 0x02, 0, 0, 0x03, 0, 0x01, 0x01, 0x80 | 60])),
             Some(Part::new(60, true))
         );
-        let nin = &find(&all, 0x093a, 0xeb02).steps[0];
+        let (nin_online, nin) = (&find(&all, 0x093a, 0xeb02).steps[0], &find(&all, 0x093a, 0xeb02).steps[1]);
+        assert_eq!(p(nin_online, &[0x06, 0x13, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Some(OFFLINE));
+        assert_eq!(p(nin_online, &[0x06, 0x13, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]), Some(Part::empty()));
         assert_eq!(p(nin, &[0x06, 0x12, 0, 0, 0, 0, 0, 0, 90, 0, 0, 0, 0, 0, 0, 0]), Some(Part::level(90)));
         let delux = &find(&all, 0x248a, 0x5b2f).steps[0];
         let (a, b) = (req(delux), req(delux));
@@ -1212,6 +1241,49 @@ mod tests {
         }
     }
 
+    // test/research-1210.test.js 'Ninjutso receivers: report 6 on 0xFF01, 0xFF00 or 0xFF02, online check
+    // first (#379)'
+    #[test]
+    fn ninjutso_receivers_report_6_on_ff01_ff00_or_ff02_online_check_first() {
+        let channels = [(0xff01, 1), (0x0001, 6), (0xff02, 1), (0x0001, 2), (0x000c, 1), (0x0001, 0x80), (0xff00, 1)];
+        let dev = test_device(0x093a, 0xeb02, "Sora V3", &channels);
+        let entry = crate::drivers::table::find(&dev).unwrap();
+        let pages: Vec<u16> = crate::drivers::tabled::channels_for(&dev, entry.channel.as_deref()).iter().map(|c| c.usage_page).collect();
+        assert_eq!(pages, [0xff01, 0xff00, 0xff02]);
+        assert_eq!(req(&entry.steps[0])[1], 0x13);
+        assert_eq!(p(&entry.steps[2], &[0x06, 0x11, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]), Some(Part::charging(true)));
+        assert_eq!(p(&entry.steps[2], &[0x06, 0x11, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Some(Part::charging(false)));
+        let cable = crate::drivers::table::find(&test_device(0x093a, 0xe010, "Sora V3", &channels)).unwrap();
+        assert_eq!(req(&cable.steps[0])[1], 0x12); // the cable: no online check
+        assert_eq!(cable.steps.len(), 2);
+        let eb03 = crate::drivers::table::find(&test_device(0x093a, 0xeb03, "", &channels)).unwrap();
+        assert_eq!((eb03.name.as_str(), req(&eb03.steps[0])[1]), ("Ninjutso Sora V3", 0x13));
+    }
+
+    // test/research-1210.test.js 'BASIKE / RK receiver 258a:0150 is read by compx (#89); KRUX Drox AA
+    // frames (#332)' (the KRUX half; compx's is in compx.rs)
+    #[test]
+    fn krux_drox_aa_frames() {
+        let krux = crate::drivers::table::find(&test_device(0x3299, 0x2736, "", &[])).unwrap();
+        assert_eq!((krux.name.as_str(), krux.kind), ("KRUX Drox (dongle)", "keyboard"));
+        let (start, power, stop) = (&krux.steps[0], &krux.steps[1], &krux.steps[2]);
+        assert_eq!(req(start), pad(&[0x00, 0xaa, 0x10, 0, 0, 0], 33));
+        assert_eq!(req(power)[..6], [0x00, 0xaa, 0x30, 0x00, 0x00, 0x18]);
+        assert_eq!(req(power).len(), 33);
+        let reply = |cmd: u8, status: u8, level: u8| [0xaa, cmd, 0, 0, 0x18, 0, 0, status, level, 0];
+        assert_eq!(p(start, &reply(0x10, 0x55, 0)), Some(Part::empty()));
+        assert_eq!(p(start, &reply(0x10, 0x0f, 0)), None);
+        assert_eq!(p(power, &reply(0x30, 0x55, 78)), Some(Part::level(78)));
+        assert_eq!(p(power, &reply(0x30, 0x55, 150)), Some(Part::level(100)));
+        assert_eq!(p(power, &reply(0x30, 0x55, 0)), None);
+        assert_eq!(p(power, &reply(0x30, 0x0f, 78)), None);
+        assert_eq!(p(power, &reply(0x30, 0x55, 78)[..8]), None); // too short
+        assert!(stop.no_reply);
+        assert_eq!((stop.wait_ms, req(stop)[..3].to_vec()), (Some(30), vec![0x00, 0xaa, 0x11]));
+        let channel = &krux.channel.as_ref().unwrap()[0];
+        assert_eq!((channel.usage_page, channel.usage), (Some(0xff60), UsageRule::Is(0x61)));
+    }
+
     // test/check-1209.test.js 'Ninjutso TEN 093a:eb01 (#445): feature 6, 06 12 level / 06 11 charging,
     // value at byte 8'
     #[test]
@@ -1221,7 +1293,9 @@ mod tests {
         let entry = crate::drivers::table::find(&dev).unwrap();
         assert_eq!((entry.name.as_str(), entry.kind), ("Ninjutso TEN", "mouse"));
         assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
-        let (level, charge) = (&entry.steps[0], &entry.steps[1]);
+        let (online, level, charge) = (&entry.steps[0], &entry.steps[1], &entry.steps[2]);
+        assert_eq!(entry.steps.len(), 3);
+        assert_eq!(req(online)[..5], [0x06, 0x13, 0x00, 0x00, 0x01]);
         assert_eq!(req(level)[..5], [0x06, 0x12, 0x00, 0x00, 0x01]);
         assert_eq!((level.via, level.report_id, level.length), (Via::Feature, 0x06, 16));
         let r = |cmd: u8, v: u8| [0x06, cmd, 0, 0, 1, 0, 0, 0, v, 0, 0, 0, 0, 0, 0, 0];

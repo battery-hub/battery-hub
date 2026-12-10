@@ -173,25 +173,27 @@ pub(super) fn entries() -> Vec<Entry> {
             })],
             ..Entry::new("GANSS GS3075T", "keyboard", 0x0c45, &[0xfefe])
         },
-        // 2.4G mice on the 1EA7 receiver (issue #48), as TaskbarVitals reads them (raigor.cpp, checked
-        // on a 1ea7:0066 dongle; 0064 is in its list): report B5 on 0xFFB5/0x0001, 8 bytes. B5 05 makes
-        // the dongle send its registers as B5 05 <address> 04 ..; the one at address 0x94 has the
-        // percent in byte 6. The heartbeat it sends on its own, B5 67 .. .. .. .. <state> <percent>,
-        // has it too.
+        // 2.4G mice on the 1EA7 receiver (issues #48, #447, #457, #395): report B5 on 0xFFB5/0x0001, 8
+        // bytes. B5 05 makes the dongle send its registers as B5 05 <address> 04 ..; the heartbeat it
+        // sends on its own, B5 67 .., ends in the same byte as register 0x94's byte 6. TaskbarVitals
+        // took that byte for the percent, but it is a link flag: full status-page dumps of a Raigor III
+        // on 1ea7:0066 (ferloom issue #904) keep it at 0x40 from nearly empty to full and drop it to 00
+        // when the mouse is switched off, and #447's card stayed at 49 % for days. So the receiver
+        // tells only whether the mouse is on.
         Entry {
             channel: Some(vec![Rule::page(0xffb5).usage(0x01)]),
             steps: vec![Step::new(vec![0xb5, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], |f, _, _| {
                 if f.len() < 8 || f[0] != 0xb5 {
                     return None;
                 }
-                let level = if f[1] == 0x05 && f[2] == 0x94 {
+                let link = if f[1] == 0x05 && f[2] == 0x94 {
                     f[6]
                 } else if f[1] == 0x67 {
                     f[7]
                 } else {
                     return None;
                 };
-                (1..=100).contains(&level).then(|| Part::level(level))
+                Some(if link == 0 { OFFLINE } else { Part::fail("mouse gives no battery level over this receiver") })
             })],
             ..Entry::new("2.4G mouse (1EA7 receiver)", "mouse", 0x1ea7, &[0x0064, 0x0066])
         },
@@ -741,11 +743,15 @@ mod tests {
     fn the_1ea7_receiver() {
         let mouse = &get(0x1ea7, 0x0064, "").steps[0];
         assert_eq!(req(mouse), [0xb5, 0x05, 0, 0, 0, 0, 0, 0]);
-        assert_eq!((mouse.parse)(&[0xb5, 0x05, 0x94, 0x04, 0, 0, 63, 0], 0x0064, &p()), Some(Part::level(63)));
+        // The byte TaskbarVitals read is a link flag (#447: Raigor III dumps, 0x40 from empty to full).
+        let no_level = Some(Part::fail("mouse gives no battery level over this receiver"));
+        assert_eq!((mouse.parse)(&[0xb5, 0x05, 0x94, 0x04, 0xff, 0x09, 0x40, 0x38], 0x0064, &p()), no_level);
+        assert_eq!((mouse.parse)(&[0xb5, 0x67, 0x8e, 0x38, 0x89, 0xff, 0x09, 0x40], 0x0064, &p()), no_level);
+        assert_eq!((mouse.parse)(&[0xb5, 0x67, 0x8e, 0x38, 0x89, 0xff, 0x09, 0x00], 0x0064, &p()), Some(OFFLINE));
+        assert_eq!((mouse.parse)(&[0xb5, 0x05, 0x94, 0x04, 0, 0, 0, 0], 0x0066, &p()), Some(OFFLINE));
         assert_eq!((mouse.parse)(&[0xb5, 0x05, 0x93, 0x04, 0, 0, 63, 0], 0x0064, &p()), None);
-        assert_eq!((mouse.parse)(&[0xb5, 0x67, 1, 2, 3, 4, 1, 88], 0x0064, &p()), Some(Part::level(88)));
-        assert_eq!((mouse.parse)(&[0xb5, 0x67, 1, 2, 3, 4, 1, 0], 0x0064, &p()), None);
         assert_eq!((mouse.parse)(&[0xb5, 0x67, 1], 0x0064, &p()), None);
+        assert_eq!((mouse.parse)(&[0xb4, 0x67, 0, 0, 0, 0, 0, 0x40], 0x0064, &p()), None);
         assert_eq!(get(0x1ea7, 0x0066, "").name, "2.4G mouse (1EA7 receiver)");
     }
 

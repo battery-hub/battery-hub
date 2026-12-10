@@ -75,6 +75,9 @@ pub const IDS: &[&str] = &[
     "3554:fc0a", // Zebronics receiver: level only ever seen at 100 % (table.js, TaskbarVitals)
     "3537:100f", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
     "260d:0042", // DAREU 2.4G receiver, TG firmware (#434, table.js, dr.dareu.com)
+    "258a:0150", // BASIKE BA-KEY391 / RK receiver (#89, compx, RK Keyboard Software 4.6)
+    "3299:2736", // KRUX Drox dongle (#332, PMO AA frames from Krux's web driver)
+    "372e:106c", // keyboards on BY Tech's 8K Wireless Receiver (#273, bytech-8k.js, AULA HUB)
     "373b:11ff", // ATK YOGO 75 PRO 2.4G dongle (#444, table.js, ATK HUB)
     "3537:103e", // GameSir Super Nova receiver (#430, table.js)
     "3537:1098", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
@@ -174,8 +177,16 @@ mod tests {
         assert!(!IDS.contains(&"1532:051e") && !IDS.contains(&"3537:1040"));
     }
 
+    // upgrade-electron f976486 (2026-12-10): the BASIKE / RK receiver, KRUX Drox and the AULA 8K receiver.
+    #[test]
+    fn the_devices_added_on_2026_12_10_are_asked_about() {
+        for id in ["258a:0150", "3299:2736", "372e:106c"] {
+            assert!(IDS.contains(&id), "{id}");
+        }
+    }
+
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 100);
+        assert_eq!(IDS.len(), 103);
     }
 }

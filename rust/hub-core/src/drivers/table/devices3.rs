@@ -223,8 +223,16 @@ pub(super) fn entries() -> Vec<Entry> {
         Entry {
             channel: Some(vec![LOGITECH_CHANNEL]),
             steps: vec![hidpp_voltage_step([0x08, 0x0a], &G633_CURVE)],
-            ..Entry::new("Logitech G633, G733, G933", "headset", LOGITECH, &[0x0a5c, 0x0a89, 0x0a5b, 0x0a87, 0x0ab5, 0x0afe, 0x0b1f])
+            ..Entry::new("Logitech G633, G933", "headset", LOGITECH, &[0x0a5c, 0x0a89, 0x0a5b, 0x0a87])
         },
+    ]);
+    // The G733, one entry per model with its own G HUB curve (G733_CURVES, #402).
+    v.extend(G733_CURVES.iter().map(|(product_id, points)| Entry {
+        channel: Some(vec![LOGITECH_CHANNEL]),
+        steps: vec![hidpp_voltage_step([0x08, 0x0a], points)],
+        ..Entry::new("Logitech G733", "headset", LOGITECH, &[*product_id])
+    }));
+    v.extend([
         Entry {
             channel: Some(vec![Rule { interface: Some(3), ..LOGITECH_CHANNEL }]),
             steps: vec![hidpp_voltage_step([0x07, 0x01], &G533_CURVE)],
@@ -664,7 +672,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 46);
+        assert_eq!(mine.len(), 49);
         for e in &mine {
             for &p in &e.product_ids {
                 let d = test_device(e.vendor_id, p, "", &[]);
@@ -749,8 +757,12 @@ mod tests {
             "SKN Ultra-Link 8K",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[44], "Lenovo Wireless VoIP Headset");
-        assert_eq!(names[45], "Logitech G321");
+        assert_eq!(names[47], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[48], "Logitech G321");
+        let g633 = names.iter().position(|n| *n == "Logitech G633, G933").unwrap();
+        assert_eq!(names[g633 + 1..g633 + 5], ["Logitech G733", "Logitech G733", "Logitech G733", "Logitech G533"]);
+        let g733_ids: Vec<&[u16]> = mine[g633 + 1..g633 + 4].iter().map(|e| e.product_ids.as_slice()).collect();
+        assert_eq!(g733_ids, [&[0x0ab5][..], &[0x0afe], &[0x0b1f]], "JS Object.entries order: integer keys ascending");
         let nari = names.iter().position(|n| *n == "Razer Nari Essential").unwrap();
         assert_eq!(names[nari - 1], "Razer BlackShark V2 Pro (2020), Nari, Barracuda X (2021)", "table.js puts it right after");
         let wired: Vec<&str> = mine.iter().filter(|e| e.wired).map(|e| e.name.as_str()).collect();
@@ -759,7 +771,7 @@ mod tests {
         assert_eq!(entry(0x1b1c, 0x0a62).family.as_deref(), Some("Corsair HS80 RGB, Virtuoso XT"));
         assert_eq!(entry(0x35bb, 0xa211).family.as_deref(), Some("HECATE G5 Max"));
         let kinds = |k: &str| mine.iter().filter(|e| e.kind == k).count();
-        assert_eq!((kinds("mouse"), kinds("headset")), (9, 35));
+        assert_eq!((kinds("mouse"), kinds("headset")), (9, 38));
         // the step options the JS sets
         let s = &entry(0x1532, 0x0528).steps[0];
         assert_eq!((s.via, s.report_id, s.length, s.wait_ms, s.tries), (Via::Feature, 0xff, 64, Some(100), Some(5)));
@@ -1018,13 +1030,37 @@ mod tests {
         assert_eq!(parse(g733, &pad(&[0x11, 0xff, 0x04, 0x0a, 0x0f, 0xa0, 1], 20)), None);
         assert_eq!(parse(g733, &pad(&[0x11, 0xff, 0x08, 0x1a, 0x0f, 0xa0, 1], 20)), None);
         // 0x0fa0 = 4000 mV on the G633 curve (between 4100 = 100 and 3950 = 80: 86.67 -> 87)
-        assert_eq!(parse(g733, &pad(&[0x11, 0xff, 0x08, 0x0a, 0x0f, 0xa0, 0x03], 20)), fields(87, true, 4000));
+        let g633 = &entry(0x046d, 0x0a5c).steps[0];
+        assert_eq!(parse(g633, &pad(&[0x11, 0xff, 0x08, 0x0a, 0x0f, 0xa0, 0x03], 20)), fields(87, true, 4000));
+        // and on the 0ab5 G733's own curve (between 4001 = 80 and 3968 = 75: 79.85 -> 80)
+        assert_eq!(parse(g733, &pad(&[0x11, 0xff, 0x08, 0x0a, 0x0f, 0xa0, 0x03], 20)), fields(80, true, 4000));
+    }
+
+    // test/research-1210.test.js 'Logitech G733: G HUB curve per model (#402)'
+    #[test]
+    fn logitech_g733_g_hub_curve_per_model() {
+        let level = |product_id: u16, mv: u32| {
+            let e = entry(0x046d, product_id);
+            parse(&e.steps[0], &pad(&[0x11, 0xff, 0x08, 0x0a, (mv >> 8) as u8, (mv & 0xff) as u8, 0x01], 20))
+        };
+        let capacity = |product_id: u16, mv: u32| level(product_id, mv).and_then(|p| p.fields().and_then(|f| f.capacity));
+        assert_eq!(capacity(0x0afe, 3820), Some(83));
+        assert_eq!(capacity(0x0afe, 3802), Some(73));
+        assert_eq!(capacity(0x0afe, 3870), Some(100));
+        assert_eq!(capacity(0x0ab5, 3820), Some(50));
+        assert_eq!(capacity(0x0b1f, 3820), Some(55));
+        assert_eq!(level(0x0afe, 3400), Some(OFFLINE));
+        assert_eq!(capacity(0x0a5c, 3820), Some(54)); // the G633 keeps its curve
+        for id in [0x0ab5, 0x0afe, 0x0b1f] {
+            assert_eq!(entry(0x046d, id).name, "Logitech G733");
+        }
+        assert_eq!(entry(0x046d, 0x0a87).name, "Logitech G633, G933");
     }
 
     // test/protocols.test.js 'Logitech headsets convert voltage through the model curve'
     #[test]
     fn logitech_headsets_convert_voltage_through_the_model_curve() {
-        let g733 = &entry(0x046d, 0x0ab5).steps[0];
+        let g733 = &entry(0x046d, 0x0a5c).steps[0]; // the JS test moved to the G633 (f976486)
         let at = |mv: u32, state: u8| parse(g733, &pad(&[0x11, 0xff, 8, 0x0a, (mv >> 8) as u8, (mv & 0xff) as u8, state], 20));
         assert_eq!(at(4100, 1), fields(100, false, 4100));
         assert_eq!(at(3750, 1), fields(40, false, 3750));

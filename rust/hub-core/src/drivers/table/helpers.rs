@@ -337,6 +337,17 @@ pub const G633_CURVE: [(f64, f64); 8] = [
     (3450.0, 5.0),
     (3300.0, 0.0),
 ];
+/// table.js `G733_CURVES`: the G733's own curves, one per model, from G HUB's battery models
+/// (battery_0afe.xml, battery.xml in the g733_0ab5 and g733_0b1f depots, read 2026-12-10, issue #402):
+/// state of charge = 1 - the energy used down to that voltage / the total, sampled at 5 % steps
+/// (within 3 points of the full tables). G HUB also averages samples and learns an offset, so it can
+/// differ by a few percent. In JS key order (`Object.entries` lists integer keys ascending), which
+/// is the order of the table entries.
+pub const G733_CURVES: [(u16, [(f64, f64); 21]); 3] = [
+    (0x0ab5, [(4175.0, 100.0), (4127.0, 95.0), (4086.0, 90.0), (4054.0, 85.0), (4001.0, 80.0), (3968.0, 75.0), (3944.0, 70.0), (3914.0, 65.0), (3875.0, 60.0), (3840.0, 55.0), (3818.0, 50.0), (3800.0, 45.0), (3783.0, 40.0), (3771.0, 35.0), (3759.0, 30.0), (3744.0, 25.0), (3725.0, 20.0), (3695.0, 15.0), (3675.0, 10.0), (3630.0, 5.0), (3341.0, 0.0)]),
+    (0x0afe, [(3871.0, 100.0), (3850.0, 95.0), (3836.0, 90.0), (3825.0, 85.0), (3814.0, 80.0), (3805.0, 75.0), (3797.0, 70.0), (3790.0, 65.0), (3783.0, 60.0), (3777.0, 55.0), (3768.0, 50.0), (3755.0, 45.0), (3745.0, 40.0), (3736.0, 35.0), (3725.0, 30.0), (3709.0, 25.0), (3688.0, 20.0), (3683.0, 15.0), (3678.0, 10.0), (3626.0, 5.0), (3460.0, 0.0)]),
+    (0x0b1f, [(4107.0, 100.0), (4063.0, 95.0), (4024.0, 90.0), (3978.0, 85.0), (3961.0, 80.0), (3934.0, 75.0), (3902.0, 70.0), (3860.0, 65.0), (3837.0, 60.0), (3819.0, 55.0), (3804.0, 50.0), (3791.0, 45.0), (3780.0, 40.0), (3769.0, 35.0), (3752.0, 30.0), (3734.0, 25.0), (3719.0, 20.0), (3693.0, 15.0), (3681.0, 10.0), (3640.0, 5.0), (3309.0, 0.0)]),
+];
 pub const GPRO_CURVE: [(f64, f64); 6] = [(4150.0, 100.0), (3830.0, 50.0), (3780.0, 30.0), (3740.0, 20.0), (3670.0, 5.0), (3320.0, 0.0)];
 
 /// HID++ 11 FF <feature index> <function> asking a Logitech headset for its voltage. HeadsetControl
@@ -912,6 +923,33 @@ pub fn ninjutso_step(command: u8, parse: impl Fn(u8) -> Option<Part> + Send + Sy
             parse(f[8])
         }
     })
+}
+
+/// table.js `NINJUTSO_CHANNELS`: report 6 on 0xFF01, then 0xFF00, then 0xFF02 (Windows refused it
+/// on a receiver's 0xFF01, #379).
+pub fn ninjutso_channels() -> Vec<Rule> {
+    vec![Rule::page(0xff01), Rule::page(0xff00), Rule::page(0xff02)]
+}
+
+/// table.js `NINJUTSO_STEPS`: 06 12 the level, 06 11 charging (NinjaForce: any non-zero value is
+/// charging).
+pub fn ninjutso_steps() -> Vec<Step> {
+    vec![
+        ninjutso_step(0x12, |v| (1..=100).contains(&v).then(|| Part::level(v))),
+        ninjutso_step(0x11, |v| Some(Part::charging(v != 0))),
+    ]
+}
+
+/// table.js `NINJUTSO_ONLINE`: receivers first ask 06 13 whether the mouse is online (1).
+pub fn ninjutso_online() -> Step {
+    ninjutso_step(0x13, |v| Some(if v == 1 { Part::empty() } else { OFFLINE }))
+}
+
+/// table.js `[NINJUTSO_ONLINE, ...NINJUTSO_STEPS]`.
+pub fn ninjutso_receiver_steps() -> Vec<Step> {
+    let mut steps = vec![ninjutso_online()];
+    steps.extend(ninjutso_steps());
+    steps
 }
 
 /// JS `deluxSeq`: the sequence byte of [`delux_request`] (module state).

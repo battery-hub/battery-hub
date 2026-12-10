@@ -53,7 +53,8 @@ pub struct LogicalDevice {
     pub id: String,
     pub vendor_id: u16,
     pub product_id: u16,
-    /// The HID product string with `_` turned into spaces, or "Unknown device".
+    /// The HID product string, trimmed, with `_` turned into spaces; with none, [`fallback_name`]
+    /// ("Razer <name>" for Razer ids, else "Unknown device").
     pub product: String,
     pub manufacturer: String,
     /// The HID serial number, or "".
@@ -141,6 +142,28 @@ pub struct RawInfo {
     pub interface: i32,
 }
 
+/// catalog.js `fallbackName`: some devices give Windows no product name (Razer's Mouse Dock Pro and
+/// DeathAdder V3 Pro dongle, #336 #259). For Razer ids the name comes from the list the Razer driver
+/// reads them by, each word capitalised (JS `/\b\w/g`); anything else is "Unknown device".
+pub fn fallback_name(vendor_id: u16, product_id: u16) -> String {
+    let razer = if vendor_id == 0x1532 {
+        crate::drivers::razer_devices::RAZER_DEVICES.iter().find(|(pid, _, _)| *pid == product_id)
+    } else {
+        None
+    };
+    let Some((_, _, name)) = razer else {
+        return "Unknown device".to_string();
+    };
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = String::from("Razer ");
+    let mut previous_word = false;
+    for c in name.chars() {
+        out.push(if word(c) && !previous_word { c.to_ascii_uppercase() } else { c });
+        previous_word = word(c);
+    }
+    out
+}
+
 /// catalog.js `listLogicalDevices`: group raw hidapi entries into logical devices, keeping
 /// first-seen order.
 pub fn group(raw: impl IntoIterator<Item = RawInfo>) -> Vec<LogicalDevice> {
@@ -151,7 +174,9 @@ pub fn group(raw: impl IntoIterator<Item = RawInfo>) -> Vec<LogicalDevice> {
         if let Some(d) = out.iter_mut().find(|d| d.id == id) {
             d.channels.push(channel);
         } else {
-            let product = if info.product.is_empty() { "Unknown device".to_string() } else { info.product };
+            // JS `(info.product || '').trim() || fallbackName(info)`
+            let trimmed = info.product.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+            let product = if trimmed.is_empty() { fallback_name(info.vendor_id, info.product_id) } else { trimmed.to_string() };
             out.push(LogicalDevice {
                 id,
                 vendor_id: info.vendor_id,
@@ -233,6 +258,37 @@ mod tests {
         assert_eq!(devices[0].channels.len(), 2);
         assert_eq!(devices[0].product, "VXE NordicMouse");
         assert_eq!(devices[0].find_channel(0xff02, None).unwrap().path_str(), "b");
+    }
+
+    // test/research-1210 'Razer devices with no product name get their name from the Razer list (#336 #259)'
+    #[test]
+    fn razer_devices_with_no_product_name_get_their_name_from_the_razer_list() {
+        assert_eq!(fallback_name(0x1532, 0x00a4), "Razer Mouse Dock Pro");
+        assert_eq!(fallback_name(0x1234, 0x00a4), "Unknown device");
+        assert_eq!(fallback_name(0x1532, 0xfffe), "Unknown device");
+        let named = |vendor_id: u16, product_id: u16, product: &str| {
+            group(vec![RawInfo { vendor_id, product_id, product: product.into(), ..raw("a", "", 1, 2) }]).remove(0).product
+        };
+        assert_eq!(named(0x1532, 0x00a4, ""), "Razer Mouse Dock Pro");
+        assert_eq!(named(0x1532, 0x00a4, "  "), "Razer Mouse Dock Pro"); // blank is no name
+        assert_eq!(named(0x1532, 0x00a4, " Razer_Dock "), "Razer Dock"); // a name is trimmed, then _ -> space
+        assert_eq!(named(0x3554, 0xf58a, ""), "Unknown device");
+        let orochi = crate::drivers::razer_devices::RAZER_DEVICES.iter().find(|d| d.2 == "orochi v2 (2026) receiver").unwrap();
+        assert_eq!(fallback_name(0x1532, orochi.0), "Razer Orochi V2 (2026) Receiver"); // node's answer
+        // every Razer name: capitalised word by word, as JS /\b\w/g does
+        for (pid, _, name) in crate::drivers::razer_devices::RAZER_DEVICES {
+            let js: String = name
+                .split(' ')
+                .map(|w| {
+                    let mut c = w.chars();
+                    c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            if name.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ') {
+                assert_eq!(fallback_name(0x1532, *pid), format!("Razer {js}"), "{pid:04x}");
+            }
+        }
     }
 
     #[test]

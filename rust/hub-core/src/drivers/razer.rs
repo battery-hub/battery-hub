@@ -33,8 +33,30 @@ const STATUS_BUSY: u8 = 0x01;
 const STATUS_OK: u8 = 0x02;
 /// OpenRazer's RAZER_CMD_TIMEOUT: the receiver got no answer from the device.
 const STATUS_TIMEOUT: u8 = 0x04;
-const ANSWER_ATTEMPTS: usize = 8;
 const ANSWER_WAIT_MS: u64 = 40;
+
+// How Razer's own software handles a reply (Synapse Web's 90-byte HID layer, synapse.razer.com, read
+// 2026-12-10, #411 #336): a reply to another command (Synapse or Chroma talking to the device at the
+// same time) or a "failure" makes it send the request again; "new" and "busy" are read again; "not
+// supported" and the statuses after it are final. Before this, the first such reply ended the read.
+const MAX_SENDS: usize = 5;
+const READS_PER_SEND: usize = 10;
+const NEW_READS_BEFORE_RESEND: usize = 3;
+const STATUS_FAILURE: u8 = 0x03;
+const STATUS_NOT_SUPPORTED: u8 = 0x05;
+
+/// JS `FINAL_STATUS`: the names of the final statuses after "not supported".
+fn final_status(status: u8) -> Option<&'static str> {
+    Some(match status {
+        0x06 => "profile not supported",
+        0x07 => "target id not supported",
+        0x08 => "another app (Razer Synapse) has control",
+        0x09 => "not supported in this device mode",
+        0x0a => "broadcast",
+        0x0b => "unknown command",
+        _ => return None,
+    })
+}
 
 pub struct Razer;
 
@@ -96,30 +118,68 @@ impl Io for Hid {
     }
 }
 
-/// Send one request, then read the reply every 40 ms while the device says it is busy (8 times
-/// at most). Any other unfinished or foreign reply is a refusal; it is not asked again.
+/// Send the request and read the reply every 40 ms, as Synapse does: busy is read again (10 reads
+/// a send), "new" three times or a reply to another command (another program's) or a failure sends
+/// it again (5 sends), the receiver timing out twice means the device is away, and "not supported"
+/// and the statuses after it are final.
 fn ask(io: &mut impl Io, path: &CStr, transaction_id: u8, command_id: u8) -> Res<Vec<u8>> {
     let mut request = Vec::with_capacity(REPORT_SIZE + 1);
     request.push(REPORT_ID);
     request.extend_from_slice(&build_request(transaction_id, command_id));
-    io.send_feature_report(path, &request)?;
-    for _ in 0..ANSWER_ATTEMPTS {
-        io.sleep(ANSWER_WAIT_MS);
-        let raw = io.get_feature_report(path, REPORT_ID, REPORT_SIZE + 1)?;
-        let report = raw.get(1..).unwrap_or_default(); // hidapi puts the report id first
-        if matches!(report.first(), Some(&STATUS_BUSY | &STATUS_NEW)) {
-            continue;
+    let mut foreign = 0;
+    let mut ours = false;
+    let mut refused = false;
+    let mut timeouts = 0;
+    for _ in 0..MAX_SENDS {
+        io.send_feature_report(path, &request)?;
+        let mut fresh = 0;
+        for _ in 0..READS_PER_SEND {
+            io.sleep(ANSWER_WAIT_MS);
+            let raw = io.get_feature_report(path, REPORT_ID, REPORT_SIZE + 1)?;
+            let report = raw.get(1..).unwrap_or_default(); // hidapi puts the report id first
+            let status = report.first().copied();
+            if status == Some(STATUS_BUSY) {
+                continue;
+            }
+            if status == Some(STATUS_NEW) {
+                fresh += 1;
+                if fresh >= NEW_READS_BEFORE_RESEND {
+                    break;
+                }
+                continue;
+            }
+            if report.len() < REPORT_SIZE || report[6] != CLASS_MISC || report[7] != command_id {
+                foreign += 1;
+                break; // another program's answer: ask again
+            }
+            ours = true;
+            if let Some(args) = parse_reply(report, command_id) {
+                return Ok(args.to_vec());
+            }
+            let status = report[0];
+            if status == STATUS_TIMEOUT {
+                timeouts += 1;
+                if timeouts >= 2 {
+                    return Err("device is not answering".into());
+                }
+                break;
+            }
+            if status == STATUS_FAILURE {
+                refused = true;
+                break;
+            }
+            if status == STATUS_NOT_SUPPORTED {
+                return Err("device does not support the battery request (status 05)".into());
+            }
+            let name = final_status(status).map(|n| format!(", {n}")).unwrap_or_default();
+            return Err(format!("device did not accept the request (status {status:02x}{name})"));
         }
-        if report.first() == Some(&STATUS_TIMEOUT)
-            && report.get(6) == Some(&CLASS_MISC)
-            && report.get(7) == Some(&command_id)
-        {
-            return Err("device is not answering".into());
-        }
-        return match parse_reply(report, command_id) {
-            Some(args) => Ok(args.to_vec()),
-            None => Err("device did not accept the request".into()),
-        };
+    }
+    if refused {
+        return Err("device refused the request (status 03)".into());
+    }
+    if foreign > 0 && !ours {
+        return Err("another app is using the device (Razer Synapse or Chroma)".into());
     }
     Err("timeout waiting for battery response".into())
 }
@@ -153,7 +213,10 @@ fn working() -> MutexGuard<'static, HashMap<String, CString>> {
 fn weight(e: &str) -> u8 {
     if no_device(e) {
         3
-    } else if e.starts_with("device did not accept") || e.starts_with("timeout waiting") {
+    } else if ["device did not accept", "device refused", "device does not support", "another app", "timeout waiting"]
+        .iter()
+        .any(|p| e.starts_with(p))
+    {
         2
     } else {
         1
@@ -327,7 +390,7 @@ mod tests {
     fn the_error_of_the_channel_that_answered_wins() {
         let d = viper("check1203-b", &[("mouse", 0x01, 0x02, 0), ("kbd", 0x01, 0x06, 1)]);
         let mut io = Mock::default().answer("mouse", vec![reply(0x05, CMD_BATTERY, 0xff)]);
-        assert_eq!(read_battery_with(&mut io, &d), Err("device did not accept the request".into()));
+        assert_eq!(read_battery_with(&mut io, &d), Err("device does not support the battery request (status 05)".into()));
         assert_eq!(io.sent.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["mouse", "kbd"]);
     }
 
@@ -392,8 +455,10 @@ mod tests {
         let mut timed_out = request(0x1f, 0x80);
         timed_out[1] = STATUS_TIMEOUT;
         let d = device("razer-test-timeout", RAZER_DEVICES[0].0, &[("p", 0)]);
-        let mut io = Mock::default().answer("p", vec![Ok(timed_out)]);
+        // the JS test's device answers that way every time: the first one sends the request again
+        let mut io = Mock::default().answer("p", vec![Ok(timed_out.clone()), Ok(timed_out)]);
         assert_eq!(read_battery_with(&mut io, &d), Err("device is not answering".into()));
+        assert_eq!(io.sent.len(), 2);
     }
 
     #[test]
@@ -452,32 +517,101 @@ mod tests {
     }
 
     #[test]
-    fn busy_eight_times_is_a_timeout() {
+    fn busy_is_read_again_ten_times_a_send_five_sends() {
         let d = device("razer-test-busy", 0x00a6, &[("p0", 0)]);
-        let mut io = Mock::default().answer("p0", (0..10).map(|_| reply(STATUS_BUSY, 0, 0)).collect());
+        let mut io = Mock::default().answer("p0", (0..60).map(|_| reply(STATUS_BUSY, 0, 0)).collect());
         assert_eq!(read_battery_with(&mut io, &d), Err("timeout waiting for battery response".into()));
-        assert_eq!(io.asked.len(), 8);
-        assert_eq!(io.sleeps, [40; 8]);
+        assert_eq!(io.sent.len(), 5);
+        assert_eq!(io.asked.len(), 50);
+        assert_eq!(io.sleeps, [40; 50]);
+    }
+
+    /// `ask` on path "p" with these replies; also the number of sends.
+    fn asked(replies: Vec<Res<Vec<u8>>>) -> (Res<Vec<u8>>, usize) {
+        let mut io = Mock::default().answer("p", replies);
+        let result = ask(&mut io, c"p", 0xff, CMD_BATTERY);
+        (result, io.sent.len())
+    }
+
+    /// test/research-1210 `make`: a reply with this status, class and command, argument 1 = level.
+    fn make(status: u8, class: u8, command_id: u8, level: u8) -> Res<Vec<u8>> {
+        let mut raw = vec![0u8; REPORT_SIZE + 1];
+        raw[1] = status;
+        raw[1 + 6] = class;
+        raw[1 + 7] = command_id;
+        raw[1 + 9] = level;
+        Ok(raw)
+    }
+
+    // test/research-1210 'Razer: an answer to another command is asked again, the way Synapse does (#411)'
+    #[test]
+    fn an_answer_to_another_command_is_asked_again_the_way_synapse_does() {
+        let (args, sends) = asked(vec![make(0x02, 0x0f, 0x03, 0), make(0x03, 0x07, 0x80, 0), make(0x02, 0x07, 0x80, 0xff)]);
+        assert_eq!(args.unwrap()[1], 0xff);
+        assert_eq!(sends, 3);
+        // the JS fake answers for another command every time after its script
+        let (result, sends) = asked((0..50).map(|_| make(0x02, 0x0f, 0x03, 0)).collect());
+        assert_eq!(result, Err("another app is using the device (Razer Synapse or Chroma)".into()));
+        assert_eq!(sends, 5);
+        assert_eq!(asked(vec![make(0x08, 0x07, 0x80, 0)]).0, Err("device did not accept the request (status 08, another app (Razer Synapse) has control)".into()));
     }
 
     #[test]
-    fn an_unready_foreign_or_short_reply_is_refused_at_once() {
-        let mut other_timeout = request(0x1f, CMD_CHARGING);
-        other_timeout[1] = STATUS_TIMEOUT; // a timeout, but for another command
-        // (status 0x00, "not handled yet", and so an all-zero report, is waited out like busy: see
-        // the check-1203 test)
-        for raw in [
-            reply(0x03, CMD_BATTERY, 50),
-            reply(STATUS_OK, CMD_CHARGING, 50),
-            Ok(other_timeout),
-            Ok(vec![0u8]),
-            Ok(vec![]),
-        ] {
-            let d = device("razer-test-refused", 0x00a6, &[("p0", 0)]);
-            let mut io = Mock::default().answer("p0", vec![raw]);
-            assert_eq!(read_battery_with(&mut io, &d), Err("device did not accept the request".into()));
-            assert_eq!(io.asked.len(), 1);
+    fn statuses_after_a_send_as_synapse_reads_them() {
+        let other_timeout = make(STATUS_TIMEOUT, CLASS_MISC, CMD_CHARGING, 0); // a timeout for another command
+        // short, empty and foreign replies: sent again, five times
+        for raw in [Ok(vec![0u8]), Ok(vec![]), other_timeout, reply(STATUS_OK, CMD_CHARGING, 50)] {
+            let (result, sends) = asked((0..5).map(|_| raw.clone()).collect());
+            assert_eq!(result, Err("another app is using the device (Razer Synapse or Chroma)".into()));
+            assert_eq!(sends, 5);
         }
+        // a failure: sent again; still failing after five sends, it is refused
+        let (result, sends) = asked((0..5).map(|_| make(0x03, CLASS_MISC, CMD_BATTERY, 50)).collect());
+        assert_eq!(result, Err("device refused the request (status 03)".into()));
+        assert_eq!(sends, 5);
+        // a failure, then another program's answers: still refused (it was ours that failed)
+        let mut replies = vec![make(0x03, CLASS_MISC, CMD_BATTERY, 0)];
+        replies.extend((0..4).map(|_| make(0x02, 0x0f, 0x03, 0)));
+        assert_eq!(asked(replies).0, Err("device refused the request (status 03)".into()));
+        // our own failure then another program's answers, no refusal: the timeout message
+        let mut replies = vec![make(STATUS_TIMEOUT, CLASS_MISC, CMD_BATTERY, 0)];
+        replies.extend((0..4).map(|_| make(0x02, 0x0f, 0x03, 0)));
+        assert_eq!(asked(replies).0, Err("timeout waiting for battery response".into()));
+        // "new" three times: sent again, without counting as another program's
+        let mut replies: Vec<_> = (0..3).map(|_| make(STATUS_NEW, 0, 0, 0)).collect();
+        replies.push(reply(STATUS_OK, CMD_BATTERY, 9));
+        let (args, sends) = asked(replies);
+        assert_eq!((args.unwrap()[1], sends), (9, 2));
+        // final statuses, at once
+        let finals = [
+            (0x05, "device does not support the battery request (status 05)"),
+            (0x06, "device did not accept the request (status 06, profile not supported)"),
+            (0x07, "device did not accept the request (status 07, target id not supported)"),
+            (0x09, "device did not accept the request (status 09, not supported in this device mode)"),
+            (0x0a, "device did not accept the request (status 0a, broadcast)"),
+            (0x0b, "device did not accept the request (status 0b, unknown command)"),
+            (0x0c, "device did not accept the request (status 0c)"),
+            (0xff, "device did not accept the request (status ff)"),
+        ];
+        for (status, message) in finals {
+            let (result, sends) = asked(vec![make(status, CLASS_MISC, CMD_BATTERY, 0)]);
+            assert_eq!((result, sends), (Err(message.to_string()), 1));
+        }
+    }
+
+    #[test]
+    fn the_new_messages_weigh_as_an_answer() {
+        for e in [
+            "device refused the request (status 03)",
+            "device does not support the battery request (status 05)",
+            "another app is using the device (Razer Synapse or Chroma)",
+            "device did not accept the request (status 08, another app (Razer Synapse) has control)",
+            "timeout waiting for battery response",
+        ] {
+            assert_eq!(weight(e), 2, "{e}");
+        }
+        assert_eq!(weight("device is not answering"), 3);
+        assert_eq!(weight(ERR_SEND_FEATURE), 1);
     }
 
     #[test]

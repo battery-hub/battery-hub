@@ -88,7 +88,11 @@ const MCHOSE_KB_PRODUCTS: [u16; 2] = [0x2001, 0x2004];
 /// And HATOR HELLYBERRY HK75WL 379a:a006 (issue #274): its scan caught 13 0A 01 00 04 02 01 00 ..
 /// 25 on 0xFF02/0x0002: this framing with its sum, but sub-report 02, not the 05 battery frame, so
 /// the scan holds no level. HATOR's web hub doesn't list it. Not confirmed.
-const VGN_KB: [&str; 6] = ["391d:2a01", "391d:2a02", "258a:027b", "258a:024f", "258a:027f", "379a:a006"];
+/// BASIKE BA-KEY391 and Royal Kludge keyboards on the "Gaming KB" receiver 258a:0150 (issue #89):
+/// Royal Kludge's own RK Keyboard Software V4.6 lists this receiver and reads it with this 13 4A 01
+/// frame (level, then state), though it keeps the level hidden by default. The owners' scans caught
+/// the 13 0A link push. Not confirmed on hardware.
+const VGN_KB: [&str; 7] = ["391d:2a01", "391d:2a02", "258a:027b", "258a:024f", "258a:027f", "379a:a006", "258a:0150"];
 
 /// fa09 receivers that turned out to carry a mouse go straight to the mouse read: the keyboard
 /// session before it cost the Electron app a PowerShell start and up to 13 s, past hid-client's
@@ -398,6 +402,12 @@ mod tests {
         let hk75 = [(0xff00, 1, "h1"), (1, 6, "h2"), (0xff02, 2, "h3"), (0xff01, 1, "h4"), (0xff02, 1, "h5")];
         assert!(matches(&device(0x379a, 0xa006, &hk75)));
         assert!(!matches(&device(0x379a, 0xa007, &hk75)));
+        // the "Gaming KB" receiver 258a:0150 (BASIKE, Royal Kludge; issue #89), and only it
+        assert!(matches(&device(0x258a, 0x0150, &ff02)));
+        assert!(!matches(&device(0x258a, 0x0151, &ff02)));
+        // test/research-1210 'BASIKE / RK receiver 258a:0150 is read by compx (#89)'
+        let gaming_kb = crate::device::test_device(0x258a, 0x0150, "Gaming KB", &[(0xff02, 0x02)]);
+        assert_eq!(crate::drivers::detect(&gaming_kb).map(|d| d.id()), Some("compx"));
         // the command collection is 0xFF02 with usage 2 or none
         assert!(matches(&device(0x3554, 0xfa09, &[(0xff02, 0, "u0")])));
         assert!(!matches(&device(0x3554, 0xfa09, &[(0xff02, 1, "u1"), (0xff04, 2, "u2")])));
