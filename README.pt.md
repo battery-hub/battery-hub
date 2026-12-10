@@ -41,6 +41,7 @@ O Battery Hub lê o nível de bateria dos seus dispositivos sem fio direto dos r
 
 - **Todos os dispositivos em um só lugar**: mouses, teclados, headsets e controles, cada um com um anel de carga colorido.
 - **Ícones na bandeja**: um indicador de bateria ao vivo para cada dispositivo, ao lado do relógio.
+- **Também na barra de tarefas**: o nível de cada dispositivo na própria barra de tarefas, ao lado da bandeja, com tamanho, posição e aparência ajustáveis; clique para abrir o aplicativo.
 - **Histórico e estimativas**: gráficos de 24 horas e 7 dias, ritmo de descarga, tempo restante e a última recarga.
 - **Alertas de bateria fraca**: uma notificação do Windows no nível que você escolher, para todos os dispositivos ou para cada um.
 - **Sabe quando um dispositivo está desligado**: mostra *Em repouso ou desligado* em vez de uma leitura antiga.

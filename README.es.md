@@ -41,6 +41,7 @@ Battery Hub lee el nivel de batería de tus dispositivos inalámbricos directame
 
 - **Todos tus dispositivos en un lugar**: ratones, teclados, auriculares y mandos, cada uno con un anillo de carga por colores.
 - **Iconos en la bandeja**: un indicador de batería en vivo para cada dispositivo, junto al reloj.
+- **También en la barra de tareas**: el nivel de cada dispositivo en la propia barra de tareas, junto a la bandeja, con tamaño, posición y aspecto ajustables; haz clic para abrir la aplicación.
 - **Historial y estimaciones**: gráficos de 24 horas y 7 días, ritmo de descarga, tiempo restante y la última carga.
 - **Avisos de batería baja**: una notificación de Windows al nivel que elijas, para todos los dispositivos o para cada uno.
 - **Sabe cuándo un dispositivo está apagado**: muestra *En reposo o apagado* en lugar de una lectura antigua.
@@ -108,7 +109,7 @@ Consulta la [lista completa de dispositivos](README.md#supported-devices) (en in
 ## Solución de problemas
 
 - **Algo no funciona.** Abre **Ajustes → Ayuda** y pulsa **Comprobar**. Revisa tu instalación, tu PC y tus dispositivos, te dice dónde está el problema y puede abrir una solicitud de soporte ya rellenada.
-- **El icono no aparece en la barra de tareas.** Windows oculta los iconos nuevos tras la flecha **^**. Arrastra el icono de Battery Hub desde ahí a la barra de tareas, o actívalo en **Configuración → Personalización → Barra de tareas → Otros iconos de la bandeja del sistema** de Windows.
+- **El icono no aparece en la barra de tareas.** Windows oculta los iconos nuevos tras la flecha **^**). Arrastra el icono de Battery Hub desde ahí a la barra de tareas, o actívalo en **Configuración → Personalización → Barra de tareas → Otros iconos de la bandeja del sistema** de Windows.
 - **Un dispositivo no se reconoce.** Tras dos escaneos sin resultados, o tres lecturas fallidas seguidas, aparece el botón **Enviar informe del dispositivo**. Abre en GitHub una solicitud ya rellenada para que la revises y la envíes.
 - **El escaneo no captura nada.** Vuelve a ejecutarlo y apaga y enciende el dispositivo mientras se escanea.
 - **"No se puede leer la batería de este dispositivo."** Algunos dispositivos bloquean las consultas de batería en su controlador y no se pueden leer.
