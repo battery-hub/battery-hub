@@ -110,8 +110,9 @@ publishes it, website download link commit, issue replies after it's out, winget
   (both updaters read the latest release: the Rust app's latest.json and the Electron app's
   latest.yml would be gone). Betas after 3.0.0 can't use the preview identity as it is (it would
   install beside the final app, two apps reading the same devices): decide before the first one.
-- **Still needs the user:** the `TAURI_SIGNING_PRIVATE_KEY` secret on GitHub; pushing the branch and
-  a `v3.0.0-beta.1` tag; publishing the draft. The full switch-over (replacing a real Electron
+- **Still needed the user (as of 2026-12-05):** the `TAURI_SIGNING_PRIVATE_KEY` secret on GitHub; pushing the branch and
+  a `v3.0.0-beta.1` tag; publishing the draft. Beta 1 was then built and signed on this PC and published
+  from those files (the repository still has no signing secret; its CI run was cancelled). The full switch-over (replacing a real Electron
   install) is tested only against a fake Electron install here, so the user's own Electron app stays.
 
 ## Stage 3: beta (GitHub pre-release)
@@ -119,6 +120,34 @@ publishes it, website download link commit, issue replies after it's out, winget
 A pre-release with its own file name (e.g. `Battery-Hub-3.0.0-beta.1.exe`), installed side by side
 (preview identity), so nobody is moved by accident. The beta keeps the bronze logo and the "Rust" tag. Volunteers from the issues try it on their
 devices for 1-2 weeks; fixes go into further betas.
+
+### Beta 2 (decided 2026-12-10)
+
+- Ships together with the Electron 2.1.0 release and carries its device changes.
+- Keeps the updater key of 2026-12-05 (the user's choice), so beta 1 updates itself to it.
+- Version `3.0.0-beta.2` in `rust/app/Cargo.toml`. Its release text is
+  `rust/release-notes/3.0.0-beta.2.md`: `release.ps1` copies it to `rust/dist/notes.md` without its
+  `<!-- -->` comments, and warns while a TODO is left.
+- Built and signed on this PC as beta 1 was (the repository has no signing secret):
+  `.\rust\scripts\release.ps1 -Channel beta -KeyFile E:\battery-hub-secrets\battery-hub-updater.key`.
+- Signing checked 2026-12-10 with a stand-in installer: signed with that key and its version, it
+  passes the check beta 1 itself makes before installing (minisign-verify 0.3.0, beta 1's public
+  key, `requireSignedVersion`: the signed version must equal latest.json's), and a changed file
+  fails it.
+- Update test on this PC before publishing: the published beta 1 (a copy of its installer is kept
+  here, SHA-256 436dc5a8...) accepts update addresses over https only, so a local server can't stand
+  in for GitHub. Install that beta 1, check the real beta 2 files against its key, and run the beta 2
+  installer the way its updater does: `/P /UPDATE --show` on quit, `/P /UPDATE /R /ARGS <the app's
+  own start arguments> --show` after "Restart and install". The path over the network (GitHub's
+  release list, latest.json, the download) runs for real only once beta 2 is public; the 2026-12-05
+  test covered that code with throwaway builds. Beta 1 reads the release list without signing in
+  (60 requests an hour per address); its log here shows "GitHub answered 403" at times, and a failed
+  look waits 6 hours, so for the real test use Settings > About > Check for updates.
+- Publishing, only on the user's "publish": push the branch and the tag `v3.0.0-beta.2`, then a
+  pre-release "Battery Hub 3.0.0-beta.2 (beta)" (not the latest release) in one `gh release create`
+  with `Battery-Hub-3.0.0-beta.2.exe`, `latest.json` and `SHA256SUMS.txt` from `rust/dist` and
+  `--notes-file rust/dist/notes.md` (notes.md is the text, not a file of the release, as with beta 1). The tag starts `rust-release.yml`, which stops for lack of the signing secret (cancel
+  it, as with beta 1; never re-run it: its upload step would replace the published files).
 
 ## Stage 4: switch-over release 3.0.0
 

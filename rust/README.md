@@ -91,6 +91,9 @@ Two builds come from the same code; the Tauri config picks which (`src/identity.
 
 Both keep their data in `%APPDATA%\battery-hub-rust`, copied once from the Electron app's folder.
 
+The release text is `rust/release-notes/<version>.md` when there is one (the script copies it to
+`rust/dist/notes.md`); otherwise the script writes a general one.
+
 ```powershell
 # a beta: the version in app\Cargo.toml is like 3.0.0-beta.1
 .\rust\scripts\release.ps1 -Channel beta -KeyFile E:\battery-hub-secrets\battery-hub-updater.key

@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
   Builds the Rust app's installer and every file a GitHub release of it needs (rust/RELEASE-PLAN.md).
-  Uploads nothing: the CI job (.github/workflows/rust-release.yml) does that, to a draft.
+  Uploads nothing: the CI job (.github/workflows/rust-release.yml) does that, to a draft, when the
+  repository has the signing secret; without it the files are uploaded by hand.
 
 .DESCRIPTION
   The version comes from rust/app/Cargo.toml.
@@ -11,6 +12,7 @@
                     Battery-Hub-<version>.exe   the installer
                     latest.json                 for the betas' own updater (Tauri)
                     SHA256SUMS.txt, notes.md
+                  notes.md (the release text) is rust\release-notes\<version>.md when there is one.
                   No latest.yml: the Electron app's updater must not move anyone to a beta.
 
   -Channel final  (a plain version like 3.0.0) The final identity (tauri.final.conf.json): "Battery Hub",
@@ -143,8 +145,14 @@ $sums = Get-ChildItem $dist -Filter *.exe | Sort-Object Name | ForEach-Object {
 }
 [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), (($sums -join "`n") + "`n"), [Text.Encoding]::ASCII)
 
-# notes.md: the draft's text, to edit before publishing.
-$notes = if ($Channel -eq 'beta') {
+# notes.md: the draft's text, to edit before publishing. rust\release-notes\<version>.md when there is
+# one (its <!-- --> comments left out), else a general text.
+$notesFile = Join-Path $root "rust\release-notes\$version.md"
+$notes = if (Test-Path $notesFile) {
+  $written = [IO.File]::ReadAllText($notesFile, $utf8) -replace '(?s)<!--.*?-->\s*', ''
+  if ($written -match 'TODO') { Write-Warning "rust\release-notes\$version.md still has a TODO: finish it before publishing." }
+  $written.Trim() + "`n"
+} elseif ($Channel -eq 'beta') {
   @"
 **Beta of the new Battery Hub, rebuilt in Rust.** It installs **beside** the current app (as "Battery Hub (Rust)", with a bronze logo), so nothing is replaced: you can go back at any time.
 
