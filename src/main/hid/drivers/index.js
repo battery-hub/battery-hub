@@ -7,6 +7,7 @@ const beken = require('./beken');
 const bitmouse = require('./bitmouse');
 const yjx = require('./yjx');
 const inzone = require('./inzone');
+const inzoneSerial = require('./inzone-serial');
 const atkHoltek = require('./atk-holtek');
 const rogOmni = require('./rog-omni');
 const tabled = require('./tabled');
@@ -43,7 +44,7 @@ const generic = require('./generic');
 // Buds dongle shares Sony's vendor id with the PlayStation controllers; each claims only its own
 // product ids. The ATK N9 headsets are read over their dongle's serial port, so they come before the
 // drivers that would try their HID collections.
-const knownDrivers = [atkSerial, krakenSerial, compx, kysona, mchose, mchoseMouse, sinowealth, beken, bitmouse, yjx, cherry, akko, rapoo, gearhub, bytech, bytech8k, msiGm41, bloody, darmoshark, zowie, turtleBeach, corsairNxp, atkHoltek, rogOmni, tabled, audeze, barracudaX, logitechF2, pulse3d, razer, inzone, playstation, nintendo, controllers, elecom, hidpp];
+const knownDrivers = [atkSerial, krakenSerial, compx, kysona, mchose, mchoseMouse, sinowealth, beken, bitmouse, yjx, cherry, akko, rapoo, gearhub, bytech, bytech8k, msiGm41, bloody, darmoshark, zowie, turtleBeach, corsairNxp, atkHoltek, rogOmni, tabled, audeze, barracudaX, logitechF2, pulse3d, razer, inzone, inzoneSerial, playstation, nintendo, controllers, elecom, hidpp];
 const byId = new Map(knownDrivers.map((d) => [d.id, d]));
 
 function detectDriver(logicalDevice) {
