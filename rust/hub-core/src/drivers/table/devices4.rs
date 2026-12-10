@@ -58,6 +58,34 @@ fn dareu_tg_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Pa
     Some(Part::new(g[7].min(100), charging))
 }
 
+/// table.js `akkoData`: Akko's 2.4G keyboard receiver (the Akko entry): feature report 0 comes back
+/// with the report-id byte first; Akko's own byte numbers start after it.
+fn akko_data(f: &[u8]) -> &[u8] {
+    if f.first() == Some(&0) {
+        &f[1..]
+    } else {
+        f
+    }
+}
+
+/// table.js `akkoMode`: AA 55, a keyboard is on 2.4G.
+fn akko_mode(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    let g = akko_data(f);
+    (g.len() >= 2 && g[0] == 0xaa && g[1] == 0x55).then(Part::empty)
+}
+
+/// table.js `akkoBattery`: <1 = can read> <level> <0 = online>; no charging flag.
+fn akko_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    let g = akko_data(f);
+    if g.len() < 3 || g[0] != 1 {
+        return None;
+    }
+    if g[2] != 0 {
+        return Some(OFFLINE);
+    }
+    (1..=100).contains(&g[1]).then(|| Part::new(g[1], false))
+}
+
 /// table.js `atkEvisionReply`: ATK HUB's EVISION_V2 keyboard replies (the YOGO 75 PRO entry): AA,
 /// byte 2 = FF an error, the request code echoed at bytes 5-6, data from byte 8.
 fn atk_evision_reply(f: &[u8], code: u8) -> bool {
@@ -228,6 +256,19 @@ pub(super) fn entries() -> Vec<Entry> {
             channel: Some(vec![Rule::page(0x000c).usage(0x01)]),
             steps: vec![Step::feature(0x00, 65, dareu_tg_battery).with_request(pad(&[0x00, 0x10, 0x03, 0x07, 0x80], 65)).with_wait(50).with_tries(6)],
             ..Entry::new("DAREU 2.4G receiver (TG)", "keyboard", 0x260d, &[0x0042])
+        },
+        // Akko's "2.4G Wireless Keyboard" receiver 25A7:2420 (issue #456), as Akko's own web driver reads it
+        // (web.akkogear.com, read 2026-12-10: filter {type "DeviceYZW", 9639/9248, usage page 1, usage 6}, class
+        // ZF, feature report 0, 64 bytes). It sends FD and reads back AA 55 (a keyboard is on 2.4G), then every
+        // 2 s sends FB and reads back <1 = can read> <level> <0 = online> <can write>. It has no charging flag,
+        // and while the keyboard is away it keeps the last level. Not confirmed on hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0x0001).usage(0x06)]),
+            steps: vec![
+                Step::feature(0x00, 65, akko_mode).with_request(pad(&[0x00, 0xfd], 65)).with_wait(20).with_tries(4),
+                Step::feature(0x00, 65, akko_battery).with_request(pad(&[0x00, 0xfb], 65)).with_wait(20).with_tries(4),
+            ],
+            ..Entry::new("Akko 2.4G receiver", "keyboard", 0x25a7, &[0x2420])
         },
         // ATK YOGO 75 PRO keyboard on its 2.4G dongle 373B:11FF (issue #444), as ATK's own ATK HUB reads it
         // (v3.2.35, read 2026-12-09: device table "0x11ff":"yogo_75pro", EVISION_V2 keyboard controller).
@@ -739,7 +780,7 @@ mod tests {
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 73] = [
+    const NAMES: [&str; 74] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
@@ -747,6 +788,7 @@ mod tests {
         "SteelSeries Apex Pro TKL Wireless (cable)",
         "ATK A9 PRO MAX (Hechi)",
         "DAREU 2.4G receiver (TG)",
+        "Akko 2.4G receiver",
         "ATK YOGO 75 PRO (dongle)",
         "KRUX Drox (dongle)",
         "ATK Duckbill ELITE (Waizowl)",
@@ -1351,6 +1393,39 @@ mod tests {
 
     // test/check-1209.test.js 'DAREU 2.4G receiver 260d:0042: TG battery read on feature report 0
     // (dr.dareu.com, #434)'
+    #[test]
+    fn akko_2_4g_receiver_fd_mode_check_then_fb_level() {
+        // test/research-1210.test.js 'Akko 2.4G receiver 25a7:2420: FD mode check, then FB level (#456)'
+        let d = test_device(0x25a7, 0x2420, "2.4G Wireless Keyboard", &[(1, 6)]);
+        let akko = crate::drivers::table::find(&d).expect("Akko entry");
+        assert_eq!((akko.name.as_str(), akko.kind), ("Akko 2.4G receiver", "keyboard"));
+        assert_eq!(crate::drivers::detect(&d).map(|x| x.id()), Some("tabled"));
+        let (mode, level) = (&akko.steps[0], &akko.steps[1]);
+        for (step, code) in [(mode, 0xfd), (level, 0xfb)] {
+            assert_eq!((req(step).len(), req(step)[0], req(step)[1]), (65, 0x00, code));
+            assert!(req(step)[2..].iter().all(|&b| b == 0));
+            assert_eq!((step.via, step.report_id, step.length, step.wait_ms, step.tries), (Via::Feature, 0x00, 65, Some(20), Some(4)));
+        }
+        let framed = |bytes: &[u8]| {
+            let mut f = vec![0x00];
+            f.extend(pad(bytes, 64));
+            f
+        };
+        let p = Partial::default();
+        assert_eq!((mode.parse)(&framed(&[0xaa, 0x55]), 0x2420, &p), Some(Part::empty()));
+        assert_eq!((mode.parse)(&framed(&[0x00, 0x00]), 0x2420, &p), None);
+        assert_eq!((mode.parse)(&[0xaa, 0x55], 0x2420, &p), Some(Part::empty()), "no report id in front");
+        assert_eq!((mode.parse)(&[0x00, 0xaa], 0x2420, &p), None, "too short");
+        assert_eq!((level.parse)(&framed(&[0x01, 57, 0x00, 0x01]), 0x2420, &p), Some(Part::new(57, false)));
+        assert_eq!((level.parse)(&[0x01, 57, 0x00, 0x01], 0x2420, &p), Some(Part::new(57, false)));
+        assert_eq!((level.parse)(&framed(&[0x01, 57, 0x01]), 0x2420, &p), Some(OFFLINE));
+        assert_eq!((level.parse)(&framed(&[0x00, 57, 0x00]), 0x2420, &p), None);
+        assert_eq!((level.parse)(&framed(&[0x01, 0, 0x00]), 0x2420, &p), None, "0 is no level");
+        assert_eq!((level.parse)(&framed(&[0x01, 101, 0x00]), 0x2420, &p), None);
+        assert_eq!((level.parse)(&framed(&[0x01, 100, 0x00]), 0x2420, &p), Some(Part::new(100, false)));
+        assert_eq!((level.parse)(&[0x00, 0x01, 57], 0x2420, &p), None, "too short after the report id");
+    }
+
     #[test]
     fn dareu_tg_receiver_reads_feature_report_0() {
         let dev = test_device(0x260d, 0x0042, "", &[(0x000c, 0x01)]);

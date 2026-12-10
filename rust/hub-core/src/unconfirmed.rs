@@ -3,7 +3,7 @@
 //! is right, so an owner can confirm it in one click. Add every new device here; take it out once
 //! someone confirms it (and drop "not confirmed yet" from the README and the site).
 //!
-//! Port of src/main/hid/unconfirmed.js (upgrade-electron e3a9270).
+//! Port of src/main/hid/unconfirmed.js (upgrade-electron 6f0fc94).
 
 /// 'vvvv:pppp' (lowercase hex), as in unconfirmed.js IDS.
 pub const IDS: &[&str] = &[
@@ -68,6 +68,7 @@ pub const IDS: &[&str] = &[
     "258a:201d", // Glorious Series 2 PRO cable (#423, sinowealth.js)
     "260d:1174", // DAREU A950 Air (#392, kysona.js since 2.0.10)
     "260d:1175", // DAREU A950 Air receiver (#392, kysona.js)
+    "25a7:2420", // Akko 2.4G Wireless Keyboard receiver (#456, Akko web driver FD/FB feature report 0)
     "25a7:fa4a", // Ardor Gaming Renegade receiver (#406, kysona.js tenths)
     "25a7:fa07", // Redragon M901P-KS receiver/cable (CHANGELOG 2.0.11 'not confirmed yet', ledger; README no longer marks it; unsure)
     "25a7:fa08", // Redragon M901P-KS receiver/cable (CHANGELOG 2.0.11 'not confirmed yet', ledger; README no longer marks it; unsure)
@@ -216,6 +217,6 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 114);
+        assert_eq!(IDS.len(), 115);
     }
 }
