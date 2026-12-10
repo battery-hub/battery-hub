@@ -174,8 +174,8 @@ pub fn group(raw: impl IntoIterator<Item = RawInfo>) -> Vec<LogicalDevice> {
         if let Some(d) = out.iter_mut().find(|d| d.id == id) {
             d.channels.push(channel);
         } else {
-            // JS `(info.product || '').trim() || fallbackName(info)`
-            let trimmed = info.product.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+            // JS `(info.product || '').trim() || fallbackName(info)` (JS's whitespace set exactly)
+            let trimmed = crate::support::js::trim(&info.product);
             let product = if trimmed.is_empty() { fallback_name(info.vendor_id, info.product_id) } else { trimmed.to_string() };
             out.push(LogicalDevice {
                 id,
@@ -272,6 +272,10 @@ mod tests {
         assert_eq!(named(0x1532, 0x00a4, ""), "Razer Mouse Dock Pro");
         assert_eq!(named(0x1532, 0x00a4, "  "), "Razer Mouse Dock Pro"); // blank is no name
         assert_eq!(named(0x1532, 0x00a4, " Razer_Dock "), "Razer Dock"); // a name is trimmed, then _ -> space
+        // JS String.prototype.trim's set: U+FEFF and U+3000 go, U+0085 (NEL) stays
+        assert_eq!(named(0x1532, 0x00a4, "\u{feff}\u{3000}Dock\u{a0}"), "Dock");
+        assert_eq!(named(0x1532, 0x00a4, "\u{85}"), "\u{85}");
+        assert_eq!(named(0x1532, 0x00a4, "\u{85}x\u{85}"), "\u{85}x\u{85}");
         assert_eq!(named(0x3554, 0xf58a, ""), "Unknown device");
         let orochi = crate::drivers::razer_devices::RAZER_DEVICES.iter().find(|d| d.2 == "orochi v2 (2026) receiver").unwrap();
         assert_eq!(fallback_name(0x1532, orochi.0), "Razer Orochi V2 (2026) Receiver"); // node's answer

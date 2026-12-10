@@ -27,7 +27,8 @@ const REPORT_ID: u8 = 0x00;
 const CLASS_MISC: u8 = 0x07;
 const CMD_BATTERY: u8 = 0x80;
 const CMD_CHARGING: u8 = 0x84;
-/// OpenRazer's RAZER_CMD_NEW: the request is there but not handled yet (waited out like busy).
+/// OpenRazer's RAZER_CMD_NEW: the request is there but not handled yet (read again; three in a row
+/// send the request again).
 const STATUS_NEW: u8 = 0x00;
 const STATUS_BUSY: u8 = 0x01;
 const STATUS_OK: u8 = 0x02;
@@ -573,7 +574,8 @@ mod tests {
         let mut replies = vec![make(0x03, CLASS_MISC, CMD_BATTERY, 0)];
         replies.extend((0..4).map(|_| make(0x02, 0x0f, 0x03, 0)));
         assert_eq!(asked(replies).0, Err("device refused the request (status 03)".into()));
-        // our own failure then another program's answers, no refusal: the timeout message
+        // our own receiver timeout (04) once, then another program's answers: ours, no refusal, so
+        // the timeout message
         let mut replies = vec![make(STATUS_TIMEOUT, CLASS_MISC, CMD_BATTERY, 0)];
         replies.extend((0..4).map(|_| make(0x02, 0x0f, 0x03, 0)));
         assert_eq!(asked(replies).0, Err("timeout waiting for battery response".into()));

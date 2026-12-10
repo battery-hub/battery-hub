@@ -270,8 +270,8 @@ mod tests {
         padded(f)
     }
 
-    // test/research-1210.test.js 'AULA 8K receiver 372e:106c: packets, acks and the battery answer
-    // (#273)', the vectors
+    // test/research-1210.test.js 'BY Tech 8K receiver 372e:106c: AULA HUB packets, the 0x87 query
+    // and the FE 05 notice (#273)', the vectors
     #[test]
     fn packets_acks_and_the_battery_answer() {
         assert_eq!(parse_frame(&owner_frame()), Some(Reading::new(39, false)));
@@ -322,6 +322,9 @@ mod tests {
     fn only_the_8k_receiver_with_its_ff60_collection() {
         let d = test_device(0x372e, 0x106c, "8K Wireless Receiver", &[(0x0001, 6), (0xff60, 0x61)]);
         assert_eq!(crate::drivers::detect(&d).map(|x| x.id()), Some("bytech-8k"));
+        // the JS test's layout: the FF02/0x0002 collection the drivers before it look for
+        let js = test_device(0x372e, 0x106c, "8K Wireless Receiver", &[(0xff60, 0x61), (0xff02, 0x02)]);
+        assert_eq!(crate::drivers::detect(&js).map(|x| x.id()), Some("bytech-8k"));
         assert!(!Bytech8k.matches(&test_device(0x372e, 0x106c, "", &[(0xff60, 0x62)])));
         assert!(!Bytech8k.matches(&test_device(0x372e, 0x106d, "", &[(0xff60, 0x61)])));
         assert!(!Bytech8k.matches(&test_device(0x372f, 0x106c, "", &[(0xff60, 0x61)])));
