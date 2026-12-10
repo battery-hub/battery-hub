@@ -170,7 +170,9 @@ pub enum Command {
     Headset { id: String, msg: HeadsetMsg },
     /// Run something that needs the HID devices to itself (a calibration scan, the Add device
     /// list). It gets the HID handle and a fresh device list (fresh = receivers asked again).
-    WithHid { fresh: bool, job: HidJob },
+    /// `started`, if given, hears when the poller thread takes it up (before the device list), so
+    /// a caller can time the work itself apart from the wait behind a poll.
+    WithHid { fresh: bool, started: Option<Sender<()>>, job: HidJob },
 }
 
 /// The poller thread's handle.
@@ -196,6 +198,7 @@ impl PollerHandle {
         let (tx, rx) = mpsc::channel();
         self.send(Command::WithHid {
             fresh,
+            started: None,
             job: Box::new(move |hid, live| {
                 let _ = tx.send(job(hid, live));
             }),
@@ -391,7 +394,10 @@ impl Poller {
                 HeadsetMsg::Reading { capacity, charging } => self.on_headset_reading(&id, Reading { capacity, charging, voltage_mv: None, parts: None }),
                 HeadsetMsg::Status(state) => self.on_headset_status(&id, &state),
             },
-            Command::WithHid { fresh, job } => {
+            Command::WithHid { fresh, started, job } => {
+                if let Some(started) = started {
+                    let _ = started.send(());
+                }
                 if fresh {
                     self.invalidate_live_cache();
                 }

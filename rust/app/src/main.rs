@@ -86,24 +86,40 @@ impl Shared {
 
 /// Run `job` on the poller thread with the HID devices to itself, and wait for it (blocking).
 fn with_hid<T: Send + 'static>(app: &AppHandle, fresh: bool, job: impl FnOnce(&mut hub_core::Hid, &[LogicalDevice]) -> T + Send + 'static) -> Option<T> {
-    hid_job(app, fresh, job).recv().ok()
-}
-
-/// Hands `job` to the HID thread; its result comes on the returned channel (a caller that gives up
-/// waiting just drops it, as hid-client.js `call` gives up on a worker that takes too long).
-fn hid_job<T: Send + 'static>(
-    app: &AppHandle,
-    fresh: bool,
-    job: impl FnOnce(&mut hub_core::Hid, &[LogicalDevice]) -> T + Send + 'static,
-) -> std::sync::mpsc::Receiver<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     app.state::<Shared>().send(Command::WithHid {
         fresh,
+        started: None,
         job: Box::new(move |hid, live| {
             let _ = tx.send(job(hid, live));
         }),
     });
-    rx
+    rx.recv().ok()
+}
+
+/// [`with_hid`], given up on as hid-client.js `call` gives up on its worker: `limit` after the HID
+/// thread takes it up (its device list included). The wait before that, behind a poll of every
+/// card or a calibration scan, doesn't count against `limit`; it has `queue_limit` of its own, so
+/// a stuck thread still ends in a Timeout. A job given up on still runs later; its result is
+/// dropped.
+fn with_hid_within<T: Send + 'static>(
+    app: &AppHandle,
+    fresh: bool,
+    queue_limit: Duration,
+    limit: Duration,
+    job: impl FnOnce(&mut hub_core::Hid, &[LogicalDevice]) -> T + Send + 'static,
+) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.state::<Shared>().send(Command::WithHid {
+        fresh,
+        started: Some(started_tx),
+        job: Box::new(move |hid, live| {
+            let _ = tx.send(job(hid, live));
+        }),
+    });
+    started.recv_timeout(queue_limit)?;
+    rx.recv_timeout(limit)
 }
 
 fn devices_object(cards: &[Card]) -> Value {
