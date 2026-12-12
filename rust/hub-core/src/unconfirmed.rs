@@ -3,7 +3,7 @@
 //! is right, so an owner can confirm it in one click. Add every new device here; take it out once
 //! someone confirms it (and drop "not confirmed yet" from the README and the site).
 //!
-//! Port of src/main/hid/unconfirmed.js (upgrade-electron a35445b).
+//! Port of src/main/hid/unconfirmed.js (upgrade-electron e3ecfb6).
 
 /// 'vvvv:pppp' (lowercase hex), as in unconfirmed.js IDS.
 pub const IDS: &[&str] = &[
@@ -68,6 +68,13 @@ pub const IDS: &[&str] = &[
     "258a:201b", // Glorious Model O 2 PRO 4K/8K cable (#423, sinowealth.js)
     "258a:201c", // Glorious Model D 2 PRO 4K/8K cable (#423, sinowealth.js)
     "258a:201d", // Glorious Series 2 PRO cable (#423, sinowealth.js)
+    "20bc:5130", // BEITONG BTP-KP70A XInput dongle (#458, BEITONG iControl 1.0.6 kp70.js)
+    "258a:2031", // Glorious Series One PRO Wireless receiver (#472, Glorious CORE 2.1.24)
+    "258a:2018", // Glorious Series One PRO Wireless cable (#472, Glorious CORE 2.1.24)
+    "258a:2027", // Glorious Model O PRO Wireless receiver (Glorious CORE 2.1.24)
+    "258a:2015", // Glorious Model O PRO Wireless cable (Glorious CORE 2.1.24)
+    "258a:2029", // Glorious Model D PRO Wireless receiver (Glorious CORE 2.1.24)
+    "258a:2017", // Glorious Model D PRO Wireless cable (Glorious CORE 2.1.24)
     "260d:1174", // DAREU A950 Air (#392, kysona.js since 2.0.10)
     "260d:1175", // DAREU A950 Air receiver (#392, kysona.js)
     "25a7:2420", // Akko 2.4G Wireless Keyboard receiver (#456, Akko web driver FD/FB feature report 0)
@@ -221,7 +228,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 119);
+        assert_eq!(IDS.len(), 126);
     }
 
     // upgrade-electron 4b74364 (2026-12-12): the first VT9 PRO 4K's receiver is asked about; the AULA

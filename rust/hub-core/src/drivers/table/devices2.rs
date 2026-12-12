@@ -534,6 +534,24 @@ pub(super) fn entries() -> Vec<Entry> {
             steps: vec![Step::new(pad(&[0x07, 0x03, 0x0a, 0x01], 32), gamesir_super_nova)],
             ..Entry::new("GameSir Super Nova", "controller", 0x3537, &[0x103e])
         },
+        // BEITONG BTP-KP70A on its XInput dongle 20bc:5130 (issue #458; upgrade-electron e3ecfb6), as BEITONG's
+        // own iControl 1.0.6 reads it (kp70.js, read 2026-12-12): the 0x00FF/0x0003 collection, 64-byte
+        // reports, report 2. Its base-info request is header 0x15 (command 5, sub 1); the answer 02 15
+        // <level> .. <charge state, low nibble, 1 = charging>. The owner's scan caught one by itself:
+        // 02 15 54 00 .. = 84 %, while Windows' coarse Xbox reading said full. The bytes iControl's native
+        // module appends to the request weren't read, so the dongle's own 02 15 reports are taken too. Not
+        // confirmed on hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0x00ff).usage(0x03)]),
+            steps: vec![Step::new(pad(&[0x02, 0x15], 64), |f, _, _| {
+                if f.len() < 5 || f[0] != 0x02 || f[1] != 0x15 || !(1..=100).contains(&f[2]) {
+                    return None;
+                }
+                Some(Part::new(f[2], f[4] & 0x0f == 1))
+            })
+            .with_timeout(2000)],
+            ..Entry::new("BEITONG BTP-KP70A", "controller", 0x20bc, &[0x5130])
+        },
         // MCHOSE K87 V3 / G87 V3 on the 2.4G receiver 3837:1015 (issue #305), as MCHOSE's own M HUB reads
         // it (CZ SDK QhwSDK.getBattery, command 2308 = 0x0904, filter 0xFF80/0x0001; re-checked
         // 2026-12-01; also Wireless-Device-Battery-Monitor mchose_qhw.rs): 4D 01 03 00 04 09 00 <seq>
@@ -639,6 +657,7 @@ mod tests {
                 "Keychron Nape Pro",
                 "GameSir Nova 2 Lite",
                 "GameSir Super Nova",
+                "BEITONG BTP-KP70A",
                 "MCHOSE K87 V3, G87 V3 (2.4G)",
             ]
         );
@@ -1370,5 +1389,21 @@ mod tests {
         let lite = test_device(0x3537, 0x1040, "XBOX 360 For Windows", &[(0xff7a, 1)]);
         assert!(crate::drivers::table::find(&lite).is_none());
         assert!(!crate::unconfirmed::IDS.contains(&"3537:1040"));
+    }
+
+    // test/check-1212.test.js 'BEITONG BTP-KP70A dongle 20bc:5130: iControl 02 15 base info, the owner's 84 % (#458)'
+    #[test]
+    fn beitong_btp_kp70a_icontrol_base_info() {
+        let hx = |s: &str| frame(&s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect::<Vec<u8>>());
+        let found = crate::drivers::table::find(&test_device(0x20bc, 0x5130, "", &[(0x00ff, 0x03)])).expect("an entry");
+        assert!(found.name.contains("KP70A"));
+        assert_eq!(found.kind, "controller");
+        let [step] = &found.steps[..] else { panic!("one step") };
+        assert_eq!(req(step)[..3], [0x02, 0x15, 0x00]);
+        assert_eq!(step.timeout_ms, Some(2000));
+        assert_eq!((step.parse)(&hx("02 15 54 00 50 01 01 f0 0f 00 00 f2 ab e7"), 0, &p()), Some(Part::new(84, false)));
+        assert_eq!((step.parse)(&hx("02 15 32 00 01"), 0, &p()), Some(Part::new(50, true)));
+        assert_eq!((step.parse)(&hx("02 21 00 12 02 45 58 e7"), 0, &p()), None);
+        assert!(crate::unconfirmed::IDS.contains(&"20bc:5130"));
     }
 }

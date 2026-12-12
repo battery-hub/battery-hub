@@ -37,8 +37,10 @@ pub const GLORIOUS: u16 = 0x258a;
 /// MouseV2Pro handler sends the same 02 02 00 83 read on the 0xFFFF collection of interface 2, the
 /// reply the same (A1 ok, A4 mouse not found, byte 7 charging, byte 8 level), as three projects
 /// decoded it from CORE (OpenMouse mouse-protocol with a USBPcap of CORE on a wired 201B:
-/// A1 00 02 02 00 83 00 64; wheelguard; glorious-web-launcher's copy of CORE's device table). CORE
-/// itself not read. Not confirmed on hardware.
+/// A1 00 02 02 00 83 00 64; wheelguard; glorious-web-launcher's copy of CORE's device table). Not
+/// confirmed on hardware. CORE 2.1.24 itself, read 2026-12-12, puts three more mice on the same
+/// handler: Series One PRO Wireless (issue #472) and Model O and D PRO Wireless; their own 04 06
+/// reports on 0xFFA0 are skipped there, not the battery (upgrade-electron e3ecfb6).
 pub static GLORIOUS_MODELS: &[&[u16]] = &[
     &[0x2011, 0x2022],
     &[0x2013, 0x2024],
@@ -49,6 +51,9 @@ pub static GLORIOUS_MODELS: &[&[u16]] = &[
     &[0x2019, 0x2033],
     &[0x201a, 0x2034],
     &[0x201d, 0x2039],
+    &[0x2018, 0x2031],
+    &[0x2015, 0x2027],
+    &[0x2017, 0x2029],
 ];
 
 /// Read when they show the 0xFFA0 + 0xFFFF layout: LAMZU (0x373E), LAMZU's second vendor id
@@ -364,6 +369,9 @@ mod tests {
                 [0x2019, 0x2033],
                 [0x201a, 0x2034],
                 [0x201d, 0x2039],
+                [0x2018, 0x2031],
+                [0x2015, 0x2027],
+                [0x2017, 0x2029],
             ]
         );
         let index = |pid: u16| GLORIOUS_MODELS.iter().position(|pair| pair.contains(&pid));
@@ -376,6 +384,17 @@ mod tests {
         assert!(is_wired(&dev(0x258a, 0x2011, &[])));
         assert!(!is_wired(&dev(0x258a, 0x2022, &[])));
         assert!(!is_wired(&dev(0x258b, 0x2011, &[])));
+    }
+
+    // test/check-1212.test.js 'Glorious Series One PRO, Model O/D PRO Wireless go to the CORE MouseV2Pro read (#472)'
+    #[test]
+    fn series_one_pro_and_model_o_d_pro_wireless_go_to_the_core_read() {
+        for pid in [0x2031, 0x2018, 0x2027, 0x2015, 0x2029, 0x2017] {
+            let d = dev(0x258a, pid, &[(0xffff, 0, 2), (0xffa0, 1, 1)]);
+            assert_eq!(detect(&d).map(|x| x.id()), Some("sinowealth"), "{pid:04x}");
+            assert!(crate::unconfirmed::IDS.contains(&format!("258a:{pid:04x}").as_str()), "{pid:04x}");
+        }
+        assert!(is_wired(&dev(0x258a, 0x2018, &[])) && !is_wired(&dev(0x258a, 0x2031, &[])));
     }
 
     #[test]
