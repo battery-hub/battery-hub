@@ -24,6 +24,7 @@ npm install
 npm start        # run in development
 npm test         # run the unit tests
 npm run dist     # build the Windows installer into dist/
+npm run installer # wrap it in the branded installer window
 ```
 
 The renderer can be worked on without hardware: opening `src/renderer/index.html` through

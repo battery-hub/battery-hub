@@ -35,8 +35,7 @@
   <a href="#צעדים-ראשונים">צעדים ראשונים</a> •
   <a href="#מכשירים-נתמכים">מכשירים נתמכים</a> •
   <a href="#פתרון-בעיות">פתרון בעיות</a> •
-  <a href="#פרטיות">פרטיות</a> •
-  <a href="#בנייה-מקוד-המקור">בנייה מקוד המקור</a>
+  <a href="#פרטיות">פרטיות</a>
 </p>
 
 ## ‏תכונות
@@ -120,27 +119,6 @@ Get-FileHash .\Battery-Hub-Installer-*.exe -Algorithm SHA256
 ## ‏פרטיות
 
 ‏Battery Hub פועל כולו על המחשב שלכם ולא אוסף שום מידע. הוא מתחבר לאינטרנט רק אל GitHub: כדי לבדוק ולהוריד עדכונים, ולבדיקת הגרסה ב**הגדרות ← עזרה**. דוחות מכשיר ובקשות תמיכה פותחים בדפדפן טופס GitHub ממולא, ושום דבר לא נשלח עד שתשלחו אותו בעצמכם. היסטוריית הסוללה וההגדרות נשמרות ב-`%APPDATA%\battery-hub`.
-
-## ‏בנייה מקוד המקור
-
-‏נדרש [Node.js](https://nodejs.org).
-
-```bash
-npm install
-npm start          # run in development
-npm test           # run the tests
-npm run dist       # build the Windows installer into dist/
-npm run installer  # wrap it in the branded installer window
-```
-
-| נתיב | תפקיד |
-| --- | --- |
-| `src/main` | התהליך הראשי של Electron: קריאת מכשירים, מגש, התראות ועדכונים |
-| `src/main/hid/drivers` | דרייברי סוללה לכל משפחת מכשירים; `table.js` מרכז את המכשירים עם בקשה ותשובה פשוטות |
-| `src/renderer` | הממשק והתרגומים שלו |
-| `scripts` | כלי בנייה, סמלים וצילום המסך (`npx electron scripts/screenshot.js`) |
-
-‏`node-hid` רץ בתהליך נפרד, כך שתקלה בדרייבר לא יכולה להפיל את האפליקציה.
 
 ## ‏תרומה לפרויקט
 

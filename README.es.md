@@ -33,8 +33,7 @@ Battery Hub lee el nivel de batería de tus dispositivos inalámbricos directame
   <a href="#primeros-pasos">Primeros pasos</a> •
   <a href="#dispositivos-compatibles">Dispositivos compatibles</a> •
   <a href="#solución-de-problemas">Solución de problemas</a> •
-  <a href="#privacidad">Privacidad</a> •
-  <a href="#compilar-desde-el-código-fuente">Compilar desde el código fuente</a>
+  <a href="#privacidad">Privacidad</a>
 </p>
 
 ## Características
@@ -118,27 +117,6 @@ Consulta la [lista completa de dispositivos](README.md#supported-devices) (en in
 ## Privacidad
 
 Battery Hub funciona por completo en tu PC y no recopila nada. Solo se conecta a GitHub: para buscar y descargar actualizaciones, y para la comprobación de versión en **Ajustes → Ayuda**. Los informes de dispositivos y las solicitudes de soporte abren en tu navegador un formulario de GitHub ya rellenado, y no se envía nada hasta que tú lo envíes. El historial de batería y los ajustes se quedan en `%APPDATA%\battery-hub`.
-
-## Compilar desde el código fuente
-
-Necesitas [Node.js](https://nodejs.org).
-
-```bash
-npm install
-npm start          # ejecutar en modo desarrollo
-npm test           # ejecutar las pruebas
-npm run dist       # compilar el instalador de Windows en dist/
-npm run installer  # envolverlo en la ventana del instalador
-```
-
-| Ruta | Uso |
-| --- | --- |
-| `src/main` | Proceso principal de Electron: lectura de dispositivos, bandeja, notificaciones y actualizaciones |
-| `src/main/hid/drivers` | Controladores de batería de cada familia de dispositivos; `table.js` reúne los dispositivos de pregunta y respuesta simples |
-| `src/renderer` | La interfaz y sus traducciones |
-| `scripts` | Herramientas de compilación, iconos y la captura de pantalla (`npx electron scripts/screenshot.js`) |
-
-`node-hid` se ejecuta en un proceso aparte, así que un fallo de un controlador no puede cerrar la aplicación.
 
 ## Contribuir
 
