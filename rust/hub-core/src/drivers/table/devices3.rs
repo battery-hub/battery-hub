@@ -233,12 +233,13 @@ pub(super) fn entries() -> Vec<Entry> {
         // ENDORFY Viro Wireless on its 2.4G receiver 3738:00ee (issue #401), as ENDORFY's own Viro
         // Studio 1.0.0.4 reads it (C-Media's CmHidra SDK; read 2026-12-10): it writes 55 65 01 (64 bytes)
         // to the collection with report 0x55 ("Set Battery HID") and takes 55 65 <level> <state> back,
-        // state 3 = charging, 0x1A = no level yet. The same C-Media message as the MCHOSE V9 PRO. Not
-        // confirmed on hardware.
+        // state 3 = charging, 0x1A = no level yet. The same C-Media message as the MCHOSE V9 PRO. Viro
+        // Studio's own driver files name 0072 (the black Viro Wireless, issue #474) and 00F0 as the same
+        // device (read 2026-12-12; upgrade-electron a35445b). Not confirmed on hardware.
         Entry {
             channel: Some(vec![Rule::page(0xff13).usage(0x01)]),
             steps: vec![Step::new(pad(&[0x55, 0x65, 0x01], 64), mchose_status)],
-            ..Entry::new("ENDORFY Viro Wireless", "headset", 0x3738, &[0x00ee])
+            ..Entry::new("ENDORFY Viro Wireless", "headset", 0x3738, &[0x00ee, 0x0072, 0x00f0])
         },
         Entry {
             channel: Some(vec![LOGITECH_CHANNEL]),
@@ -444,6 +445,26 @@ pub(super) fn entries() -> Vec<Entry> {
             ],
             ..Entry::new("ASUS ROG Delta II, Pelta, Cetra SpeedNova", "headset", 0x0b05, &[0x1afa, 0x1d41, 0x1b84, 0x1ad3])
         },
+        // ASUS ROG CETRA OPEN WIRELESS 0b05:1cac (issue #479; upgrade-electron a35445b), as ASUS's own Gear
+        // Link web driver reads it (gearlink.asus.com/view/7340, page 1.00.23, read 2026-12-12): report CC
+        // on the FF00 collection, <get 12> <key> 00 00, answered with the same four bytes and the values
+        // from byte 5. Key 0x12 is the battery: left, right, case (above 100 = not there); key 0x11 the
+        // charging state: 1 left, 2 right, 3 both. FF AA is the firmware's error. The same framing Gear
+        // Link uses for the Delta II above (key 7). The card shows the lower earbud. Not confirmed on
+        // hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
+            steps: vec![
+                Step::new(pad(&[0xcc, 0x12, 0x12, 0x00, 0x00], 64), |f, _, _| cetra_open_level(f)),
+                Step::new(pad(&[0xcc, 0x12, 0x11, 0x00, 0x00], 64), |f, _, _| {
+                    if f.len() < 6 || f[0] != 0xcc || f[1] != 0x12 || f[2] != 0x11 {
+                        return None;
+                    }
+                    Some(Part::charging(f[5] & 0x03 != 0))
+                }),
+            ],
+            ..Entry::new("ASUS ROG Cetra Open Wireless", "headset", 0x0b05, &[0x1cac])
+        },
         // On its cable the Strix Go is charging whatever byte 9 says.
         Entry {
             wired: true,
@@ -565,6 +586,38 @@ pub(super) fn entries() -> Vec<Entry> {
             })],
             ..Entry::new("Logitech G325", "headset", LOGITECH, &[0x0b21])
         },
+        // Logitech G522 LIGHTSPEED 046d:0b18 (issue #436; upgrade-electron a35445b), HeadsetControl's G522
+        // and Centurion code (PR #501, tested on a G522 against G HUB captures; G HUB's own device files
+        // come from its update service and couldn't be read): 50 23 <length> 00 <payload>, the headset
+        // reached through the receiver's bridge at index 3 (as in the owner's scans). First the headset
+        // is asked where its battery feature 0x0104 is (Root.getFeature, the answer's byte 11), then for
+        // the battery: <level> <next> <state>, state 1 or 2 charging. Software id 0x0a, so G HUB's own
+        // answers (0x0b, 0x0f) are skipped. Not confirmed on hardware.
+        Entry {
+            channel: Some(vec![LOGITECH_CENTURION]),
+            steps: vec![
+                Step::new(pad(&[0x50, 0x23, 0x0a, 0x00, 0x03, 0x1a, 0x00, 0x05, 0x00, 0x00, 0x0a, 0x01, 0x04], 64), |f, _, _| {
+                    if f.len() < 12 || f[0] != 0x50 || f[1] != 0x23 || f[4] != 0x03 || f[5] != 0x10 || f[9] != 0x00 || f[10] != 0x0a || f[11] == 0 {
+                        return None;
+                    }
+                    Some(Fields::default().with_scratch("_battery", i64::from(f[11])).into())
+                }),
+                Step::skippable(
+                    |r| {
+                        let index = r.scratch_value("_battery").filter(|&i| i != 0)?;
+                        Some(pad(&[0x50, 0x23, 0x08, 0x00, 0x03, 0x1a, 0x00, 0x03, 0x00, index as u8, 0x0a], 64))
+                    },
+                    |f, _, r| {
+                        let index = r.scratch_value("_battery")?;
+                        if f.len() < 14 || f[0] != 0x50 || f[1] != 0x23 || f[4] != 0x03 || f[5] != 0x10 || i64::from(f[9]) != index || f[10] != 0x0a {
+                            return None;
+                        }
+                        (1..=100).contains(&f[11]).then(|| Part::new(f[11], f[13] == 1 || f[13] == 2))
+                    },
+                ),
+            ],
+            ..Entry::new("Logitech G522", "headset", LOGITECH, &[0x0b18])
+        },
         // Logitech G PRO X 2 LIGHTSPEED, HeadsetControl's fixed-index request
         // (buildLegacyBatteryRequest, parseLegacyBatteryResponse, isLegacyPowerOffPacket). 51 03 is
         // the acknowledgement.
@@ -653,6 +706,21 @@ fn epos_request() -> Vec<u8> {
     r
 }
 
+/// ASUS Gear Link's earbud battery reply (the Cetra Open entry): CC 12 12 00 00 <left> <right> <case>.
+/// The lower earbud in 1-100; neither = off (both in the case or away).
+fn cetra_open_level(f: &[u8]) -> Option<Part> {
+    if f.len() < 8 || f[0] != 0xcc {
+        return None;
+    }
+    if f[1] == 0xff && f[2] == 0xaa {
+        return Some(OFFLINE);
+    }
+    if f[1] != 0x12 || f[2] != 0x12 {
+        return None; // the receiver's own events (22 ..) and other replies
+    }
+    Some([f[5], f[6]].into_iter().filter(|v| (1..=100).contains(v)).min().map_or(OFFLINE, Part::level))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,7 +760,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 52);
+        assert_eq!(mine.len(), 54);
         for e in &mine {
             for &p in &e.product_ids {
                 let d = test_device(e.vendor_id, p, "", &[]);
@@ -779,8 +847,8 @@ mod tests {
             "SKN Ultra-Link 8K",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[50], "Lenovo Wireless VoIP Headset");
-        assert_eq!(names[51], "Logitech G321");
+        assert_eq!(names[52], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[53], "Logitech G321");
         let v9 = names.iter().position(|n| *n == "MCHOSE V9 PRO").unwrap();
         assert_eq!(names[v9 + 1..v9 + 3], ["ENDORFY Viro Wireless", "Logitech G633, G933"]);
         let g633 = names.iter().position(|n| *n == "Logitech G633, G933").unwrap();
@@ -795,7 +863,12 @@ mod tests {
         assert_eq!(entry(0x1b1c, 0x0a62).family.as_deref(), Some("Corsair HS80 RGB, Virtuoso XT"));
         assert_eq!(entry(0x35bb, 0xa211).family.as_deref(), Some("HECATE G5 Max"));
         let kinds = |k: &str| mine.iter().filter(|e| e.kind == k).count();
-        assert_eq!((kinds("mouse"), kinds("headset")), (9, 41));
+        assert_eq!((kinds("mouse"), kinds("headset")), (9, 43));
+        // a35445b: the Cetra Open right after the Delta II, the G522 right after the G325, as in table.js
+        let after = |n: &str| names[names.iter().position(|x| *x == n).unwrap() + 1];
+        assert_eq!(after("ASUS ROG Delta II, Pelta, Cetra SpeedNova"), "ASUS ROG Cetra Open Wireless");
+        assert_eq!(after("Logitech G325"), "Logitech G522");
+        assert_eq!(after("Logitech G522"), "Logitech G PRO X 2");
         // the step options the JS sets
         let s = &entry(0x1532, 0x0528).steps[0];
         assert_eq!((s.via, s.report_id, s.length, s.wait_ms, s.tries), (Via::Feature, 0xff, 64, Some(100), Some(5)));
@@ -1427,5 +1500,58 @@ mod tests {
         assert_eq!(parse(lenovo, &pad(&[0x27, 0x01, 0x00, 0, 0, 0, 0, 58], 61)), Some(Part::level(58)));
         assert_eq!(parse(lenovo, &pad(&[0x27, 0x01, 0x01], 61)), Some(OFFLINE));
         assert_eq!(parse(lenovo, &pad(&[0x27, 0x01, 0x00, 0, 0, 0, 0, 0], 61)), None);
+    }
+
+    // test/check-1212.test.js 'ROG Cetra Open Wireless 0b05:1cac: Gear Link CC 12 12 earbuds, CC 12 11 charging (#479)'
+    #[test]
+    fn rog_cetra_open_gear_link_earbuds_and_charging() {
+        let hx = |s: &str| frame(&s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect::<Vec<u8>>());
+        let found = find(&device_with_paths(0x0b05, 0x1cac, &[("a", 0xff00, 1, -1)])).expect("an entry");
+        assert!(found.name.contains("Cetra Open"));
+        let [level, charging] = &found.steps[..] else { panic!("two steps") };
+        assert_eq!(request(level)[..5], [0xcc, 0x12, 0x12, 0x00, 0x00]);
+        assert_eq!(parse(level, &hx("cc 12 12 00 00 5f 60 50")), Some(Part::level(95)));
+        assert_eq!(parse(level, &hx("cc 12 12 00 00 ff 40 50")), Some(Part::level(64))); // one bud in the case
+        assert_eq!(parse(level, &hx("cc 12 12 00 00 ff ff 50")), Some(OFFLINE));
+        assert_eq!(parse(level, &hx("cc ff aa 12 12")), Some(OFFLINE));
+        assert_eq!(parse(level, &hx("cc 22 12 00 00 5f 60 50")), None); // an event, not the answer
+        assert_eq!(parse(charging, &hx("cc 12 11 00 00 03 00")), Some(Part::charging(true)));
+        assert_eq!(parse(charging, &hx("cc 12 11 00 00 00 01")), Some(Part::charging(false)));
+        assert!(crate::unconfirmed::IDS.contains(&"0b05:1cac"));
+    }
+
+    // test/check-1212.test.js 'Logitech G522 046d:0b18: battery feature looked up through the bridge, then read (#436)'
+    #[test]
+    fn logitech_g522_battery_feature_looked_up_then_read() {
+        let hx = |s: &str| frame(&s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect::<Vec<u8>>());
+        let found = find(&device_with_paths(0x046d, 0x0b18, &[("a", 0xffa0, 1, 3)])).expect("an entry");
+        assert!(found.name.contains("G522"));
+        let [lookup, battery] = &found.steps[..] else { panic!("two steps") };
+        assert_eq!(request(lookup)[..13], [0x50, 0x23, 0x0a, 0x00, 0x03, 0x1a, 0x00, 0x05, 0x00, 0x00, 0x0a, 0x01, 0x04]);
+        assert_eq!(parse(lookup, &hx("50 23 03 00 03 1a")), None); // the bridge's acknowledgement
+        assert_eq!(parse(lookup, &hx("50 23 0b 00 03 10 00 06 00 00 0f 05 00 03")), None); // G HUB's
+        let mut reading = Partial::default();
+        match parse(lookup, &hx("50 23 0b 00 03 10 00 06 00 00 0a 06 00 00")) {
+            Some(Part::Fields(f)) => reading.merge(&f),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(reading.scratch_value("_battery"), Some(6));
+        assert_eq!(reading.capacity, None);
+        assert_eq!(battery.request.build(&reading).unwrap()[..11], [0x50, 0x23, 0x08, 0x00, 0x03, 0x1a, 0x00, 0x03, 0x00, 0x06, 0x0a]);
+        assert!(battery.request.skips(&Partial::default()));
+        let read = |s: &str| (battery.parse)(&hx(s), 0x0b18, &reading);
+        assert_eq!(read("50 23 0b 00 03 10 00 06 00 06 0a 2f 32 00"), Some(Part::new(47, false)));
+        assert_eq!(read("50 23 0b 00 03 10 00 06 00 06 0a 46 46 01"), Some(Part::new(70, true)));
+        assert_eq!(read("50 23 0b 00 03 10 00 06 00 05 0a 46 46 01"), None);
+        assert!(crate::unconfirmed::IDS.contains(&"046d:0b18"));
+    }
+
+    // upgrade-electron a35445b: Viro Studio's driver files install the same driver for 0072 and 00f0 (#474).
+    #[test]
+    fn endorfy_viro_black_0072_and_00f0() {
+        for pid in [0x00ee, 0x0072, 0x00f0] {
+            assert_eq!(entry(0x3738, pid).name, "ENDORFY Viro Wireless");
+        }
+        assert!(crate::unconfirmed::IDS.contains(&"3738:0072") && crate::unconfirmed::IDS.contains(&"3738:00f0"));
     }
 }

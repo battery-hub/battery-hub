@@ -3,7 +3,7 @@
 //! is right, so an owner can confirm it in one click. Add every new device here; take it out once
 //! someone confirms it (and drop "not confirmed yet" from the README and the site).
 //!
-//! Port of src/main/hid/unconfirmed.js (upgrade-electron 4b74364).
+//! Port of src/main/hid/unconfirmed.js (upgrade-electron a35445b).
 
 /// 'vvvv:pppp' (lowercase hex), as in unconfirmed.js IDS.
 pub const IDS: &[&str] = &[
@@ -13,7 +13,9 @@ pub const IDS: &[&str] = &[
     "04a5:800d", // BenQ ZOWIE EC-DW cable (README, CHANGELOG, zowie.js)
     "056d:c077", // EWEADN DK87/DK68/DK75/T75 receiver (README, CHANGELOG, table.js)
     "03f0:0ac1", // HyperX Cloud Flight 2 Wireless (#150, table.js)
+    "046d:0b18", // Logitech G522 LIGHTSPEED (#436, HeadsetControl's Centurion battery 0x0104)
     "046d:0b39", // Logitech G321 LIGHTSPEED receiver (#84, table.js)
+    "0b05:1cac", // ASUS ROG Cetra Open Wireless (#479, ASUS Gear Link CC 12 12 / 12 11)
     "0b05:18e5", // ASUS ROG Chakram receiver (#437, table.js, quarters)
     "0b05:18e3", // ASUS ROG Chakram cable (#437)
     "0b05:1949", // ASUS ROG Strix Impact II Wireless (README, CHANGELOG, table.js)
@@ -84,6 +86,8 @@ pub const IDS: &[&str] = &[
     "35bb:a22a", // HECATE G3 Max dock edition on its cable (#453)
     "35bb:a225", // HECATE G3 Max on its cable (#453)
     "3738:00ee", // ENDORFY Viro Wireless (#401, table.js, Viro Studio 1.0.0.4)
+    "3738:0072", // ENDORFY Viro Wireless, black (#474; Viro Studio's driver lists it with 00ee)
+    "3738:00f0", // ENDORFY Viro Wireless, a third receiver Viro Studio's driver lists with 00ee
     "0db0:0d4c", // MSI GM41 receiver (#155, msi-gm41.js, MSI Center 2.0.76)
     "0db0:0d4b", // MSI GM41 on its cable (#155)
     "12d1:10db", // HUAWEI CD28-S NearLink receiver (#319, table.js, HUAWEI GoPlay 13.0.5.185)
@@ -217,7 +221,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 115);
+        assert_eq!(IDS.len(), 119);
     }
 
     // upgrade-electron 4b74364 (2026-12-12): the first VT9 PRO 4K's receiver is asked about; the AULA
