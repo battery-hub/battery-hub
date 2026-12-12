@@ -20,7 +20,7 @@ use crate::card::{Card, Link};
 use crate::diagnostics::is_expected_failure;
 use crate::drivers::{self, Driver};
 use crate::history::push_history;
-use crate::identity::{self, identity_of, identity_of_card, identity_of_live, plan_merges, plan_receiver_moves, routes_of};
+use crate::identity::{self, identity_of, identity_of_card, identity_of_live, plan_merges, plan_receiver_moves, plan_serial_moves, routes_of};
 use crate::notifier::now_ms;
 use crate::store::Store;
 use crate::{Hid, LogicalDevice, Profile, Reading};
@@ -150,6 +150,10 @@ impl HeadsetSource for NoHeadsets {
     fn start(&mut self, _id: &str, _events: Sender<Command>) {}
     fn stop_all(&mut self) {}
 }
+
+/// poller.js `PENDING_RETRY_MS` / `PENDING_RETRIES` (issue #468).
+const PENDING_RETRY: Duration = Duration::from_millis(3000);
+const PENDING_RETRIES: u32 = 10;
 
 pub type UpdateFn = Box<dyn Fn(&Card) + Send>;
 pub type CardsChangedFn = Box<dyn Fn(Option<&str>) + Send>;
@@ -297,6 +301,11 @@ pub struct Poller {
     headset_on_cable: HashSet<String>,
     /// The cards updated by the poll in progress, for its reply.
     collected: Option<Vec<Card>>,
+    /// poller.js `sawPending` / `pendingLeft` / `pendingTimer`: a poll that skipped a card waiting
+    /// for Windows' first scan, the re-polls left this start, and when the next one is due.
+    saw_pending: bool,
+    pending_left: u32,
+    pending_retry: Option<Instant>,
 }
 
 impl Poller {
@@ -330,6 +339,9 @@ impl Poller {
             identify_failed_at: HashMap::new(),
             headset_on_cable: HashSet::new(),
             collected: None,
+            saw_pending: false,
+            pending_left: 0,
+            pending_retry: None,
         }
     }
 
@@ -355,7 +367,7 @@ impl Poller {
         self.start();
         loop {
             let now = Instant::now();
-            let due = [self.next_poll, self.nap.as_ref().map(|n| n.0), self.usb_timer].into_iter().flatten().min();
+            let due = [self.next_poll, self.nap.as_ref().map(|n| n.0), self.usb_timer, self.pending_retry].into_iter().flatten().min();
             let cmd = match due {
                 Some(at) if at <= now => None,
                 Some(at) => match rx.recv_timeout(at - now) {
@@ -419,9 +431,15 @@ impl Poller {
                 self.poll_once(false, Some(&ids));
             }
         }
+        if self.pending_retry.is_some_and(|t| t <= Instant::now()) {
+            self.pending_retry = None;
+            if self.running {
+                self.timed_poll();
+            }
+        }
         if let Some(at) = self.next_poll {
             if at <= Instant::now() {
-                self.poll_once(false, None);
+                self.timed_poll();
                 // setInterval: a tick that falls inside a running poll is skipped.
                 let mut next = at + self.interval;
                 while next <= Instant::now() {
@@ -438,14 +456,30 @@ impl Poller {
         let secs = self.store.lock().unwrap().poll_interval_sec().max(10.0);
         self.interval = Duration::from_secs_f64(secs);
         self.running = true;
-        self.poll_once(false, None);
+        self.pending_left = PENDING_RETRIES;
+        self.timed_poll();
         self.next_poll = Some(Instant::now() + self.interval);
+    }
+
+    /// poller.js `safePoll`: the start's poll and the interval's. A card read through Windows waits
+    /// for Windows' first device scan, which a start's first poll usually beats; then it would wait
+    /// a whole poll interval for its first reading (issue #468). So while a poll finds such a card
+    /// waiting, it is read again a few seconds later, a bounded number of times per start.
+    fn timed_poll(&mut self) {
+        self.saw_pending = false;
+        self.poll_once(false, None);
+        if self.saw_pending && self.running && self.pending_left > 0 && self.pending_retry.is_none() {
+            self.pending_left -= 1;
+            self.pending_retry = Some(Instant::now() + PENDING_RETRY);
+        }
     }
 
     /// poller.js `stop`.
     fn stop(&mut self) {
         self.running = false;
         self.next_poll = None;
+        self.pending_retry = None;
+        self.pending_left = 0;
         self.usb_timer = None;
         self.nap = None;
         self.headsets.stop_all();
@@ -683,6 +717,16 @@ impl Poller {
                 Ok(reading) => return Attempt { status: "ok", reading: Some(reading), bluetooth: candidate.is_bluetooth(), ..Default::default() },
                 Err(e) => last_error = e,
             }
+            // A card made with Set up keeps its own profile. When that read fails and Battery Hub has
+            // since learned to read the device itself, its own reader gets a turn (issue #413: a Rapoo
+            // MT760PRO card from Set up kept timing out after the built-in reader for it came out).
+            let built_in = if driver.id() == "generic" { drivers::detect(candidate).filter(|d| d.id() != "generic") } else { None };
+            if let Some(built_in) = built_in {
+                match built_in.read_battery(&mut self.hid, candidate, None) {
+                    Ok(reading) => return Attempt { status: "ok", reading: Some(reading), bluetooth: candidate.is_bluetooth(), ..Default::default() },
+                    Err(e) => last_error = e,
+                }
+            }
         }
         // Couldn't reach the device at the path we cached: unplugged, or moved to another port.
         let status = if STALE_PATH.is_match(&last_error) { "stale" } else { "error" };
@@ -748,6 +792,14 @@ impl Poller {
                 c.identity = None;
                 c.bluetooth = false; // now read through its USB receiver
             });
+            self.trend.remove(&from);
+            (self.on_cards_changed)(Some(&from));
+            changed = true;
+        }
+        // A card whose device came back under another serial follows it (issue #424; identity.rs).
+        let moves: Vec<(String, String)> = plan_serial_moves(&self.cards(), live).into_iter().map(|(id, d)| (id, d.id.clone())).collect();
+        for (from, to) in moves {
+            self.store.lock().unwrap().move_device(&from, &to, |_| {});
             self.trend.remove(&from);
             (self.on_cards_changed)(Some(&from));
             changed = true;
@@ -960,6 +1012,7 @@ impl Poller {
             let Some(result) = result else { continue };
 
             if result.status == "pending" {
+                self.saw_pending = true;
                 continue; // the first Windows scan is still running
             }
             if plugged_in {

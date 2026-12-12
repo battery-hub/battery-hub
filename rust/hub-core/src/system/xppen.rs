@@ -3,7 +3,7 @@
 //! it writes `02 B8 04` to characteristic ..0001 of service FFE0 and takes the F2 frame from its
 //! notify characteristics ..0002 / ..0003 (..0003 sends two frames in one value):
 //! `<x> F2 <x> <percent> <1 = charging>`. Linux reads the same F2 frame from XP-Pen's USB
-//! dongles. Not confirmed on hardware.
+//! dongles. Confirmed by its owner on a Deco mini7W V2 (issue #329, upgrade-electron 4b74364).
 //!
 //! Port of the XP-Pen part of batteries/BleBatteries.cs (upgrade-electron 7ec2315): `XpPenMacs`,
 //! `XpPenFrame`, `ShortUuid` and `XpPenLevel`. [`read_ble`](super::read_ble) asks only the paired

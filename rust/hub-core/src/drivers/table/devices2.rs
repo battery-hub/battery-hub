@@ -277,7 +277,7 @@ pub(super) fn entries() -> Vec<Entry> {
         // AulaToolkit and aula-s75-pro-linux agree: reply 20 01 00 <percent>, no charging flag. The owner's
         // scan: its FF60 collection answered the zero ping with zeros; 0f 01 fe 0e on FF59 is a fixed answer
         // (same on a HATOR Rockfall 3 at 50 %), not battery. Matched on the exact name: Keychron and MCHOSE
-        // also use 05ac:024f. Not confirmed on hardware yet.
+        // also use 05ac:024f. Confirmed by its owner (issue #81, upgrade-electron 4b74364).
         Entry {
             product: Some(re(r"(?i)^2\.4G Dongle$")),
             channel: Some(vec![Rule::page(0xff60).usage(0x61)]),

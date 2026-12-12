@@ -126,6 +126,45 @@ pub fn plan_receiver_moves<'a>(cards: &[Card], live: &'a [LogicalDevice]) -> Vec
     moves
 }
 
+/// A saved USB card id: vendor:product:serial in decimal (no receiver slot, no Windows route).
+static USB_CARD_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+:\d+:[^:]*$").unwrap());
+
+/// identity.js `planSerialMoves(devices, live)` (upgrade-electron 4b74364). A card's id is
+/// vendor:product:serial. Some devices come back under another serial (issue #424: a ROG OMNI
+/// RECEIVER card said "not connected" while the same receiver showed up in Add device as new, and
+/// adding it again made a second card, over and over). Only the serial differs, so the card moves
+/// to the connected device when it is the only one of that vendor and product, no card has it, and
+/// no other card of that model is missing too (then which is which can't be told). Devices told
+/// apart by an identity (a Bluetooth address, a receiver slot) never move this way.
+/// Returns (card id, live device).
+pub fn plan_serial_moves<'a>(cards: &[Card], live: &'a [LogicalDevice]) -> Vec<(String, &'a LogicalDevice)> {
+    let mut claimed: Vec<String> = cards.iter().flat_map(|c| routes_of(c).into_iter().map(|r| r.id)).collect();
+    let missing: Vec<&Card> = cards
+        .iter()
+        .filter(|c| !c.hidden && !live.iter().any(|d| d.id == c.id) && USB_CARD_ID.is_match(&c.id) && identity_of_card(c).is_none())
+        .collect();
+    let mut moves = Vec::new();
+    for card in &missing {
+        let mut parts = card.id.split(':');
+        let (Some(Ok(vendor)), Some(Ok(product))) = (parts.next().map(str::parse::<u32>), parts.next().map(str::parse::<u32>)) else {
+            continue;
+        };
+        let prefix = format!("{vendor}:{product}:");
+        if missing.iter().any(|c| c.id != card.id && c.id.starts_with(&prefix)) {
+            continue;
+        }
+        let same: Vec<&LogicalDevice> =
+            live.iter().filter(|d| u32::from(d.vendor_id) == vendor && u32::from(d.product_id) == product && d.receiver.is_none()).collect();
+        let [to] = same[..] else { continue };
+        if claimed.contains(&to.id) || identity_of_live(to).is_some() {
+            continue;
+        }
+        moves.push((card.id.clone(), to));
+        claimed.push(to.id.clone());
+    }
+    moves
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,5 +211,58 @@ mod tests {
         a.history = vec![crate::card::HistPoint { t: 1, c: 1, ch: 0 }];
         let plans = plan_merges(&[a, b]);
         assert_eq!(plans, vec![("1356:3302:".to_string(), vec!["1356:3302:143a9ae2ea5c".to_string()])]);
+    }
+
+    // test/check-1212.test.js on upgrade-electron (4b74364).
+    fn usb(vendor: u16, product: u16, serial: &str) -> LogicalDevice {
+        let mut d = crate::device::test_device(vendor, product, "", &[]);
+        d.id = format!("{vendor}:{product}:{serial}");
+        d.serial = serial.to_string();
+        d
+    }
+    // ROG OMNI RECEIVER 0b05:1ace in decimal: 2821:6862.
+    fn omni(serial: &str) -> LogicalDevice {
+        usb(0x0b05, 0x1ace, serial)
+    }
+    fn card(id: &str) -> Card {
+        let mut c = Card::new(id);
+        c.driver_id = Some("rog-omni".into());
+        c
+    }
+    fn targets(moves: Vec<(String, &LogicalDevice)>) -> Vec<(String, String)> {
+        moves.into_iter().map(|(from, to)| (from, to.id.clone())).collect()
+    }
+
+    #[test]
+    fn a_card_whose_device_came_back_under_another_serial_moves_to_it() {
+        let c = card("2821:6862:AAA");
+        assert_eq!(targets(plan_serial_moves(&[c.clone()], &[omni("BBB")])), vec![("2821:6862:AAA".to_string(), "2821:6862:BBB".to_string())]);
+        // and an empty serial (Windows failed to read it) the same way
+        assert_eq!(plan_serial_moves(&[c], &[omni("")]).len(), 1);
+    }
+
+    #[test]
+    fn no_serial_move_when_connected_claimed_or_ambiguous() {
+        let c = card("2821:6862:AAA");
+        assert!(plan_serial_moves(&[c.clone()], &[omni("AAA")]).is_empty());
+        assert!(plan_serial_moves(&[c.clone(), card("2821:6862:BBB")], &[omni("BBB")]).is_empty());
+        assert!(plan_serial_moves(&[c.clone()], &[omni("BBB"), omni("CCC")]).is_empty());
+        assert!(plan_serial_moves(&[c.clone(), card("2821:6862:CCC")], &[omni("BBB")]).is_empty());
+        let mut hidden = c;
+        hidden.hidden = true;
+        assert!(plan_serial_moves(&[hidden], &[omni("BBB")]).is_empty());
+    }
+
+    #[test]
+    fn devices_told_apart_by_an_address_or_a_receiver_slot_never_move_by_serial() {
+        let mut pad = Card::new("1356:2508:aabbccddeeff");
+        pad.driver_id = Some("playstation".into());
+        assert!(plan_serial_moves(&[pad], &[usb(1356, 2508, "112233445566")]).is_empty());
+        let mut child = Card::new("1133:50475:XYZ:4099");
+        child.driver_id = Some("hidpp".into());
+        let mut live = usb(1133, 50475, "QQQ");
+        live.id = "1133:50475:QQQ:4099".into();
+        live.receiver = Some(crate::device::Receiver { slot: 1, wpid: 0x4099, kind: 0 });
+        assert!(plan_serial_moves(&[child], &[live]).is_empty());
     }
 }

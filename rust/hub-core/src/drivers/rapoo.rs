@@ -32,8 +32,9 @@ const VENDOR: u16 = 0x24ae;
 /// Rapoo's AHUB web driver (Telink8273_Mouse, as X-Battery quotes it) only listens for it: byte 5
 /// = 1 means byte 6 is the level, 0 that it isn't. MyFinder captured BB B0 01 40 06 01 58 (88 %)
 /// from an MT760 receiver (1870); the MT760PRO NearLink receiver 186a (issue #413) sent
-/// BB B0 02 00 00 01 31 01 at 49 % (owner: 50 %). Nothing is written to these (`LISTEN_ONLY`).
-/// Charging isn't known for this frame. Not confirmed on hardware.
+/// BB B0 02 00 00 01 31 01 at 49 % (owner: 50 %). The first VT9 PRO 4K's receiver 1205 (issue
+/// #466) sends it every few seconds: BB B0 51 00 19 01 63 at the owner's 99 %. Nothing is written
+/// to these (`LISTEN_ONLY`). Charging isn't known for this frame. Not confirmed on hardware.
 ///
 /// Rapoo's V700DIY keyboards push a third frame on the same channel, report 0xBD, about every 5 s:
 ///
@@ -46,9 +47,9 @@ const VENDOR: u16 = 0x24ae;
 /// 1906 (issue #446, 69 %). The layout and the charging byte are from Wireless-Device-Battery-Monitor
 /// (rapoo_v700.rs, captured live on a V700DIY-75, receiver 1907). Rapoo's web driver was not
 /// reachable here. Nothing is written. The built-in read is not confirmed on hardware.
-const PRODUCTS: [u16; 9] = [0x1413, 0x1417, 0x14a1, 0x14a9, 0x4613, 0x46a1, 0x186a, 0x1905, 0x1906];
+const PRODUCTS: [u16; 10] = [0x1413, 0x1417, 0x14a1, 0x14a9, 0x4613, 0x46a1, 0x186a, 0x1205, 0x1905, 0x1906];
 /// rapoo.js `LISTEN_ONLY`: receivers that get no unlock, only listened to.
-const LISTEN_ONLY: [u16; 3] = [0x186a, 0x1905, 0x1906];
+const LISTEN_ONLY: [u16; 4] = [0x186a, 0x1205, 0x1905, 0x1906];
 pub const UNLOCK: [u8; 33] = {
     let mut u = [0u8; 33];
     u[0] = 0x06;
@@ -216,6 +217,17 @@ mod tests {
         assert_eq!(parse_status(&[0xbb, 0xb0, 0x02, 0x00, 0x00, 0x01]), None);
         assert_eq!(listen_for(0x186a), Duration::from_millis(10500));
         assert!(LISTEN_ONLY.contains(&0x186a) && !LISTEN_ONLY.contains(&0x1413));
+    }
+
+    // test/check-1212.test.js 'Rapoo VT9 PRO 4K receiver 24ae:1205 is read from its BB B0 frame, listening only (#466)'
+    #[test]
+    fn vt9_pro_4k_receiver_1205_bb_b0_frame_listening_only() {
+        let channels = [(0xff00, 0x0e), (0xff00, 0x02)];
+        assert_eq!(detect(&test_device(0x24ae, 0x1205, "Rapoo Gaming Device", &channels)).map(|x| x.id()), Some("rapoo"));
+        assert_eq!(parse_status(&[0xbb, 0xb0, 0x51, 0x00, 0x19, 0x01, 0x63]), Some(Reading::level(99)));
+        assert_eq!(parse_status(&[0xbc, 0x51, 0x06, 0x00, 0x19, 0x00, 0x7f, 0x00, 0x84, 0x01]), None);
+        assert!(LISTEN_ONLY.contains(&0x1205));
+        assert!(crate::unconfirmed::IDS.contains(&"24ae:1205"));
     }
 
     // test/scan-1129.test.js on upgrade-electron.

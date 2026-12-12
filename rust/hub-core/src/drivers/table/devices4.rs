@@ -684,7 +684,7 @@ pub(super) fn entries() -> Vec<Entry> {
         // Redragon M602-KS and other mice on the same SinoWealth receiver id (258a:002f, issue #271).
         // Redragon's own M602-KS software (Redragon_M602KS_Software.exe, Cfg.ini PID 002E / PID2 002F;
         // read 2026-12-05) asks only the status: SetFeature 05 90 00.. (8 bytes), 20 ms, GetFeature
-        // report 5. It never asks 05 80. Not confirmed on hardware.
+        // report 5. It never asks 05 80. Confirmed by its owner (issue #271, upgrade-electron 4b74364).
         Entry {
             channel: Some(vec![Rule::page(0xff00).usage(0x01).interface(1)]),
             steps: vec![m690_step(pad(&[0x05, 0x90], 8), redragon_power)],

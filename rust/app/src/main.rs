@@ -145,6 +145,12 @@ fn broadcast(app: &AppHandle, card: &Card) {
     for a in &alerts {
         post(app, a);
     }
+    push_tray(app, card);
+}
+
+/// main.js `pushTray`: what the tray shows for one card (its icon, tooltip and menu).
+fn push_tray(app: &AppHandle, card: &Card) {
+    let shared = app.state::<Shared>();
     if shared.setting_bool("trayEnabled") {
         let info = tray::Info::of(card);
         let h = app.clone();
@@ -894,6 +900,18 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     });
     // tray.js watchTaskbarTheme: dark-ink pictures on a light taskbar (#377).
     app.state::<Shared>().tray.lock().unwrap().set_light_taskbar(&handle, taskbar::light());
+    // main.js seedTray (upgrade-electron 4b74364): the tray starts on the readings the last run saved,
+    // instead of the app's own icon until this run's first reading (issue #468). Not through
+    // broadcast(): an old reading must not raise an alert again. Before start(), so nothing is drawn
+    // twice: the tray draws nothing until it starts.
+    if tray_enabled {
+        let cards = store.lock().unwrap().devices();
+        let shared = app.state::<Shared>();
+        let mut seeded = shared.tray.lock().unwrap();
+        for card in cards.iter().filter(|c| !c.hidden) {
+            seeded.update_device(&handle, tray::Info::of(card));
+        }
+    }
     // The icons show at once (list mode: the face; per-device: the app icon until a device reads),
     // painted for the taskbar above; with the tray off nothing shows until it is turned on.
     if tray_enabled {
