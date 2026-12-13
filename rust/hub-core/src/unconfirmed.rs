@@ -93,6 +93,7 @@ pub const IDS: &[&str] = &[
     "3554:f54c", // Redragon King Pro 4K (#432, Redragon's own software: level from the voltage)
     "3554:f54f", // Redragon King Pro 4K (#432, Redragon's own software: level from the voltage)
     "3554:f54d", // Redragon King Pro 4K (#432, Redragon's own software: level from the voltage)
+    "0416:e324", // MelGeek MG-Dongle (#441, MelGeek Hive 10 60)
     "3537:0575", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
     "3537:101d", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
     "3537:102a", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
@@ -258,7 +259,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 156);
+        assert_eq!(IDS.len(), 157);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 

@@ -68,6 +68,23 @@ fn maono_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part>
 }
 
 /// The Yealink BT51's notification 0x000A on channel 7 (see its entry).
+/// table.js `melgeekBattery`: MelGeek Hive's 256 protocol: 10 60 answers and F0 B0 pushes, after
+/// the report id when there is one. Byte 9 the link (8 USB), byte 10 the level (1-100); in the long
+/// form (length byte over 19) bytes 15-16 the current, above 0 while charging. (upgrade-electron 519c66b)
+fn melgeek_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    let o = [1, 0].into_iter().find(|&i| f.len() > i + 1 && ((f[i] == 0x10 && f[i + 1] == 0x60) || (f[i] == 0xf0 && f[i + 1] == 0xb0)))?;
+    if f.len() < o + 11 {
+        return None;
+    }
+    let level = f[o + 10];
+    if !(1..=100).contains(&level) {
+        return None;
+    }
+    let long = f[o + 2] > 19 && f.len() >= o + 17;
+    let current = if long { u16::from(f[o + 15]) | u16::from(f[o + 16]) << 8 } else { 0 };
+    Some(Part::new(level, f[o + 9] == 8 || (current > 0 && current < 0x8000)))
+}
+
 fn yealink_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     if f.len() < 15
         || f[0] != 0xc8
@@ -823,6 +840,20 @@ pub(super) fn entries() -> Vec<Entry> {
                 .with_timeout(2000)],
             ..Entry::new("Yealink BT51 (headset)", "headset", 0x6993, &[0xb204])
         },
+        // MelGeek's MG-Dongle 0416:e324 (issue #441), as MelGeek Hive (hive.melgeek.com, its Rust WASM
+        // core read with wabt on 2026-12-14) asks it on its "256" protocol: 10 60, zero-padded; the
+        // answer repeats 10 60, byte 2 its length (over 19: the long form), byte 9 the link (8 USB, 9
+        // 2.4G), byte 10 the level (Hive takes it only up to 100), long form bytes 15-16 the current
+        // (above 0: charging). The dongle also pushes F0 B0 frames with the same layout. Hive sends with
+        // report F0 when the dongle has it, else its largest report; the owner's scan doesn't show
+        // which, so the ids are tried in turn. Not confirmed. (upgrade-electron 519c66b)
+        Entry {
+            channel: Some(vec![Rule::page(0xff01), Rule::page(0xff00)]),
+            steps: vec![Step::new(vec![0x00, 0x10, 0x60], melgeek_battery)
+                .with_report_ids(vec![0xf0, 0, 1, 2, 3, 4, 5, 6, 7, 8])
+                .with_timeout(1700)],
+            ..Entry::new("MelGeek keyboard (MG-Dongle)", "keyboard", 0x0416, &[0xe324])
+        },
         // Jabra Link 390 (HeadsetControl PR #632, 2e51 on Windows) and Link 380 (PR #596, 24c7).
         Entry {
             channel: Some(vec![Rule::page(0xff00).usage(0x05)]),
@@ -946,7 +977,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 59);
+        assert_eq!(mine.len(), 60);
         for e in &mine {
             for &p in &e.product_ids {
                 // an entry matched on its name (the MCHOSE V9 PRO) is looked for under that name
@@ -1035,13 +1066,13 @@ mod tests {
             "Keychron Link-KM",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[57], "Lenovo Wireless VoIP Headset");
-        assert_eq!(names[58], "Logitech G321");
+        assert_eq!(names[58], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[59], "Logitech G321");
         let x2 = names.iter().position(|n| *n == "Logitech G PRO X 2").unwrap();
         assert_eq!(
-            names[x2 + 1..x2 + 6],
-            ["Dark Project ONIONITE 87 (2.4G)", "Maono PD100W", "Mouse on 1919:1919 receiver", "Yealink BT51 (headset)", "Jabra Link 390"],
-            "upgrade-electron 5b32f6e"
+            names[x2 + 1..x2 + 7],
+            ["Dark Project ONIONITE 87 (2.4G)", "Maono PD100W", "Mouse on 1919:1919 receiver", "Yealink BT51 (headset)", "MelGeek keyboard (MG-Dongle)", "Jabra Link 390"],
+            "upgrade-electron 5b32f6e, 519c66b"
         );
         let v9 = names.iter().position(|n| *n == "MCHOSE V9 PRO").unwrap();
         assert_eq!(names[v9 + 1..v9 + 3], ["ENDORFY Viro Wireless", "Logitech G633, G933"]);
@@ -1741,6 +1772,26 @@ mod tests {
         assert_eq!(&request(yl)[..13], &[0xc8, 0x13, 0x10, 0x00, 0x31, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02]);
         assert_eq!(parse(yl, &fr(&[0xc8, 0x3b, 0x14, 0x00, 0x0a, 0x00, 0x10, 0x00, 0x02, 0x01, 0, 0, 0, 0x46, 0x00], 64)), Some(Part::new(70, false)));
         assert_eq!(parse(yl, &fr(&[0xc8, 0x13, 0x10, 0x00, 0x31, 0x02], 64)), None, "the ack on channel 2");
+    }
+
+    // test/check-1212.test.js 'MelGeek MG-Dongle: Hive's 10 60, level at byte 10 after the header (#441)'
+    #[test]
+    fn melgeek_mg_dongle_hives_10_60_level_at_byte_10_after_the_header() {
+        let step = &entry(0x0416, 0xe324).steps[0];
+        assert_eq!(request(step), [0x00, 0x10, 0x60]);
+        assert_eq!(step.report_ids.as_ref().unwrap()[0], 0xf0);
+        // report id F0, short form: 2.4G, 97 %, 3.8 V
+        assert_eq!(parse(step, &frame(&[0xf0, 0x10, 0x60, 0x0e, 0, 0, 0, 0, 0, 0, 0x09, 0x61, 0x26])), Some(Part::new(97, false)));
+        // pushed F0 B0, long form with current above 0
+        let push = frame(&[0x06, 0xf0, 0xb0, 0x18, 0, 0, 0, 0, 0, 0, 0x09, 50, 0, 0x7c, 0x01, 25, 0x0c, 0x00]);
+        assert_eq!(parse(step, &push), Some(Part::new(50, true)));
+        assert_eq!(parse(step, &frame(&[0xf0, 0x10, 0x60, 0x0e, 0, 0, 0, 0, 0, 0, 0x09, 0xc8])), None); // over 100
+        assert_eq!(parse(step, &frame(&[0xf0, 0x10, 0x61])), None);
+        // no report id, on USB (link 8): charging
+        assert_eq!(parse(step, &frame(&[0x10, 0x60, 0x0e, 0, 0, 0, 0, 0, 0, 0x08, 64])), Some(Part::new(64, true)));
+        assert_eq!(parse(step, &[0xf0, 0x10, 0x60, 0x0e]), None, "too short");
+        let pages: Vec<Option<u16>> = entry(0x0416, 0xe324).channel.as_ref().unwrap().iter().map(|r| r.usage_page).collect();
+        assert_eq!(pages, [Some(0xff01), Some(0xff00)]);
     }
 
     // test/headsets-2026-11-27.test.js 'Jabra GN battery, Lenovo VoIP, Poly BT600 and JBL Quantum'
