@@ -67,6 +67,11 @@ pub const IDS: &[&str] = &[
     "258a:201b", // Glorious Model O 2 PRO 4K/8K cable (#423, sinowealth.js)
     "258a:201c", // Glorious Model D 2 PRO 4K/8K cable (#423, sinowealth.js)
     "258a:201d", // Glorious Series 2 PRO cable (#423, sinowealth.js)
+    "3537:0575", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
+    "3537:101d", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
+    "3537:102a", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
+    "3537:1053", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
+    "3537:100b", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
     "20bc:5130", // BEITONG BTP-KP70A XInput dongle (#458, BEITONG iControl 1.0.6 kp70.js)
     "258a:2031", // Glorious Series One PRO Wireless receiver (#472, Glorious CORE 2.1.24)
     "258a:2018", // Glorious Series One PRO Wireless cable (#472, Glorious CORE 2.1.24)
@@ -227,7 +232,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 125);
+        assert_eq!(IDS.len(), 130);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 

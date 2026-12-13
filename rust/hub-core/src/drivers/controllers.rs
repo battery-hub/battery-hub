@@ -350,6 +350,23 @@ pub fn parse_sinput(f: &[u8]) -> Option<Reading> {
 const SINPUT: [(u16, u16); 6] =
     [(0x2e8a, 0x10c6), (0x2e8a, 0x10df), (0x2e8a, 0x10dd), (0x2e8a, 0x10e0), (0x2e8a, 0x10e5), (0x38d2, 0x1014)];
 
+// ---- GameSir Cyclone 2 ----
+
+/// GameSir Cyclone 2 (issue #495), as GameSir's own GameSir Connect 1.17.7 reads it (proxyC2,
+/// parseGamepadState; read 2026-12-13): nothing is asked, the pad streams input report 0x12 on its
+/// 0xFFF0 collection, byte 35 the charge state (1 = charging) and byte 36 the percent. Connect lists
+/// the C2 as 101d / 1053 (cable) and 102a / 100b (wireless); 0575 is the owner's. Not confirmed on
+/// hardware. (upgrade-electron 509dcb6)
+const GAMESIR: u16 = 0x3537;
+const GAMESIR_C2: [u16; 5] = [0x0575, 0x101d, 0x102a, 0x1053, 0x100b];
+
+pub fn parse_gamesir_c2(f: &[u8]) -> Option<Reading> {
+    if f.len() < 37 || f[0] != 0x12 || !(1..=100).contains(&f[36]) {
+        return None;
+    }
+    Some(Reading::new(f[36], f[35] == 1))
+}
+
 // ---- Which controller, and how to read it ----
 
 #[derive(Debug, Clone, Copy)]
@@ -363,6 +380,7 @@ enum Kind<'a> {
     Steam2026,
     Shield,
     Luna,
+    GameSirC2,
     SInput,
 }
 
@@ -404,6 +422,9 @@ fn plan(d: &LogicalDevice) -> Option<Plan<'_>> {
     }
     if vendor == 0x0171 && product == 0x0419 {
         return plan_on(pad, Kind::Luna);
+    }
+    if vendor == GAMESIR && GAMESIR_C2.contains(&product) {
+        return plan_on(has(d, 0xfff0, None), Kind::GameSirC2);
     }
     if SINPUT.contains(&(vendor, product)) {
         return plan_on(pad, Kind::SInput);
@@ -460,6 +481,7 @@ fn read<P: Port>(port: &mut P, d: &LogicalDevice, p: &Plan<'_>) -> Res<Option<An
             listen(port, c, parse_shield, 1500, Some(Ask { next: &mut shield_request, repoke_ms: REPOKE_MS }))?
         }
         Kind::Luna => listen(port, c, parse_luna, 2000, None)?,
+        Kind::GameSirC2 => listen(port, c, parse_gamesir_c2, 2000, None)?,
         Kind::SInput => listen(port, c, parse_sinput, 1500, None)?,
     };
     Ok(reading.map(Answer::Reading))
@@ -713,6 +735,34 @@ mod tests {
         assert_eq!(parse_sinput(&[0x01, 2, 40]), lvl(40, true));
         assert_eq!(parse_sinput(&[0x01, 4, 0]), None);
         assert_eq!(parse_sinput(&[0x02, 4, 40]), None);
+    }
+
+    // test/check-1212.test.js 'GameSir Cyclone 2: GameSir Connect's report 0x12, byte 36 level, byte
+    // 35 charging (#495)'
+    #[test]
+    fn gamesir_cyclone_2_report_0x12_byte_36_level_byte_35_charging() {
+        let d = test_device(0x3537, 0x0575, "GameSir-Cyclone 2", &[(0xfff0, 0x40)]);
+        assert_eq!(detected(&d), Some("controllers"));
+        for product in [0x101d, 0x102a, 0x1053, 0x100b] {
+            assert_eq!(detected(&device(0x3537, product, &[(0xfff0, 0x40)])), Some("controllers"), "{product:04x}");
+        }
+        assert_eq!(detected(&device(0x3537, 0x0575, &[(1, 5)])), None, "no 0xFFF0 collection");
+        assert_eq!(detected(&device(0x3537, 0x1000, &[(0xfff0, 0x40)])), None, "another GameSir id");
+        let mut f = vec![0u8; 64];
+        f[0] = 0x12;
+        f[36] = 30;
+        assert_eq!(parse_gamesir_c2(&f), lvl(30, false));
+        f[35] = 1;
+        assert_eq!(parse_gamesir_c2(&f), lvl(30, true));
+        f[36] = 101;
+        assert_eq!(parse_gamesir_c2(&f), None);
+        f[36] = 0;
+        assert_eq!(parse_gamesir_c2(&f), None);
+        f[36] = 30;
+        assert_eq!(parse_gamesir_c2(&f[..36]), None, "short");
+        f[0] = 0x11;
+        assert_eq!(parse_gamesir_c2(&f), None, "another report");
+        assert!(crate::unconfirmed::IDS.contains(&"3537:0575"));
     }
 
     #[test]

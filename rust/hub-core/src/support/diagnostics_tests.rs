@@ -683,10 +683,10 @@ fn a_long_scan_is_cut_to_fit_the_link_and_the_full_report_keeps_the_rest() {
     assert_eq!(r.form("ids"), "VID_3554 / PID_F58A");
     assert!(r.form("scan").contains("Paste the full report here"));
     assert_eq!(r.result.report.matches(", seen ").count(), 12);
-    // The 64-byte frames show their first 32 bytes, then "...".
+    // A 64-byte frame shows up to its last non-zero byte (509dcb6): this one, whole.
     let first = r.result.report.lines().find(|l| l.contains(", seen 40x: ")).unwrap();
-    let shown = mask_ids(&(0..32).map(f64::from).collect::<Vec<_>>()).join("");
-    assert_eq!(first, format!("ff00:0001 report 0, seen 40x: {shown}..."));
+    let shown = mask_ids(&(0..64).map(f64::from).collect::<Vec<_>>()).join("");
+    assert_eq!(first, format!("ff00:0001 report 0, seen 40x: {shown}"));
     assert!(shown.starts_with("00xxxxxxxxxxxx"), "{shown}");
 }
 
@@ -1069,4 +1069,26 @@ fn a_device_list_that_timed_out_says_so_not_reinstall() {
     let other = check_device_reader(&|| Err("hid worker exited".into()));
     assert!(format!("{other:?}").contains("Reinstall Battery Hub"));
     assert!(format!("{:?}", check_device_reader(&|| Err("Timeout".into()))).contains("took too long"));
+}
+
+// test/check-1212.test.js 'scan lines show a long frame up to its last data byte within 64 (#495)'
+#[test]
+fn scan_lines_show_a_long_frame_up_to_its_last_data_byte_within_64() {
+    let mut bytes = vec![0u8; 64];
+    bytes[0] = 0x12;
+    bytes[35] = 0x01;
+    bytes[36] = 0x1e;
+    let line = frame_line(&json!({ "usagePage": 0xfff0, "usage": 0x40, "reportKind": "input", "reportId": 18, "count": 5, "bytes": bytes }));
+    assert_eq!(line, format!("fff0:0040 report 18, seen 5x: 12{}011e...", "00".repeat(34)));
+    let mut short = vec![0u8; 64];
+    short[0] = 0x04;
+    let line = frame_line(&json!({ "usagePage": 0xffa0, "usage": 1, "reportKind": "input", "reportId": 4, "count": 1, "bytes": short }));
+    assert!(line.ends_with(&format!(": 04{}...", "00".repeat(31))), "{line}");
+    // data past 64 bytes is cut at 64; a frame shown whole has no "..."
+    let mut long = vec![0u8; 80];
+    long[70] = 9;
+    let line = frame_line(&json!({ "usagePage": 0xff00, "usage": 1, "reportKind": "feature", "reportId": 0, "count": 1, "bytes": long }));
+    assert!(line.ends_with(&format!(": {}...", "00".repeat(64))), "{line}");
+    let line = frame_line(&json!({ "usagePage": 0xff00, "usage": 1, "reportKind": "input", "reportId": 1, "count": 1, "bytes": [1, 2, 3] }));
+    assert!(line.ends_with(": 010203"), "{line}");
 }

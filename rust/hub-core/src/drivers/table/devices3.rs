@@ -2,7 +2,7 @@
 //! (upgrade-electron lines 1092-1397), in table.js order.
 
 use super::helpers::*;
-use super::{Entry, Fields, Part, Partial, Rule, Step, Via};
+use super::{re, Entry, Fields, Part, Partial, Rule, Step, Via};
 
 /// Keychron's 8K receiver and the mice on its platform (`...[...].map(...)` in table.js): Keychron
 /// Ultra-Link 8K, also sold under Keychron's SKN brand (issue #164), and VGN's "vgn-kc2" mice, which
@@ -225,7 +225,11 @@ pub(super) fn entries() -> Vec<Entry> {
             ..Entry::new("Razer BlackShark V3", "headset", 0x1532, &[0x0576, 0x0577, 0x0579, 0x057a])
         },
         // The X9's protocol behind a C-Media dongle (HeadsetControl mchose_v9_pro, issue #43).
+        // 291d:385d is C-Media's generic dongle id, also on the GamePro Skadi (#318) and the Secret Gear
+        // SX2 Ultra (#488), which don't answer this; MCHOSE's M HUB itself takes only "V9 PRO" / "G9 PRO"
+        // names. (upgrade-electron 509dcb6)
         Entry {
+            product: Some(re(r"(?i)\b[VG]9\s*PRO\b")),
             channel: Some(vec![Rule::page(0xff90)]),
             steps: vec![Step::new(pad(&[0x55, 0x65, 0x01], 64), mchose_status)],
             ..Entry::new("MCHOSE V9 PRO", "headset", 0x291d, &[0x385d])
@@ -763,7 +767,8 @@ mod tests {
         assert_eq!(mine.len(), 54);
         for e in &mine {
             for &p in &e.product_ids {
-                let d = test_device(e.vendor_id, p, "", &[]);
+                // an entry matched on its name (the MCHOSE V9 PRO) is looked for under that name
+                let d = test_device(e.vendor_id, p, if e.product.is_some() { &e.name } else { "" }, &[]);
                 assert!(std::ptr::eq(find_in(&mine, &d).unwrap(), e), "{} {p:04x}", e.name);
                 let found = find(&d).unwrap();
                 assert_eq!((&found.name, &found.product_ids), (&e.name, &e.product_ids), "{p:04x}");
@@ -1108,7 +1113,15 @@ mod tests {
     // test/protocols.test.js 'MCHOSE V9 PRO reads like the X9'
     #[test]
     fn mchose_v9_pro_reads_like_the_x9() {
-        let v9 = &entry(0x291d, 0x385d).steps[0];
+        static MINE: std::sync::LazyLock<Vec<Entry>> = std::sync::LazyLock::new(entries);
+        let named = |product: &str| find_in(&MINE, &test_device(0x291d, 0x385d, product, &[]));
+        let v9 = &named("MCHOSE V9 PRO").expect("the V9 PRO").steps[0];
+        // the same generic C-Media dongle id under other headsets' names isn't claimed (#318, #488)
+        assert!(named("GEAR SX2 Ultra").is_none());
+        assert!(named("Skadi HSW191B").is_none());
+        assert!(named("").is_none());
+        assert!(named("MCHOSE G9 Pro").is_some());
+        assert!(named("V9PRO").is_some());
         assert_eq!(&request(v9)[..3], &[0x55, 0x65, 0x01]);
         assert_eq!(parse(v9, &frame(&[0x55, 0x65, 0x32, 0x02])), Some(Part::new(50, false)));
         assert_eq!(parse(v9, &frame(&[0x55, 0x65, 0x64, 0x04])), Some(Part::new(100, false))); // #43's scan

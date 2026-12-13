@@ -56,6 +56,7 @@ pub const URL_LIMIT: usize = 2000;
 const CUT_SHORT: &str = "(Cut short to fit a link. Paste the full report here.)";
 const FRAMES_IN_REPORT: usize = 12;
 const BYTES_PER_FRAME: usize = 32;
+const MAX_BYTES_PER_FRAME: usize = 64;
 const KEYBOARD_REPEATS: f64 = 3.0;
 /// The HID-over-Bluetooth services (Classic 0x1124, LE HID 0x1812) in a collection's path.
 static BLUETOOTH_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)0000(1124|1812)-0000-1000-8000-00805f9b34fb").unwrap());
@@ -796,6 +797,11 @@ pub fn mask_ids(bytes: &[f64]) -> Vec<String> {
     out
 }
 
+/// JS `frameLine(frame)`: one captured message as the device report shows it.
+pub fn frame_line(raw: &Value) -> String {
+    Frame::of(raw).line()
+}
+
 /// A captured message as the window keeps it (the calibration scan's frames).
 struct Frame<'a> {
     raw: &'a Value,
@@ -840,10 +846,18 @@ impl<'a> Frame<'a> {
         )
     }
 
+    /// JS `shownLength`: the first 32 bytes, or up to the last non-zero byte within 64: a long report
+    /// can carry the battery past byte 32 (the GameSir Cyclone 2's is byte 36, issue #495).
+    fn shown_length(&self) -> usize {
+        // JS `!bytes[last]`: 0 and NaN are both "nothing there".
+        let data = self.bytes.iter().rposition(|b| *b != 0.0 && !b.is_nan()).map_or(0, |last| last + 1);
+        self.bytes.len().min(BYTES_PER_FRAME.max(data.min(MAX_BYTES_PER_FRAME)))
+    }
+
     fn line(&self) -> String {
-        let shown = &self.bytes[..self.bytes.len().min(BYTES_PER_FRAME)];
-        let hex = mask_ids(shown).join("");
-        let more = if self.bytes.len() > BYTES_PER_FRAME { "..." } else { "" };
+        let shown = self.shown_length();
+        let hex = mask_ids(&self.bytes[..shown]).join("");
+        let more = if self.bytes.len() > shown { "..." } else { "" };
         let kind = if self.is_input() { "" } else { "feature " };
         format!(
             "{}:{} {kind}report {}, seen {}x: {hex}{more}",
