@@ -18,7 +18,10 @@ use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 pub struct AtkHoltek;
 
 const ATK: u16 = 0x373b;
-const PRODUCTS: [u16; 3] = [0x10f0, 0x10f1, 0x1178];
+/// 100f / 1010: FGG MADLIONS MAD G's "MAG 1K DONGLE-PAW" (issue #492). FGG's own FGG HUB (hub.f.gg,
+/// read 2026-12-13) lists them as "MAD G Dongle" on ff10:0001 and reads them with this 0x82 request:
+/// battery byte 8 (0x80 charging), link byte 9. Not confirmed on hardware. (upgrade-electron 5b32f6e)
+const PRODUCTS: [u16; 5] = [0x10f0, 0x10f1, 0x1178, 0x100f, 0x1010];
 const PAGE: u16 = 0xff10;
 const GET_CONFIG: u8 = 0x82;
 const REPLY_MS: u64 = 1500;

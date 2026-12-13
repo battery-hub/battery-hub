@@ -413,6 +413,11 @@ impl Driver for Tabled {
     }
 
     fn read_battery(&self, hid: &mut Hid, device: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
+        // Cards for HS6209 receivers (1EA7 and others) saved while the table read them have their own
+        // driver now (upgrade-electron 028c888).
+        if super::hs6209::matches(device) {
+            return super::hs6209::read_battery(hid, device);
+        }
         read_battery(hid, device)
     }
 }

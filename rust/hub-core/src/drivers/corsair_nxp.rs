@@ -25,7 +25,7 @@ const PRODUCTS: [u16; 1] = [0x1b50];
 const GET: u8 = 0x0e;
 const BATTERY: u8 = 0x50;
 const LEVELS: [u8; 5] = [0, 15, 30, 50, 100];
-const ANSWER_WAIT_MS: u64 = 1500;
+const ANSWER_WAIT_MS: u64 = 2000; // ckb-next waits 2 s
 const READ_SLICE_MS: i32 = 100;
 
 fn listen_channel(d: &LogicalDevice) -> Option<&Channel> {
@@ -80,30 +80,39 @@ fn read_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
     if let Some(heard) = io.read_queued(listen)?.iter().filter_map(|f| parse_battery(f)).last() {
         return Ok(heard);
     }
-    // ask on the first collection Windows takes the write on (hidapi pads it)
-    let mut written = false;
+    // These collections have no report ids, so Windows takes the first byte as report id 0 and drops
+    // it: ckb-next sends the bare 64-byte frame 0e 50 00.., so it goes out as 00 0e 50 .. (65 bytes;
+    // issue #387, where 0e 50 alone was never answered and only iCUE's answers were heard). The old
+    // 2-byte write is the second try. Each is asked on the first collection Windows takes the write
+    // on (hidapi pads it). (upgrade-electron 5b32f6e)
+    let mut long = vec![0u8; 65];
+    long[1..3].copy_from_slice(&[GET, BATTERY]);
     let mut last_error: Option<String> = None;
-    for target in ask_channels(d) {
-        let path = target.path.as_c_str();
-        let sent = if path == listen { Ok(()) } else { io.acquire(path) }.and_then(|()| io.write(path, &[GET, BATTERY]));
-        match sent {
-            Ok(_) => {
-                written = true;
-                break;
+    for request in [long, vec![GET, BATTERY]] {
+        let mut written = false;
+        for target in ask_channels(d) {
+            let path = target.path.as_c_str();
+            let sent = if path == listen { Ok(()) } else { io.acquire(path) }.and_then(|()| io.write(path, &request));
+            match sent {
+                Ok(_) => {
+                    written = true;
+                    break;
+                }
+                Err(e) => last_error = Some(e),
             }
-            Err(e) => last_error = Some(e),
         }
-    }
-    if !written {
-        return Err(last_error.unwrap_or_else(|| "no command channel".into()));
-    }
-    let deadline = Instant::now() + Duration::from_millis(ANSWER_WAIT_MS);
-    while Instant::now() < deadline {
-        if let Some(reading) = parse_battery(&io.read(listen, READ_SLICE_MS)?) {
-            return Ok(reading);
+        if !written {
+            continue;
         }
+        let deadline = Instant::now() + Duration::from_millis(ANSWER_WAIT_MS);
+        while Instant::now() < deadline {
+            if let Some(reading) = parse_battery(&io.read(listen, READ_SLICE_MS)?) {
+                return Ok(reading);
+            }
+        }
+        last_error = None;
     }
-    Err("keyboard is not answering".into())
+    Err(last_error.unwrap_or_else(|| "keyboard is not answering".into()))
 }
 
 pub struct CorsairNxp;
@@ -176,6 +185,7 @@ mod tests {
         refuse: Vec<&'static str>,
         reads: VecDeque<Vec<u8>>,
         written: Vec<String>,
+        sizes: Vec<usize>,
     }
 
     impl Io for Fake {
@@ -188,6 +198,7 @@ mod tests {
         fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
             let path = path.to_string_lossy().into_owned();
             self.written.push(path.clone());
+            self.sizes.push(bytes.len());
             if self.refuse.contains(&path.as_str()) {
                 return Err("Cannot write to hid device".into());
             }
@@ -210,14 +221,18 @@ mod tests {
         let mut io = Fake { refuse: vec!["ffc2:4"], reads: VecDeque::from([frame(&[0x05]), frame(&[0x0e, 0x50, 0, 0, 0x04, 0x01])]), ..Fake::default() };
         assert_eq!(read_with(&mut io, &receiver()), Ok(Reading::new(100, false)));
         assert_eq!(io.written, ["ffc2:4", "ffc2:3"]);
+        assert_eq!(io.sizes, [65, 65], "00 0e 50 and 62 zeros first, as ckb-next's frame (#387)");
     }
 
     #[test]
     fn every_write_refused_is_the_last_error_and_silence_is_not_answering() {
         let mut io = Fake { refuse: vec!["ffc2:4", "ffc2:3"], ..Fake::default() };
         assert_eq!(read_with(&mut io, &receiver()), Err("Cannot write to hid device".into()));
+        assert_eq!(io.sizes, [65, 65, 2, 2], "both forms tried on both collections");
+        // silence: the 65-byte form, then the old 2-byte one, 2 s each
         let mut io = Fake::default();
         assert_eq!(read_with(&mut io, &receiver()), Err("keyboard is not answering".into()));
-        assert_eq!(io.written, ["ffc2:4"]);
+        assert_eq!(io.written, ["ffc2:4", "ffc2:4"]);
+        assert_eq!(io.sizes, [65, 2]);
     }
 }

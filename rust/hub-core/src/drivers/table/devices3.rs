@@ -2,7 +2,88 @@
 //! (upgrade-electron lines 1092-1397), in table.js order.
 
 use super::helpers::*;
+use super::devices4::{m690_step, redragon_power};
 use super::{re, Entry, Fields, Part, Partial, Rule, Step, Via};
+
+/// table.js `gskyBattery`: GSKY wireless keyboard modules (Red Square Alumix TKL, Dark Project ONIONITE
+/// 87): the answer to 05 01 01 0a 07 8b is 05 a1 01 0a <..> 8b <..> <..> <level>, after report id 7
+/// when asked that way.
+fn gsky_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    let o = if f.first() == Some(&0x05) {
+        0
+    } else if f.get(1) == Some(&0x05) {
+        1
+    } else {
+        return None;
+    };
+    if f.len() < o + 9 || f[o + 1] != 0xa1 || f[o + 2] != 0x01 || f[o + 3] != 0x0a || f[o + 5] != 0x8b {
+        return None;
+    }
+    let level = f[o + 8];
+    (1..=100).contains(&level).then(|| Part::level(level))
+}
+
+/// table.js `maonoBattery`: Maono Link's C4 answers, C4 <length lo hi> 00 <03|04> then 4-byte
+/// entries <id lo hi> <value lo hi>; id 0x0042 the level (anything outside 1-100 is off), 0x0049
+/// charging (1) once there is a level. Merged as the JS spreads them: once off, it stays off.
+fn maono_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    let i = if f.first() == Some(&0xc4) {
+        0
+    } else if matches!(f.first(), Some(&0x4b) | Some(&0x00)) && f.get(1) == Some(&0xc4) {
+        1
+    } else {
+        return None;
+    };
+    if f.len() < i + 9 {
+        return None;
+    }
+    let length = usize::from(f[i + 1]) | (usize::from(f[i + 2]) << 8);
+    if length < 11 || f[i + 3] != 0x00 || (f[i + 4] != 0x03 && f[i + 4] != 0x04) {
+        return None;
+    }
+    let end = f.len().min(i + length);
+    let mut reading: Option<Part> = None;
+    let mut k = i + 5;
+    while k + 3 < end {
+        let id = u16::from(f[k]) | (u16::from(f[k + 1]) << 8);
+        if id == 0x0042 {
+            reading = Some(match reading {
+                Some(Part::Offline) => Part::Offline,
+                _ if !(1..=100).contains(&f[k + 2]) => Part::Offline,
+                Some(Part::Fields(mut fields)) => {
+                    fields.capacity = Some(f[k + 2]);
+                    Part::Fields(fields)
+                }
+                _ => Part::level(f[k + 2]),
+            });
+        }
+        if id == 0x0049 {
+            if let Some(Part::Fields(fields)) = &mut reading {
+                fields.charging = Some(f[k + 2] == 1);
+            }
+        }
+        k += 4;
+    }
+    reading
+}
+
+/// The Yealink BT51's notification 0x000A on channel 7 (see its entry).
+fn yealink_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    if f.len() < 15
+        || f[0] != 0xc8
+        || f[1] >> 3 != 7
+        || f[1] & 1 == 0
+        || f[1] & 4 != 0
+        || (u16::from(f[2]) | (u16::from(f[3]) << 8)) & 0x3ff < 16
+        || f[4] != 0x0a
+        || f[5] != 0x00
+        || f[8] != 0x02
+        || !(1..=100).contains(&f[13])
+    {
+        return None;
+    }
+    Some(Part::new(f[13], f[14] == 1))
+}
 
 /// Keychron's 8K receiver and the mice on its platform (`...[...].map(...)` in table.js): Keychron
 /// Ultra-Link 8K, also sold under Keychron's SKN brand (issue #164), and VGN's "vgn-kc2" mice, which
@@ -622,12 +703,47 @@ pub(super) fn entries() -> Vec<Entry> {
             ],
             ..Entry::new("Logitech G522", "headset", LOGITECH, &[0x0b18])
         },
-        // Logitech G PRO X 2 LIGHTSPEED, HeadsetControl's fixed-index request
-        // (buildLegacyBatteryRequest, parseLegacyBatteryResponse, isLegacyPowerOffPacket). 51 03 is
-        // the acknowledgement.
+        // Logitech G PRO X 2 LIGHTSPEED (issue #256). HeadsetControl (PRs #512, #538, #593) first asks the
+        // headset through the receiver's bridge (index 3) where its battery feature 0x0104 is, then reads
+        // the battery at that index, as for the G522 but with the one-byte 51 framing; the fixed index 4
+        // it used before (buildLegacyBatteryRequest) is the fallback. 51 05 .. 00 is the bridge's
+        // "headset off" event, 51 03 an acknowledgement. (upgrade-electron 5b32f6e)
         Entry {
             channel: Some(vec![LOGITECH_CENTURION]),
-            steps: vec![Step::new(pad(&[0x51, 0x08, 0x00, 0x03, 0x1a, 0x00, 0x03, 0x00, 0x04, 0x0a], 64), |f, _, _| {
+            steps: vec![
+                Step::new(pad(&[0x51, 0x0a, 0x00, 0x03, 0x1a, 0x00, 0x05, 0x00, 0x00, 0x0a, 0x01, 0x04], 64), |f, _, _| {
+                    if f.len() < 11 || f[0] != 0x51 {
+                        return None;
+                    }
+                    if f[1] == 0x05 && f[4] == 0x00 && f[6] == 0x00 {
+                        return Some(OFFLINE);
+                    }
+                    if f[3] != 0x03 || f[4] != 0x10 || f[8] != 0x00 || f[9] != 0x0a || f[10] == 0 {
+                        return None;
+                    }
+                    Some(Fields::default().with_scratch("_battery", i64::from(f[10])).into())
+                }),
+                Step::skippable(
+                    |r| {
+                        let index = r.scratch_value("_battery").filter(|&i| i != 0)?;
+                        Some(pad(&[0x51, 0x08, 0x00, 0x03, 0x1a, 0x00, 0x03, 0x00, index as u8, 0x0a], 64))
+                    },
+                    |f, _, r| {
+                        if f.len() < 13 || f[0] != 0x51 {
+                            return None;
+                        }
+                        if f[1] == 0x05 && f[4] == 0x00 && f[6] == 0x00 {
+                            return Some(OFFLINE);
+                        }
+                        let index = r.scratch_value("_battery")?;
+                        if f[3] != 0x03 || f[4] != 0x10 || i64::from(f[8]) != index || f[9] != 0x0a || !(1..=100).contains(&f[10]) {
+                            return None;
+                        }
+                        Some(Part::new(f[10], f[12] == 1 || f[12] == 2))
+                    },
+                ),
+            ],
+            fallback_steps: Some(vec![Step::new(pad(&[0x51, 0x08, 0x00, 0x03, 0x1a, 0x00, 0x03, 0x00, 0x04, 0x0a], 64), |f, _, _| {
                 if f.len() < 13 || f[0] != 0x51 {
                     return None;
                 }
@@ -638,8 +754,70 @@ pub(super) fn entries() -> Vec<Entry> {
                     return None;
                 }
                 (1..=100).contains(&f[10]).then(|| Part::new(f[10], f[12] == 0x02))
-            })],
+            })]),
             ..Entry::new("Logitech G PRO X 2", "headset", LOGITECH, &[0x0af7])
+        },
+        // Dark Project ONIONITE 87 on its 2.4G receiver 342d:e411 (issues #484, #486): Dark Project's own
+        // WEB LAB (software.darkproject.eu, read 2026-12-13; dongle "GskyWirelessModuleSeries", collection
+        // ff60:0061) asks 05 01 01 0a 07 8b as report 0 and stores the answer's "batteryvalue" (byte 8
+        // after the report), though it doesn't show it. The Red Square Alumix TKL answers the same request
+        // with its real level. Report 7 framing (Red Square's) is the fallback. No charging flag. Not
+        // confirmed on hardware. (upgrade-electron 5b32f6e)
+        Entry {
+            product: Some(re(r"(?i)ONIONITE")),
+            channel: Some(vec![Rule::page(0xff60).usage(0x61)]),
+            steps: vec![Step::new(pad(&[0x00, 0x05, 0x01, 0x01, 0x0a, 0x07, 0x8b], 33), gsky_battery).with_timeout(2500)],
+            fallback_steps: Some(vec![Step::new(pad(&[0x07, 0x05, 0x01, 0x01, 0x0a, 0x07, 0x8b], 33), gsky_battery).with_timeout(2500)]),
+            fallback_on_refusal: true,
+            ..Entry::new("Dark Project ONIONITE 87 (2.4G)", "keyboard", 0x342d, &[0xe411])
+        },
+        // Maono PD100W wireless mic on its receiver "Maono Wireless Mic RX" 352f:0414 (issue #408), as
+        // Maono Link 4.8.3 asks it (MaonoDevicesInfo pid_0414 PD100XW.dll; read 2026-12-10): a 64-byte C4
+        // frame on the receiver's interface 3, C4 <length 9> 00 00 04 <id lo hi> <0x10000 - sum, lo hi>;
+        // the answer lists 4-byte <id> <value> entries, id 0x0042 the mic's level. C4 is the report id as
+        // well as the header; the 65-byte 00 C4 framing is the fallback when Windows refuses that. Not
+        // confirmed on hardware. (upgrade-electron 5b32f6e)
+        Entry {
+            channel: Some(vec![Rule::path(r"(?i)mi_03&col0[2-9]").interface(3)]),
+            steps: vec![Step::new(pad(&[0xc4, 0x09, 0x00, 0x00, 0x04, 0x42, 0x00, 0xed, 0xfe], 64), maono_battery).with_timeout(1500)],
+            fallback_steps: Some(vec![
+                Step::new(pad(&[0x00, 0xc4, 0x09, 0x00, 0x00, 0x04, 0x42, 0x00, 0xed, 0xfe], 65), maono_battery).with_timeout(1500),
+            ]),
+            fallback_on_refusal: true,
+            ..Entry::new("Maono PD100W", "headset", 0x352f, &[0x0414])
+        },
+        // "USB Receiver" 1919:1919 (issue #277): its scan held feature report 5 05 01 02 .., the answer to
+        // command 01 in the report-5 family of the Redragon M690 PRO (OpenMouse-Project/mouse-protocol
+        // USBPcap captures, 258a:002e/002f): 05 80 is the link check (05 80 01 linked, 00 off), 05 90 the
+        // status. Exactly 8 bytes, as that firmware answers no other length. Not confirmed on hardware.
+        // (upgrade-electron 5b32f6e)
+        Entry {
+            channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
+            steps: vec![
+                m690_step(pad(&[0x05, 0x80], 8), |f, _, _| {
+                    if f.first() != Some(&0x05) || f.get(1) != Some(&0x80) {
+                        None
+                    } else if f.get(2) == Some(&1) {
+                        Some(Part::empty())
+                    } else {
+                        Some(OFFLINE)
+                    }
+                }),
+                m690_step(pad(&[0x05, 0x90], 8), redragon_power),
+            ],
+            ..Entry::new("Mouse on 1919:1919 receiver", "mouse", 0x1919, &[0x1919])
+        },
+        // Yealink BT51 Bluetooth dongle 6993:b204 (issue #459), as Yealink USB Connect 4.42.11.0 asks it
+        // (libyealinkusbsdk.dll GetBatery; read 2026-12-13). RC8 framing, 64-byte reports: C8 <channel << 3
+        // | scrambled << 2 | last << 1 | first> <length lo, packet index in the top 6 bits> <data>. The
+        // request is message 0x0231 on channel 2 (16-byte header, p4 = 2); the dongle acks it there and
+        // the headset's level comes as notification 0x000A on channel 7: 02 <dev id 4 bytes> <percent>
+        // <charge state, 1 = charging> ... Not confirmed on hardware. (upgrade-electron 5b32f6e)
+        Entry {
+            channel: Some(vec![Rule::page(0xff00)]),
+            steps: vec![Step::new(pad(&[0xc8, 0x13, 0x10, 0x00, 0x31, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02], 64), yealink_battery)
+                .with_timeout(2000)],
+            ..Entry::new("Yealink BT51 (headset)", "headset", 0x6993, &[0xb204])
         },
         // Jabra Link 390 (HeadsetControl PR #632, 2e51 on Windows) and Link 380 (PR #596, 24c7).
         Entry {
@@ -764,7 +942,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 54);
+        assert_eq!(mine.len(), 58);
         for e in &mine {
             for &p in &e.product_ids {
                 // an entry matched on its name (the MCHOSE V9 PRO) is looked for under that name
@@ -852,8 +1030,14 @@ mod tests {
             "SKN Ultra-Link 8K",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[52], "Lenovo Wireless VoIP Headset");
-        assert_eq!(names[53], "Logitech G321");
+        assert_eq!(names[56], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[57], "Logitech G321");
+        let x2 = names.iter().position(|n| *n == "Logitech G PRO X 2").unwrap();
+        assert_eq!(
+            names[x2 + 1..x2 + 6],
+            ["Dark Project ONIONITE 87 (2.4G)", "Maono PD100W", "Mouse on 1919:1919 receiver", "Yealink BT51 (headset)", "Jabra Link 390"],
+            "upgrade-electron 5b32f6e"
+        );
         let v9 = names.iter().position(|n| *n == "MCHOSE V9 PRO").unwrap();
         assert_eq!(names[v9 + 1..v9 + 3], ["ENDORFY Viro Wireless", "Logitech G633, G933"]);
         let g633 = names.iter().position(|n| *n == "Logitech G633, G933").unwrap();
@@ -868,7 +1052,7 @@ mod tests {
         assert_eq!(entry(0x1b1c, 0x0a62).family.as_deref(), Some("Corsair HS80 RGB, Virtuoso XT"));
         assert_eq!(entry(0x35bb, 0xa211).family.as_deref(), Some("HECATE G5 Max"));
         let kinds = |k: &str| mine.iter().filter(|e| e.kind == k).count();
-        assert_eq!((kinds("mouse"), kinds("headset")), (9, 43));
+        assert_eq!((kinds("mouse"), kinds("headset")), (10, 45)); // 5b32f6e: the 1919:1919 mouse, the Maono and the Yealink
         // a35445b: the Cetra Open right after the Delta II, the G522 right after the G325, as in table.js
         let after = |n: &str| names[names.iter().position(|x| *x == n).unwrap() + 1];
         assert_eq!(after("ASUS ROG Delta II, Pelta, Cetra SpeedNova"), "ASUS ROG Cetra Open Wireless");
@@ -1487,13 +1671,71 @@ mod tests {
         assert_eq!(&request(g325)[..11], &[0x50, 0x23, 0x0b, 0x00, 0x03, 0x1a, 0x00, 0x03, 0x00, 0x07, 0x0a]);
         assert_eq!(parse(g325, &frame(&[0x50, 0x23, 0x03, 0x00, 0x03, 0x1a])), None); // the acknowledgement
         assert_eq!(parse(g325, &frame(&[0x50, 0x23, 0x0b, 0x00, 0x03, 0x10, 0x00, 0x06, 0x00, 0x07, 0x0a, 0xb4, 72, 0x02])), Some(Part::new(72, true)));
-        let x2 = &entry(0x046d, 0x0af7).steps[0];
+        let x2 = &entry(0x046d, 0x0af7).fallback_steps.as_ref().unwrap()[0]; // the fixed index 4, now the fallback (#256)
         assert_eq!(&request(x2)[..10], &[0x51, 0x08, 0x00, 0x03, 0x1a, 0x00, 0x03, 0x00, 0x04, 0x0a]);
         assert_eq!(parse(x2, &frame(&[0x51, 0x0b, 0, 0, 0, 0, 0, 0, 0x04, 0, 75, 0, 0x00])), Some(Part::new(75, false)));
         assert_eq!(parse(x2, &frame(&[0x51, 0x05, 0, 0, 0, 0, 0x00])), Some(OFFLINE));
         assert_eq!(parse(x2, &frame(&[0x51, 0x03, 0, 0, 0, 0, 0])), None);
         let centurion = entry(0x046d, 0x0b21).channel.as_ref().unwrap()[0].clone();
         assert_eq!((centurion.usage_page, centurion.interface), (Some(0xffa0), Some(3)));
+    }
+
+    // test/check-1212.test.js '12-13 waiting issues: PRO X 2 lookup, ONIONITE, Maono, 1919, Yealink,
+    // Darmoshark, MAD G, ATK 8K, Rapoo 187b, K63' (the table parts in this run of entries)
+    #[test]
+    fn waiting_issues_12_13_pro_x_2_onionite_maono_1919_yealink() {
+        static MINE: std::sync::LazyLock<Vec<Entry>> = std::sync::LazyLock::new(entries);
+        let named = |v: u16, p: u16, product: &str| find_in(&MINE, &test_device(v, p, product, &[]));
+        let fr = |bytes: &[u8], n: usize| pad(bytes, n);
+        let with_battery = |i: i64| {
+            let mut p = Partial::default();
+            p.merge(&Fields::default().with_scratch("_battery", i));
+            p
+        };
+        // PRO X 2 (#256): battery feature index from Root.getFeature, then the battery at it
+        let x2 = &entry(0x046d, 0x0af7).steps;
+        assert_eq!(&request(&x2[0])[..12], &[0x51, 0x0a, 0x00, 0x03, 0x1a, 0x00, 0x05, 0x00, 0x00, 0x0a, 0x01, 0x04]);
+        assert_eq!(parse(&x2[0], &fr(&[0x51, 0x0a, 0x00, 0x03, 0x10, 0, 0, 0, 0x00, 0x0a, 0x06], 64)), Some(Fields::default().with_scratch("_battery", 6).into()));
+        assert_eq!(parse(&x2[0], &fr(&[0x51, 0x05, 0x00, 0x03, 0x00, 0x00, 0x00], 64)), Some(OFFLINE));
+        assert_eq!(parse(&x2[0], &fr(&[0x51, 0x0a, 0x00, 0x03, 0x10, 0, 0, 0, 0x00, 0x0a, 0x00], 64)), None, "no index");
+        let six = with_battery(6);
+        assert_eq!(&x2[1].request.build(&six).unwrap()[..10], &[0x51, 0x08, 0x00, 0x03, 0x1a, 0x00, 0x03, 0x00, 0x06, 0x0a]);
+        assert_eq!(x2[1].request.build(&Partial::default()), None, "skipped without an index");
+        assert_eq!((x2[1].parse)(&fr(&[0x51, 0x0b, 0x00, 0x03, 0x10, 0, 0, 0, 0x06, 0x0a, 81, 0, 0x01], 64), 0x0af7, &six), Some(Part::new(81, true)));
+        assert_eq!((x2[1].parse)(&fr(&[0x51, 0x0b, 0x00, 0x03, 0x10, 0, 0, 0, 0x04, 0x0a, 81, 0, 0x01], 64), 0x0af7, &six), None, "another index");
+        // ONIONITE 87 (#484): report 0 answer, level at byte 8; Red Square's report-7 framing still works
+        let onion = named(0x342d, 0xe411, "ONIONITE87_2.4G").expect("ONIONITE");
+        assert_eq!(onion.name, "Dark Project ONIONITE 87 (2.4G)");
+        assert_eq!(parse(&onion.steps[0], &fr(&[0x05, 0xa1, 0x01, 0x0a, 0x07, 0x8b, 0x0a, 0x05, 100], 32)), Some(Part::level(100)));
+        assert_eq!(parse(&onion.steps[0], &fr(&[0x07, 0x05, 0xa1, 0x01, 0x0a, 0x07, 0x8b, 0x0a, 0x05, 64], 33)), Some(Part::level(64)));
+        assert_eq!(parse(&onion.steps[0], &fr(&[0x05, 0xa1, 0x01, 0x0a, 0x07, 0x8b, 0x0a, 0x05, 0], 32)), None);
+        assert_eq!(&request(&onion.steps[0])[..7], &[0x00, 0x05, 0x01, 0x01, 0x0a, 0x07, 0x8b]);
+        assert_eq!(&request(&onion.fallback_steps.as_ref().unwrap()[0])[..7], &[0x07, 0x05, 0x01, 0x01, 0x0a, 0x07, 0x8b]);
+        assert!(onion.fallback_on_refusal);
+        assert!(named(0x342d, 0xe411, "RSQ_20055").is_none(), "Red Square's name is another entry's");
+        assert_eq!(crate::drivers::table::find(&test_device(0x342d, 0xe411, "RSQ_20055", &[])).unwrap().name, "Red Square Alumix TKL");
+        // Maono PD100W (#408)
+        let maono = named(0x352f, 0x0414, "").expect("Maono");
+        assert_eq!(&request(&maono.steps[0])[..9], &[0xc4, 0x09, 0x00, 0x00, 0x04, 0x42, 0x00, 0xed, 0xfe]);
+        assert_eq!(request(&maono.fallback_steps.as_ref().unwrap()[0]).len(), 65);
+        assert_eq!(parse(&maono.steps[0], &fr(&[0xc4, 0x0d, 0x00, 0x00, 0x04, 0x42, 0x00, 57, 0x00, 0x00, 0x00], 64)), Some(Part::level(57)));
+        assert_eq!(parse(&maono.steps[0], &fr(&[0xc4, 0x0d, 0x00, 0x00, 0x04, 0x42, 0x00, 0, 0x00], 64)), Some(OFFLINE));
+        assert_eq!(
+            parse(&maono.steps[0], &fr(&[0x00, 0xc4, 0x11, 0x00, 0x00, 0x04, 0x42, 0x00, 57, 0x00, 0x49, 0x00, 1, 0], 65)),
+            Some(Part::new(57, true)),
+            "00 C4 framing, and 0x0049 charging"
+        );
+        // 1919:1919 (#277)
+        let r1919 = named(0x1919, 0x1919, "").expect("1919");
+        assert_eq!(parse(&r1919.steps[0], &[0x05, 0x80, 0x00, 0, 0, 0, 0, 0]), Some(OFFLINE));
+        assert_eq!(parse(&r1919.steps[0], &[0x05, 0x80, 0x01, 0, 0, 0, 0, 0]), Some(Part::empty()));
+        assert_eq!(parse(&r1919.steps[1], &[0x05, 0x90, 0x11, 77, 0, 0, 0, 0]), Some(Part::new(77, false)));
+        assert_eq!((r1919.steps[1].via, r1919.steps[1].report_id, r1919.steps[1].length), (Via::Feature, 0x05, 8));
+        // Yealink BT51 (#459): channel-7 notification 0x000A
+        let yl = &named(0x6993, 0xb204, "").expect("Yealink").steps[0];
+        assert_eq!(&request(yl)[..13], &[0xc8, 0x13, 0x10, 0x00, 0x31, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02]);
+        assert_eq!(parse(yl, &fr(&[0xc8, 0x3b, 0x14, 0x00, 0x0a, 0x00, 0x10, 0x00, 0x02, 0x01, 0, 0, 0, 0x46, 0x00], 64)), Some(Part::new(70, false)));
+        assert_eq!(parse(yl, &fr(&[0xc8, 0x13, 0x10, 0x00, 0x31, 0x02], 64)), None, "the ack on channel 2");
     }
 
     // test/headsets-2026-11-27.test.js 'Jabra GN battery, Lenovo VoIP, Poly BT600 and JBL Quantum'

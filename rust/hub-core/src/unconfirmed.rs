@@ -67,6 +67,25 @@ pub const IDS: &[&str] = &[
     "258a:201b", // Glorious Model O 2 PRO 4K/8K cable (#423, sinowealth.js)
     "258a:201c", // Glorious Model D 2 PRO 4K/8K cable (#423, sinowealth.js)
     "258a:201d", // Glorious Series 2 PRO cable (#423, sinowealth.js)
+    "1ea7:0064", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
+    "1ea7:0066", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
+    "1ea7:0169", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
+    "32c2:0018", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
+    "32c2:0064", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
+    "32c2:0066", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
+    "145f:0326", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
+    "2b89:0043", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
+    "352f:0414", // Maono PD100W receiver (#408, Maono Link 4.8.3)
+    "1919:1919", // mouse receiver (#277, Redragon report-5 family)
+    "6993:b204", // Yealink BT51 (#459, Yealink USB Connect 4.42.11)
+    "1915:0725", // Darmoshark M5 Pro 8K receiver (#483, Darmoshark web driver)
+    "373b:100f", // FGG MADLIONS MAD G dongle (#492, FGG HUB)
+    "373b:1010", // FGG MADLIONS MAD G dongle (FGG HUB)
+    "373b:1242", // ATK A87 Ultra 2.4G (#341, ATK HUB BYKB SDK)
+    "373b:1244", // ATK A98 Ultra 2.4G (ATK HUB BYKB SDK)
+    "373b:1255", // ATK RS8 Neo 2.4G (ATK HUB BYKB SDK)
+    "24ae:187b", // Rapoo MT-series Telink receiver (#404, listen only)
+    "342d:e411", // GSKY 2.4G keyboard receiver (Red Square, ONIONITE 87 #484)
     "3537:0575", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
     "3537:101d", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
     "3537:102a", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
@@ -232,7 +251,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 130);
+        assert_eq!(IDS.len(), 149);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 

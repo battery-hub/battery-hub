@@ -28,6 +28,7 @@ pub mod turtle_beach;
 pub mod zowie;
 pub mod elecom;
 pub mod gearhub;
+pub mod hs6209;
 pub mod generic;
 pub mod hidpp;
 pub mod inspector;
@@ -97,6 +98,8 @@ pub static KNOWN: &[&dyn Driver] = &[
     &atk_serial::AtkSerial,
     &kraken_serial::KrakenSerial,
     &compx::Compx,
+    // ATK's 8K keyboard receivers (bytech-8k) share 373b with the Kysona mice (upgrade-electron 5b32f6e).
+    &bytech_8k::Bytech8k,
     &kysona::Kysona,
     &mchose::Mchose,
     &mchose_mouse::MchoseMouse,
@@ -109,7 +112,6 @@ pub static KNOWN: &[&dyn Driver] = &[
     &rapoo::Rapoo,
     &gearhub::Gearhub,
     &bytech::Bytech,
-    &bytech_8k::Bytech8k,
     &msi_gm41::MsiGm41,
     &bloody::Bloody,
     &darmoshark::Darmoshark,
@@ -118,6 +120,7 @@ pub static KNOWN: &[&dyn Driver] = &[
     &corsair_nxp::CorsairNxp,
     &atk_holtek::AtkHoltek,
     &rog_omni::RogOmni,
+    &hs6209::Hs6209,
     &tabled::Tabled,
     &audeze::Audeze,
     &barracuda_x::BarracudaX,
@@ -153,12 +156,35 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "atk-serial", "kraken-serial", "compx", "kysona", "mchose", "mchose-mouse", "sinowealth", "beken",
-                "bitmouse", "yjx", "cherry", "akko", "rapoo", "gearhub", "bytech", "bytech-8k", "msi-gm41", "bloody", "darmoshark", "zowie", "turtle-beach", "corsair-nxp", "atkHoltek", "rog-omni",
-                "tabled", "audeze", "barracuda-x", "logitech-f2", "pulse3d", "razer", "inzone", "inzone-serial", "playstation",
+                "atk-serial", "kraken-serial", "compx", "bytech-8k", "kysona", "mchose", "mchose-mouse", "sinowealth", "beken",
+                "bitmouse", "yjx", "cherry", "akko", "rapoo", "gearhub", "bytech", "msi-gm41", "bloody", "darmoshark", "zowie", "turtle-beach", "corsair-nxp", "atkHoltek", "rog-omni",
+                "hs6209", "tabled", "audeze", "barracuda-x", "logitech-f2", "pulse3d", "razer", "inzone", "inzone-serial", "playstation",
                 "nintendo", "controllers", "elecom", "hidpp"
             ]
         );
         assert_eq!(by_id("nope").id(), "generic");
+    }
+
+    // test/check-1212.test.js '12-13 waiting issues: ...' (the driver parts; the table parts are in
+    // table/devices3.rs) (upgrade-electron 5b32f6e)
+    #[test]
+    fn waiting_issues_12_13_darmoshark_mad_g_atk_8k_rapoo_187b_g_pro_2() {
+        use crate::device::test_device;
+        let id = |d: &LogicalDevice| detect(d).map(|x| x.id());
+        assert_eq!(table::find(&test_device(0x1915, 0x0725, "", &[])).unwrap().name, "Waizowl OGM 8K");
+        assert_eq!(id(&test_device(0x373b, 0x100f, "", &[(0xff10, 0x01)])), Some("atkHoltek"));
+        assert_eq!(id(&test_device(0x373b, 0x1010, "", &[(0xff10, 0x01)])), Some("atkHoltek"));
+        assert!(lightspeed::SINGLE_RECEIVER_PIDS.contains(&0xc543));
+        // ATK A87 Ultra 2.4G (#341): BY Tech keyboard SDK, before kysona takes 373b
+        for p in [0x1242, 0x1244, 0x1255] {
+            let d = test_device(0x373b, p, "", &[(0xff60, 0x61), (0xff02, 0x02), (0xff04, 0x02)]);
+            assert_eq!(id(&d), Some("bytech-8k"), "{p:04x}");
+        }
+        // Rapoo 187b (#404): heard on ff00:000e
+        assert_eq!(id(&test_device(0x24ae, 0x187b, "", &[(0xff00, 0x0e), (0xffef, 0x01)])), Some("rapoo"));
+        let ids = crate::unconfirmed::IDS;
+        for i in ["352f:0414", "1919:1919", "6993:b204", "1915:0725", "373b:100f", "373b:1242", "24ae:187b", "342d:e411"] {
+            assert!(ids.contains(&i), "{i}");
+        }
     }
 }

@@ -173,30 +173,6 @@ pub(super) fn entries() -> Vec<Entry> {
             })],
             ..Entry::new("GANSS GS3075T", "keyboard", 0x0c45, &[0xfefe])
         },
-        // 2.4G mice on the 1EA7 receiver (issues #48, #447, #457, #395): report B5 on 0xFFB5/0x0001, 8
-        // bytes. B5 05 makes the dongle send its registers as B5 05 <address> 04 ..; the heartbeat it
-        // sends on its own, B5 67 .., ends in the same byte as register 0x94's byte 6. TaskbarVitals
-        // took that byte for the percent, but it is a link flag: full status-page dumps of a Raigor III
-        // on 1ea7:0066 (ferloom issue #904) keep it at 0x40 from nearly empty to full and drop it to 00
-        // when the mouse is switched off, and #447's card stayed at 49 % for days. So the receiver
-        // tells only whether the mouse is on.
-        Entry {
-            channel: Some(vec![Rule::page(0xffb5).usage(0x01)]),
-            steps: vec![Step::new(vec![0xb5, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], |f, _, _| {
-                if f.len() < 8 || f[0] != 0xb5 {
-                    return None;
-                }
-                let link = if f[1] == 0x05 && f[2] == 0x94 {
-                    f[6]
-                } else if f[1] == 0x67 {
-                    f[7]
-                } else {
-                    return None;
-                };
-                Some(if link == 0 { OFFLINE } else { Part::fail("mouse gives no battery level over this receiver") })
-            })],
-            ..Entry::new("2.4G mouse (1EA7 receiver)", "mouse", 0x1ea7, &[0x0064, 0x0066])
-        },
         // ASUS ROG mice (see asus_mouse): the Gladius III AimPoint (issue #118) takes 12 07 unnumbered,
         // the ROG OMNI receiver (issues #86, #424) has its own driver, rog_omni.rs.
         Entry {
@@ -246,7 +222,10 @@ pub(super) fn entries() -> Vec<Entry> {
         Entry {
             channel: Some(vec![Rule::page(0xff0a).usage(0x01)]),
             steps: vec![Step::new(nordic_request(0x41, 222), nordic_battery)],
-            ..Entry::new("Waizowl OGM 8K", "mouse", 0x1915, &[0x0728, 0x0723])
+            // 0725 is the Darmoshark M5 Pro's "MOJI 8K NRF Dongle" (issue #483): Darmoshark's own web driver
+            // (darmoshark.cc, read 2026-12-13) lists it and reads it with this same getPower frame
+            // (upgrade-electron 5b32f6e).
+            ..Entry::new("Waizowl OGM 8K", "mouse", 0x1915, &[0x0728, 0x0723, 0x0725])
         },
         // Corsair Void Wireless v2 on its cable (1b1c:2a09, issue #106): wired Bragi devices answer as
         // the receiver target (OpenLinkHub, hs80rgbWU).
@@ -636,7 +615,6 @@ mod tests {
                 "Alienware Pro Wireless Keyboard",
                 "Red Square Alumix TKL",
                 "GANSS GS3075T",
-                "2.4G mouse (1EA7 receiver)",
                 "ASUS ROG Gladius III AimPoint",
                 "HUAWEI CD28-S (NearLink receiver)",
                 "MSI VERSA 300 Elite Wireless",
@@ -773,23 +751,6 @@ mod tests {
         assert_eq!((rsq.parse)(&pad(&[0x07, 0x05, 0xa1, 0x01, 0x0a, 0x07, 0x8b, 5, 2, 71], 33), 0xe411, &p()), Some(Part::level(71)));
         assert_eq!(get(0x342d, 0xe411, "RSQ_20055_2.4G").name, "Red Square Alumix TKL");
         assert!(entry(0x342d, 0xe411, "Some keyboard").is_none());
-    }
-
-    // test/protocols 'ROG Claymore II asks 12 01 and the 1EA7 receiver answers at register 0x94 or in its heartbeat'
-    #[test]
-    fn the_1ea7_receiver() {
-        let mouse = &get(0x1ea7, 0x0064, "").steps[0];
-        assert_eq!(req(mouse), [0xb5, 0x05, 0, 0, 0, 0, 0, 0]);
-        // The byte TaskbarVitals read is a link flag (#447: Raigor III dumps, 0x40 from empty to full).
-        let no_level = Some(Part::fail("mouse gives no battery level over this receiver"));
-        assert_eq!((mouse.parse)(&[0xb5, 0x05, 0x94, 0x04, 0xff, 0x09, 0x40, 0x38], 0x0064, &p()), no_level);
-        assert_eq!((mouse.parse)(&[0xb5, 0x67, 0x8e, 0x38, 0x89, 0xff, 0x09, 0x40], 0x0064, &p()), no_level);
-        assert_eq!((mouse.parse)(&[0xb5, 0x67, 0x8e, 0x38, 0x89, 0xff, 0x09, 0x00], 0x0064, &p()), Some(OFFLINE));
-        assert_eq!((mouse.parse)(&[0xb5, 0x05, 0x94, 0x04, 0, 0, 0, 0], 0x0066, &p()), Some(OFFLINE));
-        assert_eq!((mouse.parse)(&[0xb5, 0x05, 0x93, 0x04, 0, 0, 63, 0], 0x0064, &p()), None);
-        assert_eq!((mouse.parse)(&[0xb5, 0x67, 1], 0x0064, &p()), None);
-        assert_eq!((mouse.parse)(&[0xb4, 0x67, 0, 0, 0, 0, 0, 0x40], 0x0064, &p()), None);
-        assert_eq!(get(0x1ea7, 0x0066, "").name, "2.4G mouse (1EA7 receiver)");
     }
 
     // test/research-1210.test.js 'HECATE G3 Max (#453), ENDORFY Viro (#401), HUAWEI CD28-S (#319), MSI

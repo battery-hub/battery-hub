@@ -23,6 +23,11 @@ use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
 const VENDOR: u16 = 0x372e;
 const PRODUCTS: [u16; 1] = [0x106c];
+/// ATK's 8K keyboard receivers, which ATK HUB 3.2.35 reads with this BY Tech keyboard SDK
+/// ("wireless8K", ff60:0061; issue #341): A87 Ultra 373b:1242, A98 Ultra 1244, RS8 Neo 1255. Not
+/// confirmed on hardware. (upgrade-electron 5b32f6e)
+const ATK: u16 = 0x373b;
+const ATK_8K: [u16; 3] = [0x1242, 0x1244, 0x1255];
 const REPORT: u8 = 0x09;
 const SIZE: usize = 20;
 const ACK_WAIT: Duration = Duration::from_millis(150);
@@ -239,7 +244,8 @@ impl Driver for Bytech8k {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        d.vendor_id == VENDOR && PRODUCTS.contains(&d.product_id) && channel_of(d).is_some()
+        ((d.vendor_id == VENDOR && PRODUCTS.contains(&d.product_id)) || (d.vendor_id == ATK && ATK_8K.contains(&d.product_id)))
+            && channel_of(d).is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {

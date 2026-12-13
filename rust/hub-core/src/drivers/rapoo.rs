@@ -47,9 +47,13 @@ const VENDOR: u16 = 0x24ae;
 /// 1906 (issue #446, 69 %). The layout and the charging byte are from Wireless-Device-Battery-Monitor
 /// (rapoo_v700.rs, captured live on a V700DIY-75, receiver 1907). Rapoo's web driver was not
 /// reachable here. Nothing is written. The built-in read is not confirmed on hardware.
-const PRODUCTS: [u16; 10] = [0x1413, 0x1417, 0x14a1, 0x14a9, 0x4613, 0x46a1, 0x186a, 0x1205, 0x1905, 0x1906];
+const PRODUCTS: [u16; 11] = [0x1413, 0x1417, 0x14a1, 0x14a9, 0x4613, 0x46a1, 0x186a, 0x1205, 0x1905, 0x1906, 0x187b];
 /// rapoo.js `LISTEN_ONLY`: receivers that get no unlock, only listened to.
-const LISTEN_ONLY: [u16; 4] = [0x186a, 0x1205, 0x1905, 0x1906];
+/// 187b (issue #404) isn't in Rapoo's AHUB list, but its collections are those of the listed MT-series
+/// Telink receivers (1870-1876, 186c: ff00:000e control, ffef update), and AHUB only listens there for
+/// BB B0. It has no ff00:0002, so it is heard on ff00:000e, and nothing is written to it. Not
+/// confirmed. (upgrade-electron 5b32f6e)
+const LISTEN_ONLY: [u16; 5] = [0x186a, 0x1205, 0x1905, 0x1906, 0x187b];
 pub const UNLOCK: [u8; 33] = {
     let mut u = [0u8; 33];
     u[0] = 0x06;
@@ -61,13 +65,13 @@ const TIMEOUT: Duration = Duration::from_millis(4000);
 /// The VT3 MAX (1417, issue #285) sends report 7 only every 6-10 s while idle, as
 /// Wireless-Device-Battery-Monitor measured on one (rapoo.rs, issue #424 there), so it is heard
 /// longer. 186a: one frame in three ~10 s scan windows; 1905/1906: ~5 s.
-const SLOW_PUSHERS: [u16; 4] = [0x1417, 0x186a, 0x1905, 0x1906];
+const SLOW_PUSHERS: [u16; 5] = [0x1417, 0x186a, 0x1905, 0x1906, 0x187b];
 const SLOW_TIMEOUT: Duration = Duration::from_millis(10500);
 /// rapoo.js `RARE_PUSHERS`: the MT760PRO (186a) sends its level only now and then (issue #413: one
 /// frame while it was switched off and on during a scan, nothing for minutes on the card), and
 /// nothing asks it for one: Rapoo's own web driver only listens too (read 2026-12-09). Until it
 /// sends one, the card waits instead of failing.
-const RARE_PUSHERS: [u16; 1] = [0x186a];
+const RARE_PUSHERS: [u16; 2] = [0x186a, 0x187b];
 /// What a rare pusher says when nothing came: "waiting ..." is an expected failure (diagnostics),
 /// so the card keeps its last level.
 const WAITING: &str = "waiting for the mouse to send its level";
@@ -76,8 +80,17 @@ const READ_SLICE_MS: i32 = 100;
 
 pub struct Rapoo;
 
+/// Receivers with no ff00:0002, heard on their ff00:000e control collection.
+const STATUS_ON_CONTROL: [u16; 1] = [0x187b];
+
 fn status_channel(d: &LogicalDevice) -> Option<&Channel> {
-    d.channels.iter().find(|c| c.usage_page == 0xff00 && c.usage == 0x02)
+    d.channels.iter().find(|c| c.usage_page == 0xff00 && c.usage == 0x02).or_else(|| {
+        if STATUS_ON_CONTROL.contains(&d.product_id) {
+            d.channels.iter().find(|c| c.usage_page == 0xff00 && c.usage == 0x0e)
+        } else {
+            None
+        }
+    })
 }
 
 fn command_channel(d: &LogicalDevice) -> Option<&Channel> {
@@ -286,7 +299,8 @@ mod tests {
     // test/check-1209.test.js 'Rapoo MT760PRO 186a: no frame yet means waiting, not a failure (#413)'
     #[test]
     fn mt760pro_with_no_frame_yet_is_waiting_not_a_failure() {
-        assert_eq!(RARE_PUSHERS, [0x186a]);
+        assert_eq!(RARE_PUSHERS[0], 0x186a);
+        assert!(RARE_PUSHERS.contains(&0x187b), "187b waits too (#404)");
         assert!(crate::diagnostics::is_expected_failure(WAITING, false));
         assert!(!crate::diagnostics::is_expected_failure("mouse is not answering", false));
     }

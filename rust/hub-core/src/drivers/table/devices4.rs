@@ -32,7 +32,7 @@ fn jbl_level() -> Step {
 /// battery, 10 with the USB cable in (Redragon's own software, ReadPower: nUsbConnect). Full on the
 /// cable isn't charging. JS `redragonPower`: a frame cut right before the percent reads undefined
 /// there, which passes every check and gives `{ capacity: undefined, charging: false }`.
-fn redragon_power(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+pub(super) fn redragon_power(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     if f.len() < 3 || f[0] != 0x05 || f[1] != 0x90 || (f[2] != 0x10 && f[2] != 0x11) {
         return None;
     }
@@ -125,7 +125,7 @@ fn atk_evision_power(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<P
 }
 
 /// The Redragon M690 PRO's feature report 5 (8 bytes), sent then read back.
-fn m690_step(request: Vec<u8>, parse: impl Fn(&[u8], u16, &Partial) -> Option<Part> + Send + Sync + 'static) -> Step {
+pub(super) fn m690_step(request: Vec<u8>, parse: impl Fn(&[u8], u16, &Partial) -> Option<Part> + Send + Sync + 'static) -> Step {
     Step::feature(0x05, 8, parse).with_request(request).with_wait(30).with_tries(3)
 }
 

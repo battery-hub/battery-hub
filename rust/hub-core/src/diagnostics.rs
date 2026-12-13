@@ -13,8 +13,8 @@ pub static TURNED_OFF_IN_SETTINGS: LazyLock<Regex> = LazyLock::new(|| Regex::new
 pub static NEEDS_PYTHON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^needs Python").unwrap());
 /// diagnostics.js NO_ANSWER.
 pub static NO_ANSWER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)timeout|timed out|not answering").unwrap());
-/// diagnostics.js NO_LEVEL: the device answers but its receiver doesn't pass a level on (the 1EA7
-/// receiver, NuPhy's U1 dongle).
+/// diagnostics.js NO_LEVEL: the device answers but its receiver doesn't pass a level on (NuPhy's
+/// U1 dongle).
 pub static NO_LEVEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" no battery level ").unwrap());
 /// diagnostics.js OFF_OR_ASLEEP.
 pub static OFF_OR_ASLEEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bis (off|not answering)$").unwrap());

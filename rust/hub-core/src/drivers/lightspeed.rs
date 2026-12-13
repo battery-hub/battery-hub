@@ -22,7 +22,8 @@ pub const RECEIVER_PIDS: [u16; 1] = [0xc547];
 /// Lightspeed receivers that hold one device (Linux's hid-logitech-dj lists c539 and c53f as its
 /// gaming receivers). They aren't split: the receiver's card is that one device, so it can ask the
 /// device which unit it is (see hidpp identify), and its cable card joins it (issue #243, G903).
-pub const SINGLE_RECEIVER_PIDS: [u16; 2] = [0xc539, 0xc53f];
+/// c543: the G PRO 2 LIGHTSPEED's receiver (Linux hid-logitech-dj, #489; upgrade-electron 5b32f6e).
+pub const SINGLE_RECEIVER_PIDS: [u16; 3] = [0xc539, 0xc53f, 0xc543];
 
 /// lightspeed.js `isSingleReceiver`.
 pub fn is_single_receiver(device: &LogicalDevice) -> bool {
