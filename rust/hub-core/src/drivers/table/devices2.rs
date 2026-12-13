@@ -491,8 +491,9 @@ pub(super) fn entries() -> Vec<Entry> {
                     None
                 } else if f[18] == 0xff {
                     Some(Part::charging(true))
-                } else if (1..=100).contains(&f[18]) {
-                    Some(Part::new(f[18], false))
+                } else if f[18] >= 1 {
+                    // above 100 shows as 100, as GameSir Connect does (upgrade-electron a89926b)
+                    Some(Part::new(f[18].min(100), false))
                 } else {
                     None
                 }
@@ -1350,6 +1351,23 @@ mod tests {
         let lite = test_device(0x3537, 0x1040, "XBOX 360 For Windows", &[(0xff7a, 1)]);
         assert!(crate::drivers::table::find(&lite).is_none());
         assert!(!crate::unconfirmed::IDS.contains(&"3537:1040"));
+    }
+
+    // upgrade-electron a89926b: a Nova 2 Lite level above 100 shows as 100, as GameSir Connect does;
+    // 0xFF is still charging
+    #[test]
+    fn gamesir_nova_2_lite_caps_a_level_above_100() {
+        let nova = entries().into_iter().find(|e| e.name == "GameSir Nova 2 Lite").unwrap();
+        let at = |b: u8| {
+            let mut f = vec![0u8; 64];
+            f[0] = 0x01;
+            f[18] = b;
+            (nova.steps[0].parse)(&f, 0x1098, &Default::default())
+        };
+        assert_eq!(at(104), Some(Part::new(100, false)));
+        assert_eq!(at(77), Some(Part::new(77, false)));
+        assert_eq!(at(0xff), Some(Part::charging(true)));
+        assert_eq!(at(0), None);
     }
 
     // test/check-1212.test.js 'BEITONG BTP-KP70A dongle 20bc:5130: iControl 02 15 base info, the owner's 84 % (#458)'

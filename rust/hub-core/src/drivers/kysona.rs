@@ -216,6 +216,17 @@ pub(crate) fn matches(d: &LogicalDevice) -> bool {
 /// (TENTHS_RECEIVERS). At 100 the mouse is full: it keeps saying "charging" while on its cable, so
 /// that is read as done.
 pub fn parse_frame(arr: &[u8], tenths: bool) -> Option<Reading> {
+    parse_frame_with(arr, tenths, false)
+}
+
+/// DAREU: Compx receivers of DAREU mice (vendor 260d), whose own ALL IN ONE app (1.5.8.26,
+/// PageDeviceInfoJm.BatteryCallback) draws a charging bolt for state 2 as well (#392).
+/// (upgrade-electron a89926b)
+const DAREU: u16 = 0x260d;
+
+/// JS `parseFrame(arr, tenths, twoCharges)`: `two_charges` counts state 2 of an 08 04 frame as
+/// charging too (DAREU).
+pub fn parse_frame_with(arr: &[u8], tenths: bool, two_charges: bool) -> Option<Reading> {
     if arr.get(1) != Some(&0x04) {
         return None;
     }
@@ -229,8 +240,8 @@ pub fn parse_frame(arr: &[u8], tenths: bool) -> Option<Reading> {
             capacity *= 10;
         }
         // charging only when byte 7 is 1, as ATK/VXE's own hub reads it (COMPX GetBatteryLevel,
-        // Jr.charging)
-        let charging = capacity < 100 && arr.get(7) == Some(&1);
+        // Jr.charging); DAREU's own app also when it is 2
+        let charging = capacity < 100 && (arr.get(7) == Some(&1) || (two_charges && arr.get(7) == Some(&2)));
         // JS `(arr[8] << 8) | arr[9]`: a missing byte counts as 0
         let byte = |i: usize| u32::from(arr.get(i).copied().unwrap_or(0));
         return Some(Reading::new(capacity, charging).with_voltage((byte(8) << 8) | byte(9)));
@@ -351,9 +362,10 @@ pub(crate) fn read_mouse(io: &mut impl HidIo, d: &LogicalDevice) -> Res<Reading>
     // so a device report shows where it failed.
     let answers = answer_channel(d);
     let tenths = reads_tenths(d);
+    let two_charges = d.vendor_id == DAREU;
     let mut failures: Vec<(&Channel, String)> = Vec::new();
     for (i, channel) in channels.iter().enumerate() {
-        match read_from(io, channel, if i == 0 { answers } else { None }, tenths) {
+        match read_from(io, channel, if i == 0 { answers } else { None }, tenths, two_charges) {
             Ok(reading) if uses_voltage(d) => return Ok(pulsar_reading(reading)),
             Ok(reading) => return Ok(reading),
             Err(e) if refused(&e) => failures.push((channel, e)),
@@ -366,17 +378,17 @@ pub(crate) fn read_mouse(io: &mut impl HidIo, d: &LogicalDevice) -> Res<Reading>
     Err(failures.iter().map(|(c, e)| format!("{} {e}", channel_name(c))).collect::<Vec<_>>().join("; "))
 }
 
-fn read_from(io: &mut impl HidIo, channel: &Channel, answers: Option<&Channel>, tenths: bool) -> Res<Reading> {
+fn read_from(io: &mut impl HidIo, channel: &Channel, answers: Option<&Channel>, tenths: bool, two_charges: bool) -> Res<Reading> {
     let path = channel.path.as_c_str();
     if let Some(answers) = answers {
         if path_known(&SPLIT, path) {
-            return read_split(io, channel, answers, tenths);
+            return read_split(io, channel, answers, tenths, two_charges);
         }
     }
     if path_known(&FEATURE_ONLY, path) {
-        return read_by_feature(io, channel, tenths);
+        return read_by_feature(io, channel, tenths, two_charges);
     }
-    let e = match read_by_input(io, channel, tenths) {
+    let e = match read_by_input(io, channel, tenths, two_charges) {
         Ok(reading) => return Ok(reading),
         Err(e) => e,
     };
@@ -384,7 +396,7 @@ fn read_from(io: &mut impl HidIo, channel: &Channel, answers: Option<&Channel>, 
         return Err(e);
     }
     if let Some(answers) = answers {
-        match read_split(io, channel, answers, tenths) {
+        match read_split(io, channel, answers, tenths, two_charges) {
             Ok(reading) => {
                 remember_path(&SPLIT, path);
                 return Ok(reading);
@@ -394,7 +406,7 @@ fn read_from(io: &mut impl HidIo, channel: &Channel, answers: Option<&Channel>, 
         }
     }
     remember_path(&FEATURE_ONLY, path);
-    match read_by_feature(io, channel, tenths) {
+    match read_by_feature(io, channel, tenths, two_charges) {
         Ok(reading) => Ok(reading),
         Err(feature_error) if feature_error == ASLEEP => Err(feature_error),
         // Not a feature-only receiver either: report what went wrong both ways.
@@ -417,9 +429,9 @@ fn ask_by_feature(io: &mut impl HidIo, path: &CStr, request: &[u8; FRAME_LENGTH]
     Ok(Vec::new())
 }
 
-fn read_by_feature(io: &mut impl HidIo, channel: &Channel, tenths: bool) -> Res<Reading> {
+fn read_by_feature(io: &mut impl HidIo, channel: &Channel, tenths: bool, two_charges: bool) -> Res<Reading> {
     let path = channel.path.as_c_str();
-    let result = ask_by_feature_until_answered(io, path, tenths);
+    let result = ask_by_feature_until_answered(io, path, tenths, two_charges);
     if let Err(e) = &result {
         if e != ASLEEP {
             forget_path(&FEATURE_ONLY, path);
@@ -428,7 +440,7 @@ fn read_by_feature(io: &mut impl HidIo, channel: &Channel, tenths: bool) -> Res<
     result
 }
 
-fn ask_by_feature_until_answered(io: &mut impl HidIo, path: &CStr, tenths: bool) -> Res<Reading> {
+fn ask_by_feature_until_answered(io: &mut impl HidIo, path: &CStr, tenths: bool, two_charges: bool) -> Res<Reading> {
     io.acquire(path)?;
     let deadline = Instant::now() + RESPONSE_TIMEOUT;
     let mut off_in_a_row = 0;
@@ -441,7 +453,7 @@ fn ask_by_feature_until_answered(io: &mut impl HidIo, path: &CStr, tenths: bool)
             }
         } else {
             off_in_a_row = 0;
-            if let Some(reading) = parse_frame(&ask_by_feature(io, path, &BATTERY_REQUEST)?, tenths) {
+            if let Some(reading) = parse_frame_with(&ask_by_feature(io, path, &BATTERY_REQUEST)?, tenths, two_charges) {
                 return Ok(reading);
             }
         }
@@ -451,7 +463,7 @@ fn ask_by_feature_until_answered(io: &mut impl HidIo, path: &CStr, tenths: bool)
 }
 
 /// The Redragon split (see SPLIT): ask on the command collection, read the answer on `answers`.
-fn read_split(io: &mut impl HidIo, channel: &Channel, answers: &Channel, tenths: bool) -> Res<Reading> {
+fn read_split(io: &mut impl HidIo, channel: &Channel, answers: &Channel, tenths: bool, two_charges: bool) -> Res<Reading> {
     let out = channel.path.as_c_str();
     let input = answers.path.as_c_str();
     io.acquire(out)?;
@@ -471,7 +483,7 @@ fn read_split(io: &mut impl HidIo, channel: &Channel, answers: &Channel, tenths:
             next_poke = Instant::now() + REPOKE;
         }
         let frame = io.read(input, READ_SLICE_MS)?;
-        if let Some(reading) = parse_frame(&frame, tenths) {
+        if let Some(reading) = parse_frame_with(&frame, tenths, two_charges) {
             return Ok(reading);
         }
         match parse_status(&frame) {
@@ -509,7 +521,7 @@ fn split_send(io: &mut impl HidIo, out: &CStr, request: &[u8], by_write: &mut bo
 /// "connected" for a mouse that is asleep or off (seen on a VXE R1 Pro), so the status question
 /// goes on until the battery answers. A receiver that never answers it gets the battery request
 /// anyway.
-fn read_by_input(io: &mut impl HidIo, channel: &Channel, tenths: bool) -> Res<Reading> {
+fn read_by_input(io: &mut impl HidIo, channel: &Channel, tenths: bool, two_charges: bool) -> Res<Reading> {
     let path = channel.path.as_c_str();
     io.acquire(path)?;
     io.read_queued(path)?; // a late reply to an old request is stale
@@ -529,7 +541,7 @@ fn read_by_input(io: &mut impl HidIo, channel: &Channel, tenths: bool) -> Res<Re
             next_poke = Instant::now() + REPOKE;
         }
         let frame = io.read(path, READ_SLICE_MS)?;
-        if let Some(reading) = parse_frame(&frame, tenths) {
+        if let Some(reading) = parse_frame_with(&frame, tenths, two_charges) {
             return Ok(reading);
         }
         match parse_status(&frame) {
@@ -867,6 +879,25 @@ mod tests {
 
     // test/check-1212.test.js 'Redragon King Pro 4K receivers use the voltage table, other 3554 ids keep
     // the mouse's byte (#432)'
+    // test/check-1212.test.js 'DAREU Compx receivers: charging state 2 is charging too, other makers only 1
+    // (#392)' (upgrade-electron a89926b)
+    #[test]
+    fn dareu_compx_receivers_charging_state_2_is_charging_too_other_makers_only_1() {
+        let f = [0x08, 0x04, 0, 0, 0, 0, 60, 2, 0x0f, 0xa0];
+        assert_eq!(parse_frame(&f, false).unwrap().charging, Some(false));
+        assert_eq!(parse_frame_with(&f, false, true).unwrap().charging, Some(true));
+        assert_eq!(parse_frame(&[0x08, 0x04, 0, 0, 0, 0, 60, 1, 0, 0], false).unwrap().charging, Some(true));
+        assert_eq!(parse_frame_with(&[0x08, 0x04, 0, 0, 0, 0, 100, 2, 0, 0], false, true).unwrap().charging, Some(false), "full");
+        // a whole read: DAREU's receiver gets state 2 as charging, another maker's doesn't
+        let mut fake = Fake::default();
+        let dareu = device(0x260d, 0x1175, &[(0xff02, 2, "dareu-2")]);
+        script(&mut fake, "dareu-2", vec![vec![], status_on(), reply(60, 2)]);
+        assert_eq!(read_mouse(&mut fake, &dareu).unwrap().charging, Some(true));
+        let vxe = device(0x3554, 0xf58c, &[(0xff02, 2, "vxe-2")]);
+        script(&mut fake, "vxe-2", vec![vec![], status_on(), reply(60, 2)]);
+        assert_eq!(read_mouse(&mut fake, &vxe).unwrap().charging, Some(false));
+    }
+
     #[test]
     fn king_pro_4k_receivers_use_the_voltage_table_other_3554_ids_keep_the_mouses_byte() {
         let d = |v, p| device(v, p, &[(0xff02, 2, "kp-a"), (0xff04, 2, "kp-b")]);

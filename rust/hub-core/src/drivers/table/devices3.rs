@@ -68,6 +68,24 @@ fn maono_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part>
 }
 
 /// The Yealink BT51's notification 0x000A on channel 7 (see its entry).
+/// table.js `GENESIS_STEPS` / `genesisZircon`: Genesis' own Zircon 660 Pro software (v1.0, its
+/// WillGetBatteryThread): answer 05 24 FA 48, bytes 4-5 the battery raw (little-endian, x990/240 =
+/// mV), byte 6 charging; 4-6 all zero is "MOUSE OFF". The level is its 10 % table, the steps the app
+/// shows. (upgrade-electron 00483c3)
+const GENESIS_STEPS: [(u32, u8); 9] = [(4200, 100), (4100, 90), (4000, 80), (3900, 70), (3800, 60), (3700, 50), (3500, 40), (3400, 30), (3200, 20)];
+
+fn genesis_zircon(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    if f.len() < 7 || f[3] != 0x48 {
+        return None;
+    }
+    if f[4] == 0 && f[5] == 0 && f[6] == 0 {
+        return Some(OFFLINE);
+    }
+    let mv = (u32::from(f[5]) << 8 | u32::from(f[4])) * 990 / 240;
+    let capacity = GENESIS_STEPS.iter().find(|(v, _)| mv >= *v).map_or(10, |(_, c)| *c);
+    Some(Part::new(capacity, f[6] != 0))
+}
+
 /// table.js `melgeekBattery`: MelGeek Hive's 256 protocol: 10 60 answers and F0 B0 pushes, after
 /// the report id when there is one. Byte 9 the link (8 USB), byte 10 the level (1-100); in the long
 /// form (length byte over 19) bytes 15-16 the current, above 0 while charging. (upgrade-electron 519c66b)
@@ -854,6 +872,15 @@ pub(super) fn entries() -> Vec<Entry> {
                 .with_timeout(1700)],
             ..Entry::new("MelGeek keyboard (MG-Dongle)", "keyboard", 0x0416, &[0xe324])
         },
+        // Genesis Zircon 660 Pro on its 2.4G dongle 331a:502e (issue #485), as Genesis' own Zircon 660 Pro
+        // software asks it: output report 5, 33 bytes, 05 24 FA 48, on the collection with no usage on
+        // page 01 (the app's ini names 502e and the cable 5031, where it just shows 100 %). Not
+        // confirmed on hardware yet. (upgrade-electron 00483c3)
+        Entry {
+            channel: Some(vec![Rule::page(0x01).no_usage(), Rule::page(0x01).usage(0)]),
+            steps: vec![Step::new(pad(&[0x05, 0x24, 0xfa, 0x48], 33), genesis_zircon)],
+            ..Entry::new("Genesis Zircon 660 Pro", "mouse", 0x331a, &[0x502e])
+        },
         // Jabra Link 390 (HeadsetControl PR #632, 2e51 on Windows) and Link 380 (PR #596, 24c7).
         Entry {
             channel: Some(vec![Rule::page(0xff00).usage(0x05)]),
@@ -977,7 +1004,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 60);
+        assert_eq!(mine.len(), 61);
         for e in &mine {
             for &p in &e.product_ids {
                 // an entry matched on its name (the MCHOSE V9 PRO) is looked for under that name
@@ -1066,13 +1093,13 @@ mod tests {
             "Keychron Link-KM",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[58], "Lenovo Wireless VoIP Headset");
-        assert_eq!(names[59], "Logitech G321");
+        assert_eq!(names[59], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[60], "Logitech G321");
         let x2 = names.iter().position(|n| *n == "Logitech G PRO X 2").unwrap();
         assert_eq!(
-            names[x2 + 1..x2 + 7],
-            ["Dark Project ONIONITE 87 (2.4G)", "Maono PD100W", "Mouse on 1919:1919 receiver", "Yealink BT51 (headset)", "MelGeek keyboard (MG-Dongle)", "Jabra Link 390"],
-            "upgrade-electron 5b32f6e, 519c66b"
+            names[x2 + 1..x2 + 8],
+            ["Dark Project ONIONITE 87 (2.4G)", "Maono PD100W", "Mouse on 1919:1919 receiver", "Yealink BT51 (headset)", "MelGeek keyboard (MG-Dongle)", "Genesis Zircon 660 Pro", "Jabra Link 390"],
+            "upgrade-electron 5b32f6e, 519c66b, 00483c3"
         );
         let v9 = names.iter().position(|n| *n == "MCHOSE V9 PRO").unwrap();
         assert_eq!(names[v9 + 1..v9 + 3], ["ENDORFY Viro Wireless", "Logitech G633, G933"]);
@@ -1088,7 +1115,7 @@ mod tests {
         assert_eq!(entry(0x1b1c, 0x0a62).family.as_deref(), Some("Corsair HS80 RGB, Virtuoso XT"));
         assert_eq!(entry(0x35bb, 0xa211).family.as_deref(), Some("HECATE G5 Max"));
         let kinds = |k: &str| mine.iter().filter(|e| e.kind == k).count();
-        assert_eq!((kinds("mouse"), kinds("headset")), (11, 45)); // 5b32f6e: the 1919:1919 mouse, the Maono and the Yealink; b3f42d5: Keychron Link-KM
+        assert_eq!((kinds("mouse"), kinds("headset")), (12, 45)); // 5b32f6e: the 1919:1919 mouse, the Maono and the Yealink; b3f42d5: Keychron Link-KM; 00483c3: Genesis
         // a35445b: the Cetra Open right after the Delta II, the G522 right after the G325, as in table.js
         let after = |n: &str| names[names.iter().position(|x| *x == n).unwrap() + 1];
         assert_eq!(after("ASUS ROG Delta II, Pelta, Cetra SpeedNova"), "ASUS ROG Cetra Open Wireless");
@@ -1772,6 +1799,29 @@ mod tests {
         assert_eq!(&request(yl)[..13], &[0xc8, 0x13, 0x10, 0x00, 0x31, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02]);
         assert_eq!(parse(yl, &fr(&[0xc8, 0x3b, 0x14, 0x00, 0x0a, 0x00, 0x10, 0x00, 0x02, 0x01, 0, 0, 0, 0x46, 0x00], 64)), Some(Part::new(70, false)));
         assert_eq!(parse(yl, &fr(&[0xc8, 0x13, 0x10, 0x00, 0x31, 0x02], 64)), None, "the ack on channel 2");
+    }
+
+    // test/check-1212.test.js 'Genesis Zircon 660 Pro: Genesis software 05 24 FA 48, voltage in 10 % steps (#485)'
+    #[test]
+    fn genesis_zircon_660_pro_genesis_software_05_24_fa_48_voltage_in_10_percent_steps() {
+        let e = entry(0x331a, 0x502e);
+        let step = &e.steps[0];
+        assert_eq!(request(step).len(), 33);
+        assert_eq!(request(step)[..4], [0x05, 0x24, 0xfa, 0x48]);
+        // raw 1000 -> 4125 mV -> 90 %
+        assert_eq!(parse(step, &[0x05, 0x24, 0xfa, 0x48, 0xe8, 0x03, 0x00]), Some(Part::new(90, false)));
+        assert_eq!(parse(step, &[0x05, 0x24, 0xfa, 0x48, 0xe8, 0x03, 0x01]), Some(Part::new(90, true)));
+        assert_eq!(parse(step, &[0x05, 0x24, 0xfa, 0x48, 0x00, 0x00, 0x00]), Some(OFFLINE));
+        assert_eq!(parse(step, &[0x05, 0x24, 0xfa, 0x49, 0xe8, 0x03, 0x00]), None); // a DPI/profile frame
+        assert_eq!(parse(step, &[0x05, 0x24, 0xfa, 0x48, 0x40, 0x03, 0x00]), Some(Part::new(30, false))); // 832 -> 3432 mV
+        assert_eq!(parse(step, &[0x05, 0x24, 0xfa, 0x48, 0x00, 0x03, 0x00]), Some(Part::new(10, false))); // 768 -> 3168 mV
+        assert_eq!(parse(step, &[0x05, 0x24, 0xfa, 0x48, 0xe8, 0x03]), None, "too short");
+        let rules = e.channel.as_ref().unwrap();
+        assert_eq!((rules[0].usage_page, rules[0].usage, rules[1].usage), (Some(0x01), crate::drivers::table::UsageRule::Absent, crate::drivers::table::UsageRule::Is(0)));
+        // windows gives the no-usage collection usage 0, so both rules take it, as in the JS
+        let d = test_device(0x331a, 0x502e, "", &[(0x01, 0), (0x01, 2), (0xff00, 1)]);
+        let pages: Vec<(u16, u16)> = channels_for(&d, e.channel.as_deref()).iter().map(|c| (c.usage_page, c.usage)).collect();
+        assert_eq!(pages, [(0x01, 0)]);
     }
 
     // test/check-1212.test.js 'MelGeek MG-Dongle: Hive's 10 60, level at byte 10 after the header (#441)'
