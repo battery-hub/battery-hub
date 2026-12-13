@@ -32,6 +32,7 @@ pub mod generic;
 pub mod hidpp;
 pub mod inspector;
 pub mod inzone;
+pub mod inzone_serial;
 pub mod kraken_serial;
 pub mod kysona;
 pub mod lightspeed;
@@ -124,6 +125,7 @@ pub static KNOWN: &[&dyn Driver] = &[
     &pulse3d::Pulse3d,
     &razer::Razer,
     &inzone::Inzone,
+    &inzone_serial::InzoneSerial,
     &playstation::PlayStation,
     &nintendo::Nintendo,
     &controllers::Controllers,
@@ -153,7 +155,7 @@ mod tests {
             [
                 "atk-serial", "kraken-serial", "compx", "kysona", "mchose", "mchose-mouse", "sinowealth", "beken",
                 "bitmouse", "yjx", "cherry", "akko", "rapoo", "gearhub", "bytech", "bytech-8k", "msi-gm41", "bloody", "darmoshark", "zowie", "turtle-beach", "corsair-nxp", "atkHoltek", "rog-omni",
-                "tabled", "audeze", "barracuda-x", "logitech-f2", "pulse3d", "razer", "inzone", "playstation",
+                "tabled", "audeze", "barracuda-x", "logitech-f2", "pulse3d", "razer", "inzone", "inzone-serial", "playstation",
                 "nintendo", "controllers", "elecom", "hidpp"
             ]
         );

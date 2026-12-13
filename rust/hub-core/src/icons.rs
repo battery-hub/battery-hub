@@ -7,7 +7,7 @@ pub const TRAY_KINDS: [&str; 9] = ["mouse", "keyboard", "headset", "controller",
 /// icons.js `iconFor(product, driverId)`.
 pub fn icon_for(product: &str, driver_id: &str) -> &'static str {
     let p = product.to_lowercase();
-    if matches!(driver_id, "mchose" | "audeze" | "inzone")
+    if matches!(driver_id, "mchose" | "audeze" | "inzone" | "inzone-serial")
         || p.contains("headset")
         || p.contains("headphone")
         || p.contains("earbud")

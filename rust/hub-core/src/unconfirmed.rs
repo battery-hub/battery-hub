@@ -35,7 +35,6 @@ pub const IDS: &[&str] = &[
     "10f5:5004", // Turtle Beach Burst II Air receiver (README, CHANGELOG, turtle-beach.js)
     "1532:052c", // Razer Kraken V3 Pro
     "1532:0536", // Razer Barracuda X (2021) 2.4 GHz dongle (README, CHANGELOG, table.js)
-    "1532:0550", // Razer Barracuda X (2022) dongles, own request (CHANGELOG 'not confirmed here yet', barracuda-x.js; unsure, README lists it plain)
     "1532:0552", // Razer Barracuda X (2022) dongles, own request (CHANGELOG 'not confirmed here yet', barracuda-x.js; unsure, README lists it plain)
     "19f5:1030", // NuPhy Node 75 / Node 100 cable id (README, CHANGELOG, table.js)
     "19f5:1031", // NuPhy Node 75 / Node 100 cable id (README, CHANGELOG, table.js)
@@ -228,7 +227,8 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 126);
+        assert_eq!(IDS.len(), 125);
+        assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 
     // upgrade-electron 4b74364 (2026-12-12): the first VT9 PRO 4K's receiver is asked about; the AULA
