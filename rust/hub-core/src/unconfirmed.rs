@@ -96,6 +96,8 @@ pub const IDS: &[&str] = &[
     "0416:e324", // MelGeek MG-Dongle (#441, MelGeek Hive 10 60)
     "331a:502e", // Genesis Zircon 660 Pro 2.4G (#485, Genesis' own software)
     "373e:0084", // LunaFury TYPE33 8K receiver (#422, mouse.lunafury.games getBatPer)
+    "260d:0037", // DAREU TG keyboard receiver (#434, ALL IN ONE)
+    "260d:1131", // DAREU TG mouse receiver (#434, ALL IN ONE)
     "3537:0575", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
     "3537:101d", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
     "3537:102a", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
@@ -261,7 +263,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 159);
+        assert_eq!(IDS.len(), 161);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 

@@ -43,19 +43,24 @@ pub(super) fn redragon_power(f: &[u8], _product_id: u16, _reading: &Partial) -> 
     }
 }
 
-/// table.js `dareuTgBattery`: DAREU's TG firmware reply (tgdevice.js): a 65-byte read or one whose
-/// first byte has no low nibble starts with the report id, which is dropped; then byte 0's low nibble
-/// 2 = ok, [6] status (1 or 2 charging), [7] level.
+/// table.js `dareuTgBattery`: DAREU's TG firmware reply (tgdevice.js; ALL IN ONE 1.5.8.26
+/// TgUsbHidDevice.GetBatteryStatus/CmdProcess): a 65-byte read, or one starting with report id 0x0A
+/// or a byte with no low nibble, has the report id first, which is dropped. Then byte 0's low nibble
+/// 2 = ok, the echo 07 80 at [2]-[3], [6] status (1 charging, 2 fast charging), [7] the level, [8] the
+/// maximum; the app drops a level or maximum over 100. (upgrade-electron 285a9fa)
 fn dareu_tg_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
-    let g = if f.len() == 65 || (!f.is_empty() && f[0] & 0x0f == 0) { &f[1..] } else { f };
-    if g.len() < 8 || g[0] & 0x0f != 2 {
+    let g = if f.len() == 65 || (!f.is_empty() && (f[0] == 0x0a || f[0] & 0x0f == 0)) { &f[1..] } else { f };
+    if g.len() < 9 || g[0] & 0x0f != 2 || g[2] != 0x07 || g[3] != 0x80 {
+        return None;
+    }
+    if g[7] > 100 || g[8] > 100 {
         return None;
     }
     let charging = g[6] == 1 || g[6] == 2;
     if g[7] == 0 {
         return Some(if charging { Part::charging(true) } else { OFFLINE });
     }
-    Some(Part::new(g[7].min(100), charging))
+    Some(Part::new(g[7], charging))
 }
 
 /// table.js `akkoData`: Akko's 2.4G keyboard receiver (the Akko entry): feature report 0 comes back
@@ -258,17 +263,25 @@ pub(super) fn entries() -> Vec<Entry> {
             ],
             ..Entry::new("ATK A9 PRO MAX (Hechi)", "mouse", 0x373b, &[0x1147, 0x1148, 0x1196])
         },
-        // DAREU's "USB 2.4G Receiver" 260D:0042 (issue #434, thought to be an EK75 Pro's), as DAREU's own
-        // web driver reads the keyboard behind it (dr.dareu.com, read 2026-12-09: products/0042 = Type 2
-        // dongle, FwType 0 -> TgDongleHidDevice; tgdevice.js GetBatteryStatus). FwType 0 uses feature
-        // report 0 (64 bytes) on the 0x000C/0x0001 collection: <target> 03 07 80, the target 0x10 for the
-        // first slot (DAREU's default). A reply is valid when its first byte's low nibble is 2; then [6]
-        // status (1 or 2 charging), [7] the level in percent. DAREU strips a leading report-id byte first.
-        // Not confirmed on hardware.
+        // DAREU's TG receivers with report id 0: "USB 2.4G Receiver" 260D:0042 (issue #434; EK75, EK75
+        // PRO, A80, COOL 98) and 0037 (Z82 PRO, EK87 PRO, EK81 MAX, EK106 PRO, DK108 PRO, Z68, A98, EK98
+        // PRO, FK98, DK87 PRO, EK21, FLEX 75), as DAREU's own software reads the keyboard behind them: the
+        // ALL IN ONE app 1.5.8.26 (TgUsbHidDevice.GetBatteryStatus, read 2026-12-14) and the web driver
+        // (dr.dareu.com tgdevice.js). Feature report 0, 65 bytes, on the 0x000C/0x0001 collection:
+        // <target> 04 07 80, the target 0x10 for the first slot. The app sends 04 as the length, the web
+        // driver 03; both read the same 4-byte answer. Not confirmed on hardware. (upgrade-electron 285a9fa)
         Entry {
             channel: Some(vec![Rule::page(0x000c).usage(0x01)]),
-            steps: vec![Step::feature(0x00, 65, dareu_tg_battery).with_request(pad(&[0x00, 0x10, 0x03, 0x07, 0x80], 65)).with_wait(50).with_tries(6)],
-            ..Entry::new("DAREU 2.4G receiver (TG)", "keyboard", 0x260d, &[0x0042])
+            steps: vec![Step::feature(0x00, 65, dareu_tg_battery).with_request(pad(&[0x00, 0x10, 0x04, 0x07, 0x80], 65)).with_wait(50).with_tries(6)],
+            ..Entry::new("DAREU 2.4G receiver (TG)", "keyboard", 0x260d, &[0x0042, 0x0037])
+        },
+        // DAREU's TG mouse receiver 260D:1131 (A980 PRO, A980 PRO MAX, A950 AIR on TG firmware), read the
+        // same way with report id 0x0A (ALL IN ONE get_ReportId and the web driver's FwType 1). Not
+        // confirmed on hardware. (upgrade-electron 285a9fa)
+        Entry {
+            channel: Some(vec![Rule::page(0x000c).usage(0x01)]),
+            steps: vec![Step::feature(0x0a, 65, dareu_tg_battery).with_request(pad(&[0x0a, 0x10, 0x04, 0x07, 0x80], 65)).with_wait(50).with_tries(6)],
+            ..Entry::new("DAREU 2.4G mouse receiver (TG)", "mouse", 0x260d, &[0x1131])
         },
         // Akko's "2.4G Wireless Keyboard" receiver 25A7:2420 (issue #456), as Akko's own web driver reads it
         // (web.akkogear.com, read 2026-12-10: filter {type "DeviceYZW", 9639/9248, usage page 1, usage 6}, class
@@ -815,7 +828,7 @@ mod tests {
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 76] = [
+    const NAMES: [&str; 77] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
@@ -823,6 +836,7 @@ mod tests {
         "SteelSeries Apex Pro TKL Wireless (cable)",
         "ATK A9 PRO MAX (Hechi)",
         "DAREU 2.4G receiver (TG)",
+        "DAREU 2.4G mouse receiver (TG)",
         "Akko 2.4G receiver",
         "ATK YOGO 75 PRO (dongle)",
         "KRUX Drox (dongle)",
@@ -1509,7 +1523,7 @@ mod tests {
         assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
         let step = &dareu.steps[0];
         assert_eq!((step.via, step.report_id, step.length, step.wait_ms, step.tries), (Via::Feature, 0x00, 65, Some(50), Some(6)));
-        assert_eq!(req(step)[..5], [0x00, 0x10, 0x03, 0x07, 0x80]);
+        assert_eq!(req(step)[..5], [0x00, 0x10, 0x04, 0x07, 0x80]); // ALL IN ONE 1.5.8.26 sends 04
         assert_eq!(req(step).len(), 65);
         let reply = |status: u8, level: u8| {
             let mut f = vec![0u8; 65];
@@ -1527,13 +1541,48 @@ mod tests {
         let mut bad = reply(0, 87);
         bad[1] = 0x11;
         assert_eq!(p(step, &bad), None);
-        // edges: status 2 charges too, level 0 while charging has no level, above 100 is capped, and a
-        // reply without its report id (first byte's low nibble 2) is read as it is
+        // edges: status 2 charges too, level 0 while charging has no level, above 100 is dropped
+        // (285a9fa: ALL IN ONE drops it; it was capped), and a reply without its report id (first
+        // byte's low nibble 2) is read as it is
         assert_eq!(p(step, &reply(2, 50)), Some(Part::new(50, true)));
         assert_eq!(p(step, &reply(1, 0)), Some(Part::charging(true)));
-        assert_eq!(p(step, &reply(0, 150)), Some(Part::new(100, false)));
+        assert_eq!(p(step, &reply(0, 150)), None);
         assert_eq!(p(step, &reply(0, 87)[1..]), Some(Part::new(87, false)));
         assert_eq!(p(step, &reply(0, 87)[1..8]), None, "short");
         assert!(crate::unconfirmed::IDS.contains(&"260d:0042"));
+    }
+
+    // test/check-1212.test.js 'DAREU TG receivers 0037 and 1131 (report id 0A), echo and range checks (#434)'
+    #[test]
+    fn dareu_tg_receivers_0037_and_1131_report_id_0a_echo_and_range_checks() {
+        let find = |pid| crate::drivers::table::find(&test_device(0x260d, pid, "", &[])).unwrap();
+        assert_eq!(find(0x0037).name, "DAREU 2.4G receiver (TG)");
+        let mouse = find(0x1131);
+        assert_eq!((mouse.name.as_str(), mouse.kind), ("DAREU 2.4G mouse receiver (TG)", "mouse"));
+        let m = &mouse.steps[0];
+        assert_eq!(req(m)[..5], [0x0a, 0x10, 0x04, 0x07, 0x80]);
+        assert_eq!((m.via, m.report_id, m.length, m.wait_ms, m.tries), (Via::Feature, 0x0a, 65, Some(50), Some(6)));
+        let reply = |id: u8, status: u8, level: u8, max: u8| {
+            let mut f = vec![0u8; 65];
+            f[0] = id;
+            f[1] = 0x12;
+            f[2] = 4;
+            f[3] = 7;
+            f[4] = 0x80;
+            f[7] = status;
+            f[8] = level;
+            f[9] = max;
+            f
+        };
+        assert_eq!(p(m, &reply(0x0a, 2, 55, 100)), Some(Part::new(55, true)));
+        assert_eq!(p(m, &reply(0x0a, 0, 55, 100)[..64]), Some(Part::new(55, false)), "64 bytes, id 0A first");
+        assert_eq!(p(m, &reply(0x0a, 0, 120, 100)), None);
+        assert_eq!(p(m, &reply(0x0a, 0, 55, 200)), None);
+        let mut no_echo = reply(0x0a, 0, 55, 100);
+        no_echo[3] = 0x08;
+        assert_eq!(p(m, &no_echo), None);
+        for id in ["260d:0037", "260d:1131"] {
+            assert!(crate::unconfirmed::IDS.contains(&id), "{id}");
+        }
     }
 }
