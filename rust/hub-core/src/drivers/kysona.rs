@@ -300,6 +300,16 @@ pub(crate) fn read_battery(io: &mut impl HidIo, d: &LogicalDevice) -> Res<Readin
 /// charging). The configurator also nudges 0 and 15 up by one. The mouse's own byte is kept when no
 /// voltage came. (upgrade-electron 0e59ab3)
 const PULSAR: u16 = 0x3710;
+/// Redragon's King Pro 4K (M916-PRO-4K) software (v1.0.0.4, its HIDUsb.dll and Cfg BatteryParam; read
+/// 2026-12-13, issue #432) works the level out from the voltage with this same table and the same
+/// steps, for its receivers 3554:f54c / f54f and the mouse on its cable f54d. Exact ids: 3554 is also
+/// VXE's. (upgrade-electron b3f42d5)
+const VOLTAGE_LEVEL: [(u16, u16); 3] = [(0x3554, 0xf54c), (0x3554, 0xf54f), (0x3554, 0xf54d)];
+
+/// kysona.js `usesVoltage`: the level comes from the voltage table.
+pub fn uses_voltage(d: &LogicalDevice) -> bool {
+    d.vendor_id == PULSAR || VOLTAGE_LEVEL.contains(&(d.vendor_id, d.product_id))
+}
 const PULSAR_MV: [u32; 21] =
     [3050, 3420, 3480, 3540, 3600, 3660, 3720, 3760, 3800, 3840, 3880, 3920, 3940, 3960, 3980, 4000, 4020, 4040, 4060, 4080, 4110];
 
@@ -344,7 +354,7 @@ pub(crate) fn read_mouse(io: &mut impl HidIo, d: &LogicalDevice) -> Res<Reading>
     let mut failures: Vec<(&Channel, String)> = Vec::new();
     for (i, channel) in channels.iter().enumerate() {
         match read_from(io, channel, if i == 0 { answers } else { None }, tenths) {
-            Ok(reading) if d.vendor_id == PULSAR => return Ok(pulsar_reading(reading)),
+            Ok(reading) if uses_voltage(d) => return Ok(pulsar_reading(reading)),
             Ok(reading) => return Ok(reading),
             Err(e) if refused(&e) => failures.push((channel, e)),
             Err(e) => return Err(e),
@@ -853,6 +863,23 @@ mod tests {
         assert_eq!(pulsar_level(Some(3450), false), Some(8));
         assert_eq!(pulsar_level(Some(3540), false), Some(16));
         assert_eq!(pulsar_level(Some(3600), false), Some(20));
+    }
+
+    // test/check-1212.test.js 'Redragon King Pro 4K receivers use the voltage table, other 3554 ids keep
+    // the mouse's byte (#432)'
+    #[test]
+    fn king_pro_4k_receivers_use_the_voltage_table_other_3554_ids_keep_the_mouses_byte() {
+        let d = |v, p| device(v, p, &[(0xff02, 2, "kp-a"), (0xff04, 2, "kp-b")]);
+        assert!(uses_voltage(&d(0x3554, 0xf54f)));
+        assert!(uses_voltage(&d(0x3554, 0xf54c)));
+        assert!(uses_voltage(&d(0x3554, 0xf54d)));
+        assert!(uses_voltage(&d(0x3710, 0x5406)));
+        assert!(!uses_voltage(&d(0x3554, 0xf58c)));
+        assert_eq!(detected(&d(0x3554, 0xf54f)), Some("kysona"));
+        let mut fake = Fake::default();
+        let king = device(0x3554, 0xf54f, &[(0xff02, 2, "k-king")]);
+        script(&mut fake, "k-king", vec![vec![], status_on(), reply(88, 0)]);
+        assert_eq!(read_mouse(&mut fake, &king).unwrap().capacity, 75, "4000 mV");
     }
 
     #[test]

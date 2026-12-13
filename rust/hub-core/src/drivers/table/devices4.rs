@@ -97,6 +97,19 @@ fn pmo_reply(f: &[u8], cmd: u8) -> bool {
     f.len() >= 9 && f[0] == 0xaa && f[1] == cmd && f[7] == 0x55
 }
 
+/// table.js `PMO_STEPS` (KRUX Drox, PMO's 2.4G receiver): start AA 10, battery status AA 30 with length
+/// 0x18, stop AA 11. PMOHub's battery status is {battery: min(100, t[8]), charging: t[9]}
+/// (upgrade-electron b3f42d5).
+fn pmo_steps() -> Vec<Step> {
+    vec![
+        Step::new(pad(&[0x00, 0xaa, 0x10, 0, 0, 0], 33), |f, _, _| pmo_reply(f, 0x10).then(Part::empty)),
+        Step::new(pad(&[0x00, 0xaa, 0x30, 0, 0, 0x18], 33), |f, _, _| {
+            (pmo_reply(f, 0x30) && f[8] >= 1).then(|| Part::new(f[8].min(100), f.len() > 9 && f[9] > 0))
+        }),
+        Step::no_reply(pad(&[0x00, 0xaa, 0x11, 0, 0, 0], 33), 30),
+    ]
+}
+
 /// table.js `atkEvisionStart`: the start (AA 10) reply; an error means the keyboard isn't there.
 fn atk_evision_start(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     if !atk_evision_reply(f, 0x01) {
@@ -297,14 +310,36 @@ pub(super) fn entries() -> Vec<Entry> {
         // start the keyboard answers 0F. Not confirmed on hardware.
         Entry {
             channel: Some(vec![Rule::page(0xff60).usage(0x61)]),
-            steps: vec![
-                Step::new(pad(&[0x00, 0xaa, 0x10, 0, 0, 0], 33), |f, _, _| pmo_reply(f, 0x10).then(Part::empty)),
-                Step::new(pad(&[0x00, 0xaa, 0x30, 0, 0, 0x18], 33), |f, _, _| {
-                    (pmo_reply(f, 0x30) && f[8] >= 1).then(|| Part::level(f[8].min(100)))
-                }),
-                Step::no_reply(pad(&[0x00, 0xaa, 0x11, 0, 0, 0], 33), 30),
-            ],
+            steps: pmo_steps(),
             ..Entry::new("KRUX Drox (dongle)", "keyboard", 0x3299, &[0x2736])
+        },
+        // PMO's shared 2.4G receiver 36b0:3002 (Aurora 80, PMO P75, WAVE 75, PMO 80; issue #342): PMOHub
+        // 2.1.11 (pmohub.cn, read 2026-12-13) lists it as RECEIVER_24G and reads it with these same AA
+        // frames on 0xFF60/0x61. Not confirmed on hardware. (upgrade-electron b3f42d5)
+        Entry {
+            channel: Some(vec![Rule::page(0xff60).usage(0x61)]),
+            steps: pmo_steps(),
+            ..Entry::new("PMO keyboard (2.4G receiver)", "keyboard", 0x36b0, &[0x3002])
+        },
+        // A Keychron mouse behind the Keychron Link 3434:d030 (issue #72). Keychron's Launcher
+        // (launcher.keychron.com, read 2026-12-13) talks to it through the Link's "bridge" collection
+        // 0x008C/0x0001 with its 1K mouse protocol: feature report 0x51 06 (20 data bytes), 200 ms, then
+        // GetFeature 0x51: 06 <version 2> <vid 2> <pid 2> .. <mode at 10> <level at 11> <state at 12,
+        // non-zero charging>. Keychron keyboards on the Link have no battery command (Keychron's QMK
+        // firmware), so they give no reading. Not confirmed on hardware. (upgrade-electron b3f42d5)
+        Entry {
+            channel: Some(vec![Rule::page(0x008c).usage(0x0001)]),
+            steps: vec![Step::feature(0x51, 21, |f, _, _| {
+                if f.len() < 13 || f[0] != 0x51 || f[1] != 0x06 || !(1..=100).contains(&f[11]) {
+                    None
+                } else {
+                    Some(Part::new(f[11], f[12] & 3 != 0))
+                }
+            })
+            .with_request(pad(&[0x51, 0x06], 21))
+            .with_wait(200)
+            .with_tries(4)],
+            ..Entry::new("Keychron mouse (Keychron Link)", "mouse", 0x3434, &[0xd030])
         },
         // ATK "Waizowl" mice (ATK's web hub, class Qr; vendor driver decoded, not hardware-confirmed):
         // report 2, 0E 81 01 = get control data; byte 5 the level, 6 the state (1 charging, 2 asleep or
@@ -780,7 +815,7 @@ mod tests {
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 74] = [
+    const NAMES: [&str; 76] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
@@ -791,6 +826,8 @@ mod tests {
         "Akko 2.4G receiver",
         "ATK YOGO 75 PRO (dongle)",
         "KRUX Drox (dongle)",
+        "PMO keyboard (2.4G receiver)",
+        "Keychron mouse (Keychron Link)",
         "ATK Duckbill ELITE (Waizowl)",
         "MCHOSE A5 V3, A7 V3, K7 V2, R7 Ultra, V7 Pro, G3 V3",
         "VGN Dragonfly F1 V2 Extreme, Falcon3 Extreme",
@@ -1283,6 +1320,44 @@ mod tests {
         }
     }
 
+    // test/check-1212.test.js 'Keychron Link mouse bridge (#72), Link-KM (#342) and the PMO 2.4G receiver
+    // (#342)' (upgrade-electron b3f42d5)
+    #[test]
+    fn keychron_link_mouse_bridge_link_km_and_the_pmo_receiver() {
+        let find = |v, pid| crate::drivers::table::find(&test_device(v, pid, "", &[])).unwrap();
+        let link = &find(0x3434, 0xd030).steps[0];
+        assert_eq!((link.via, link.report_id, link.length, link.wait_ms, link.tries), (Via::Feature, 0x51, 21, Some(200), Some(4)));
+        assert_eq!(req(link), pad(&[0x51, 0x06], 21));
+        let mut f = vec![0u8; 21];
+        f[0] = 0x51;
+        f[1] = 0x06;
+        f[11] = 63;
+        f[12] = 1;
+        assert_eq!(p(link, &f), Some(Part::new(63, true)));
+        f[12] = 0;
+        assert_eq!(p(link, &f), Some(Part::new(63, false)));
+        f[11] = 0;
+        assert_eq!(p(link, &f), None);
+        assert_eq!(find(0x3434, 0xd030).kind, "mouse");
+        assert_eq!(find(0x362d, 0xd107).name, "Keychron Link-KM");
+        assert_eq!(find(0x362d, 0xd108).name, "Keychron Link-KM");
+        let pmo = find(0x36b0, 0x3002);
+        let mut r = vec![0u8; 32];
+        r[0] = 0xaa;
+        r[1] = 0x30;
+        r[7] = 0x55;
+        r[8] = 36;
+        r[9] = 1;
+        assert_eq!(p(&pmo.steps[1], &r), Some(Part::new(36, true)));
+        // the KRUX Drox has the same steps
+        let krux = find(0x3299, 0x2736);
+        assert_eq!(krux.steps.len(), pmo.steps.len());
+        for (a, b) in krux.steps.iter().zip(&pmo.steps) {
+            assert_eq!((req(a), a.no_reply, a.wait_ms), (req(b), b.no_reply, b.wait_ms));
+        }
+        assert_eq!(p(&krux.steps[1], &r), Some(Part::new(36, true)));
+    }
+
     // test/research-1210.test.js 'Ninjutso receivers: report 6 on 0xFF01, 0xFF00 or 0xFF02, online check
     // first (#379)'
     #[test]
@@ -1315,8 +1390,8 @@ mod tests {
         let reply = |cmd: u8, status: u8, level: u8| [0xaa, cmd, 0, 0, 0x18, 0, 0, status, level, 0];
         assert_eq!(p(start, &reply(0x10, 0x55, 0)), Some(Part::empty()));
         assert_eq!(p(start, &reply(0x10, 0x0f, 0)), None);
-        assert_eq!(p(power, &reply(0x30, 0x55, 78)), Some(Part::level(78)));
-        assert_eq!(p(power, &reply(0x30, 0x55, 150)), Some(Part::level(100)));
+        assert_eq!(p(power, &reply(0x30, 0x55, 78)), Some(Part::new(78, false)));
+        assert_eq!(p(power, &reply(0x30, 0x55, 150)), Some(Part::new(100, false)));
         assert_eq!(p(power, &reply(0x30, 0x55, 0)), None);
         assert_eq!(p(power, &reply(0x30, 0x0f, 78)), None);
         assert_eq!(p(power, &reply(0x30, 0x55, 78)[..8]), None); // too short

@@ -91,6 +91,10 @@ fn yealink_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Par
 const ULTRA_LINK: &[(u16, &str, &[u16])] = &[
     (0x3434, "Keychron Ultra-Link 8K", &[0xd028]),
     (0x362d, "SKN Ultra-Link 8K", &[0xd028]),
+    // Keychron's Wireless Link-KM 362d:d107 (Type A, issue #342) / d108 (Type C): the Launcher always uses
+    // this 8K mouse protocol when 0xFFC1/0x0001 is there (read 2026-12-13). Not confirmed on hardware.
+    // (upgrade-electron b3f42d5)
+    (0x362d, "Keychron Link-KM", &[0xd107, 0xd108]),
     (
         0x391d,
         "VGN (Keychron platform)",
@@ -942,7 +946,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 58);
+        assert_eq!(mine.len(), 59);
         for e in &mine {
             for &p in &e.product_ids {
                 // an entry matched on its name (the MCHOSE V9 PRO) is looked for under that name
@@ -1013,7 +1017,7 @@ mod tests {
     fn entries_keep_the_js_order_and_fields() {
         let mine = entries();
         let names: Vec<&str> = mine.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(&names[..15], &[
+        assert_eq!(&names[..16], &[
             "HECATE G5 Max",
             "HECATE G5 Max (dock base)",
             "HECATE G5 MAX v2",
@@ -1028,10 +1032,11 @@ mod tests {
             "AJAZZ AJ159 NearLink (cable)",
             "Keychron Ultra-Link 8K",
             "SKN Ultra-Link 8K",
+            "Keychron Link-KM",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[56], "Lenovo Wireless VoIP Headset");
-        assert_eq!(names[57], "Logitech G321");
+        assert_eq!(names[57], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[58], "Logitech G321");
         let x2 = names.iter().position(|n| *n == "Logitech G PRO X 2").unwrap();
         assert_eq!(
             names[x2 + 1..x2 + 6],
@@ -1052,7 +1057,7 @@ mod tests {
         assert_eq!(entry(0x1b1c, 0x0a62).family.as_deref(), Some("Corsair HS80 RGB, Virtuoso XT"));
         assert_eq!(entry(0x35bb, 0xa211).family.as_deref(), Some("HECATE G5 Max"));
         let kinds = |k: &str| mine.iter().filter(|e| e.kind == k).count();
-        assert_eq!((kinds("mouse"), kinds("headset")), (10, 45)); // 5b32f6e: the 1919:1919 mouse, the Maono and the Yealink
+        assert_eq!((kinds("mouse"), kinds("headset")), (11, 45)); // 5b32f6e: the 1919:1919 mouse, the Maono and the Yealink; b3f42d5: Keychron Link-KM
         // a35445b: the Cetra Open right after the Delta II, the G522 right after the G325, as in table.js
         let after = |n: &str| names[names.iter().position(|x| *x == n).unwrap() + 1];
         assert_eq!(after("ASUS ROG Delta II, Pelta, Cetra SpeedNova"), "ASUS ROG Cetra Open Wireless");

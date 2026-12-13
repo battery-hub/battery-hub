@@ -86,6 +86,13 @@ pub const IDS: &[&str] = &[
     "373b:1255", // ATK RS8 Neo 2.4G (ATK HUB BYKB SDK)
     "24ae:187b", // Rapoo MT-series Telink receiver (#404, listen only)
     "342d:e411", // GSKY 2.4G keyboard receiver (Red Square, ONIONITE 87 #484)
+    "36b0:3002", // PMO 2.4G receiver (#342, PMOHub 2.1.11)
+    "3434:d030", // Keychron mouse on the Keychron Link (#72, Keychron Launcher)
+    "362d:d107", // Keychron Link-KM Type A (#342)
+    "362d:d108", // Keychron Link-KM Type C
+    "3554:f54c", // Redragon King Pro 4K (#432, Redragon's own software: level from the voltage)
+    "3554:f54f", // Redragon King Pro 4K (#432, Redragon's own software: level from the voltage)
+    "3554:f54d", // Redragon King Pro 4K (#432, Redragon's own software: level from the voltage)
     "3537:0575", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
     "3537:101d", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
     "3537:102a", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
@@ -251,7 +258,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 149);
+        assert_eq!(IDS.len(), 156);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 
