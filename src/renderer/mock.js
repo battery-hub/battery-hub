@@ -23,6 +23,12 @@ if (!window.batteryHub) {
       lastReading: { capacity: 95, charging: false, voltageMv: 4080 },
       history: mkHist(sampleWeek()),
     },
+    'dock': {
+      id: 'dock', product: 'Razer Mouse Dock Pro', manufacturer: 'Razer',
+      driverId: 'razer', online: true, lastReadingAt: now - 8000,
+      lastReading: { capacity: 82, charging: true, model: 'Basilisk V3 Pro' },
+      history: mkHist([[1, 74, 1], [0.5, 78, 1], [0, 82, 1]]),
+    },
     'headset': {
       id: 'headset', product: 'MCHOSE V9 Turbo+', manufacturer: 'C-Media Electronics Inc',
       driverId: 'mchose', online: true, lastReadingAt: now - 12000,

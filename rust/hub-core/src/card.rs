@@ -182,7 +182,8 @@ pub fn reading_from_value(v: &Value) -> Option<Reading> {
     let charging = o.get("charging").and_then(Value::as_bool);
     let voltage_mv = o.get("voltageMv").and_then(Value::as_f64).map(|f| f.max(0.0) as u32);
     let parts = o.get("parts").and_then(|p| serde_json::from_value(p.clone()).ok());
-    Some(Reading { capacity: capacity.round().clamp(0.0, 100.0) as u8, charging, voltage_mv, parts })
+    let model = o.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()).map(crate::Model::new);
+    Some(Reading { capacity: capacity.round().clamp(0.0, 100.0) as u8, charging, voltage_mv, parts, model })
 }
 
 fn de_links<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Link>, D::Error> {

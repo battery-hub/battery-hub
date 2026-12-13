@@ -312,7 +312,7 @@ pub fn run_steps<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, entry: &En
         }
     }
     let capacity = reading.capacity.ok_or_else(|| "waiting for device to report".to_string())?;
-    Ok(Reading { capacity, charging: reading.charging, voltage_mv: reading.voltage_mv, parts: None })
+    Ok(Reading { capacity, charging: reading.charging, voltage_mv: reading.voltage_mv, parts: None, model: None })
 }
 
 /// tabled.js `readChannel`: the steps, then the fallback steps when they got no answer at all

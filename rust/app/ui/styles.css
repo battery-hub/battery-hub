@@ -362,6 +362,20 @@ button { font: inherit; color: inherit; }
 }
 .device-estimate { margin-top: 18px; }
 .device-estimate:empty { display: none; }
+/* The device behind a dock (the Razer Mouse Dock Pro's docked mouse, #336; upgrade-electron
+   e726285): one muted line 2 px under the name, the status 6 below it. The card stays one height,
+   so the rows of cards stay even: the 10 px it adds come out of the card's bottom padding, which
+   leaves the ring and the name level with the cards beside it. */
+.device-model {
+  font-size: 12px; line-height: 14px; color: var(--color-text-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.card-info > .device-model { grid-row: 2; grid-column: 1; align-self: start; margin-top: 2px; max-width: min(100%, 208px); }
+.card-info:has(> .device-model:not([hidden])) { grid-template-rows: 20px 22px 34px; row-gap: 0; }
+.card-info:has(> .device-model:not([hidden])) > .device-sub,
+.card-info:has(> .device-model:not([hidden])) > .device-estimate,
+.card-info:has(> .device-model:not([hidden])) > .charge-pill { grid-row: 3; }
+.device-card:has(.device-model:not([hidden])) { padding-bottom: 14px; }
 /* With no "~time left" under it, a long status ("Can't read this device. Click for help") may take
    both lines of the status area instead of being cut. */
 .device-card:not(.charging) .card-info:has(.device-estimate:empty) > .device-sub {
@@ -804,6 +818,11 @@ body.density-compact .device-type-icon { display: none; }
 body.density-compact .device-name { font-size: 13px; line-height: 18px; }
 body.density-compact .card-title { height: 18px; }
 body.density-compact .device-sub { font-size: 11px; }
+/* Compact shows no "~time left", so the status row needs one line (21, the badge's 20): the model
+   line fits in the same height and the padding stays. */
+body.density-compact .device-model { font-size: 11px; line-height: 13px; }
+body.density-compact .card-info:has(> .device-model:not([hidden])) { grid-template-rows: 18px 19px 21px; }
+body.density-compact .device-card:has(.device-model:not([hidden])) { padding-bottom: var(--space-lg); }
 body.density-compact .device-estimate { display: none; }
 
 .spinner { width: 16px; height: 16px; border: 2px solid var(--color-control); border-top-color: var(--color-text); border-radius: 50%; animation: spin 0.7s linear infinite; display: inline-block; vertical-align: middle; }

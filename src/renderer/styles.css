@@ -430,6 +430,11 @@ html, body {
   border: 1px solid var(--accent); background: var(--hover-fill);
   outline: none;
 }
+.device-model {
+  font-size: 11.5px; color: var(--text-secondary); margin-top: 4px; line-height: 1.3;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.device-model[hidden] { display: none; }
 .device-sub { font-size: 11.5px; color: var(--text-secondary); margin-top: 8px; line-height: 1.3; font-variant-numeric: tabular-nums; }
 .device-estimate { font-size: 11px; color: var(--text-tertiary); margin-top: 3px; font-variant-numeric: tabular-nums; min-height: 0; }
 .device-estimate:empty { display: none; }
@@ -795,6 +800,7 @@ body.density-compact .gauge-track, body.density-compact .gauge-fill { stroke-wid
 body.density-compact .device-type-icon { display: none; }
 body.density-compact .device-name { font-size: 12.5px; }
 body.density-compact .device-sub { font-size: 10.5px; margin-top: 2px; }
+body.density-compact .device-model { font-size: 10.5px; margin-top: 2px; }
 body.density-compact .charge-pill { margin-top: 5px; padding: 2px 7px; font-size: 9.5px; }
 body.density-compact .gauge-bolt { height: 11px; }
 body.density-compact .sparkline { display: none; }

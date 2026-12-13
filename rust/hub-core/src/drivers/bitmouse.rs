@@ -114,7 +114,7 @@ fn read(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
     }
     // Any failure here leaves the charging state unknown (JS `null`).
     let charging = ask(io, path, CMD_CHARGING).ok().map(|v| v == 1);
-    Ok(Reading { capacity: level, charging, voltage_mv: None, parts: None })
+    Ok(Reading { capacity: level, charging, voltage_mv: None, parts: None, model: None })
 }
 
 impl Driver for Bitmouse {

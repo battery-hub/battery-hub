@@ -228,7 +228,7 @@ fn read_buds(x: &mut impl Exchange, d: &LogicalDevice) -> Res<Reading> {
         // Charging can't be read. It is reported as false rather than unknown, because the poller
         // would otherwise guess it from a rising level, and the level jumps whenever the lower earbud
         // goes into the case.
-        return Ok(Reading { capacity, charging: Some(false), voltage_mv: None, parts: Some(parts) });
+        return Ok(Reading { capacity, charging: Some(false), voltage_mv: None, parts: Some(parts), model: None });
     }
     Err(OFF.into())
 }
@@ -463,7 +463,8 @@ mod tests {
                     capacity: 99,
                     charging: Some(false),
                     voltage_mv: None,
-                    parts: Some(Parts { left: Some(99), right: Some(99), case: Some(96) })
+                    parts: Some(Parts { left: Some(99), right: Some(99), case: Some(96) }),
+                    model: None,
                 }
             );
             assert_eq!(s.calls.len(), 1);

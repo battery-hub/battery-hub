@@ -15,11 +15,12 @@
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use super::exchange::{js_round, sleep_ms};
 use super::razer_devices::RAZER_DEVICES;
 use super::Driver;
-use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
+use crate::{Channel, Hid, LogicalDevice, Model, Profile, Reading, Res};
 
 const RAZER: u16 = 0x1532;
 const REPORT_SIZE: usize = 90;
@@ -72,10 +73,15 @@ fn no_device(message: &str) -> bool {
 
 /// The 90-byte request for misc-class command `command_id` (the report id goes in front of it).
 pub fn build_request(transaction_id: u8, command_id: u8) -> [u8; REPORT_SIZE] {
+    build_request_in(transaction_id, command_id, CLASS_MISC, 0x02)
+}
+
+/// JS `buildRequest(transactionId, commandId, commandClass, dataSize)`: a command of another class.
+pub fn build_request_in(transaction_id: u8, command_id: u8, command_class: u8, data_size: u8) -> [u8; REPORT_SIZE] {
     let mut report = [0u8; REPORT_SIZE];
     report[1] = transaction_id;
-    report[5] = 0x02;
-    report[6] = CLASS_MISC;
+    report[5] = data_size;
+    report[6] = command_class;
     report[7] = command_id;
     report[88] = report[2..88].iter().fold(0, |x, b| x ^ b);
     report
@@ -84,10 +90,15 @@ pub fn build_request(transaction_id: u8, command_id: u8) -> [u8; REPORT_SIZE] {
 /// Arguments (bytes 8-87) of a finished reply to this command, or `None` if it isn't ready or
 /// isn't ours.
 pub fn parse_reply(report: &[u8], command_id: u8) -> Option<&[u8]> {
+    parse_reply_in(report, command_id, CLASS_MISC)
+}
+
+/// JS `parseReply(report, commandId, commandClass)`.
+pub fn parse_reply_in(report: &[u8], command_id: u8, command_class: u8) -> Option<&[u8]> {
     if report.len() < REPORT_SIZE {
         return None;
     }
-    if report[0] != STATUS_OK || report[6] != CLASS_MISC || report[7] != command_id {
+    if report[0] != STATUS_OK || report[6] != command_class || report[7] != command_id {
         return None;
     }
     Some(&report[8..88])
@@ -124,9 +135,15 @@ impl Io for Hid {
 /// it again (5 sends), the receiver timing out twice means the device is away, and "not supported"
 /// and the statuses after it are final.
 fn ask(io: &mut impl Io, path: &CStr, transaction_id: u8, command_id: u8) -> Res<Vec<u8>> {
+    ask_in(io, path, transaction_id, command_id, CLASS_MISC, 0x02)
+}
+
+/// `ask` for a command of another class (JS `ask(path, dev, transactionId, commandId, commandClass,
+/// dataSize)`).
+fn ask_in(io: &mut impl Io, path: &CStr, transaction_id: u8, command_id: u8, command_class: u8, data_size: u8) -> Res<Vec<u8>> {
     let mut request = Vec::with_capacity(REPORT_SIZE + 1);
     request.push(REPORT_ID);
-    request.extend_from_slice(&build_request(transaction_id, command_id));
+    request.extend_from_slice(&build_request_in(transaction_id, command_id, command_class, data_size));
     let mut foreign = 0;
     let mut ours = false;
     let mut refused = false;
@@ -149,12 +166,12 @@ fn ask(io: &mut impl Io, path: &CStr, transaction_id: u8, command_id: u8) -> Res
                 }
                 continue;
             }
-            if report.len() < REPORT_SIZE || report[6] != CLASS_MISC || report[7] != command_id {
+            if report.len() < REPORT_SIZE || report[6] != command_class || report[7] != command_id {
                 foreign += 1;
                 break; // another program's answer: ask again
             }
             ours = true;
-            if let Some(args) = parse_reply(report, command_id) {
+            if let Some(args) = parse_reply_in(report, command_id, command_class) {
                 return Ok(args.to_vec());
             }
             let status = report[0];
@@ -197,7 +214,7 @@ fn read_from(io: &mut impl Io, channel: &Channel, transaction_id: u8) -> Res<Rea
     // Whether it charges is extra: any failure there leaves it unknown.
     let charging = ask(io, path, transaction_id, CMD_CHARGING).ok().map(|a| a[1] != 0);
     let capacity = js_round(f64::from(level[1]) * 100.0 / 255.0) as u8;
-    Ok(Reading { capacity, charging, voltage_mv: None, parts: None })
+    Ok(Reading { capacity, charging, voltage_mv: None, parts: None, model: None })
 }
 
 /// JS `working`: logical device id -> path of the collection that answered.
@@ -205,6 +222,77 @@ static WORKING: LazyLock<Mutex<HashMap<String, CString>>> = LazyLock::new(|| Mut
 
 fn working() -> MutexGuard<'static, HashMap<String, CString>> {
     WORKING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Razer's Mouse Dock Pro (1532:00a4, issue #336) says which mouse sits on it: class 00, command
+/// BF, 31 data bytes, answered 02 01 00 AB 00 FF .. by a Basilisk V3 Pro (its owner's hidapi probe),
+/// the docked mouse's product id in bytes 2-3. The card shows that mouse's name under its own. It is
+/// asked at most every few minutes, and a failed ask never fails the battery reading.
+/// (upgrade-electron e726285)
+const DOCKS: [u16; 1] = [0x00a4];
+const CLASS_DEVICE: u8 = 0x00;
+const CMD_DOCKED: u8 = 0xbf;
+const DOCKED_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// JS `docked`: logical device id -> when it was asked, and the model it gave.
+type Docked = HashMap<String, (Instant, Option<Model>)>;
+static DOCKED: LazyLock<Mutex<Docked>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn docked() -> MutexGuard<'static, Docked> {
+    DOCKED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// JS `modelName`: "basilisk v3 pro wireless" -> "Basilisk V3 Pro", in the style the card names
+/// Razer devices (a trailing wireless / wired / receiver / dongle dropped, each word capitalised).
+pub fn model_name(product_id: u16) -> Option<String> {
+    let (_, _, name) = entry(product_id)?;
+    let mut name: &str = name;
+    for suffix in [" wireless", " wired", " receiver", " dongle"] {
+        if let Some(stripped) = name.strip_suffix(suffix) {
+            name = stripped;
+            break;
+        }
+    }
+    // JS /\b\w/g: a word character after a non-word one
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(name.len());
+    let mut after_word = false;
+    for c in name.chars() {
+        out.push(if word(c) && !after_word { c.to_ascii_uppercase() } else { c });
+        after_word = word(c);
+    }
+    Some(out)
+}
+
+/// JS `dockedModel`: the docked mouse's name from the reply's arguments; 0 and FFFF mean none.
+pub fn docked_model(args: &[u8]) -> Option<String> {
+    if args.len() < 4 {
+        return None;
+    }
+    let product_id = u16::from(args[2]) << 8 | u16::from(args[3]);
+    if product_id == 0 || product_id == 0xffff {
+        return None;
+    }
+    model_name(product_id)
+}
+
+/// JS `readDocked`: the cached model while it is fresh, else ask; a failed ask keeps the model
+/// known before, if any.
+fn read_docked(io: &mut impl Io, d: &LogicalDevice, channel: &Channel, transaction_id: u8) -> Res<Option<Model>> {
+    let cached = docked().get(&d.id).copied();
+    if let Some((at, model)) = cached {
+        if at.elapsed() < DOCKED_TTL {
+            return Ok(model);
+        }
+    }
+    let path = channel.path.as_c_str();
+    io.acquire(path)?;
+    let model = match ask_in(io, path, transaction_id, CMD_DOCKED, CLASS_DEVICE, 0x1f) {
+        Ok(args) => docked_model(&args).map(|m| Model::new(&m)),
+        Err(_) => cached.and_then(|(_, m)| m),
+    };
+    docked().insert(d.id.clone(), (Instant::now(), model));
+    Ok(model)
 }
 
 /// How much an error says about the device: a channel that took the request and answered (or that
@@ -247,8 +335,13 @@ fn read_battery_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
     let mut error: Option<String> = None;
     for channel in channels {
         match read_from(io, channel, transaction_id) {
-            Ok(reading) => {
+            Ok(mut reading) => {
                 working().insert(d.id.clone(), channel.path.clone());
+                if DOCKS.contains(&d.product_id) {
+                    if let Ok(Some(model)) = read_docked(io, d, channel, transaction_id) {
+                        reading.model = Some(model);
+                    }
+                }
                 return Ok(reading);
             }
             Err(e) => {
@@ -401,6 +494,81 @@ mod tests {
 
     fn paths(sent: &[(String, Vec<u8>)]) -> Vec<&str> {
         sent.iter().map(|(p, _)| p.as_str()).collect()
+    }
+
+    // test/check-1212.test.js 'Razer Mouse Dock Pro: the docked mouse's model from command 00/BF (#336)'
+    #[test]
+    fn mouse_dock_pro_the_docked_mouses_model_from_command_00_bf() {
+        let req = build_request_in(0x1f, 0xbf, 0x00, 0x1f);
+        assert_eq!([req[1], req[5], req[6], req[7]], [0x1f, 0x1f, 0x00, 0xbf]);
+        assert_eq!(req[88], req[2..88].iter().fold(0, |x, b| x ^ b));
+        assert_eq!(docked_model(&[0x02, 0x01, 0x00, 0xab, 0x00, 0xff, 0xff]).as_deref(), Some("Basilisk V3 Pro")); // the owner's answer
+        assert_eq!(docked_model(&[0x02, 0x01, 0xff, 0xff]), None);
+        assert_eq!(docked_model(&[0x02, 0x01, 0x00, 0x00]), None);
+        assert_eq!(docked_model(&[0x02, 0x01, 0x00]), None);
+        let mut reply = vec![0u8; 90];
+        reply[0] = 0x02;
+        reply[6] = 0x00;
+        reply[7] = 0xbf;
+        reply[10] = 0x00;
+        reply[11] = 0xab;
+        assert_eq!(parse_reply_in(&reply, 0xbf, 0x00).unwrap()[..4], [0, 0, 0, 0xab]);
+        assert_eq!(parse_reply(&reply, 0xbf), None, "the battery class doesn't take it");
+        // the battery request is unchanged
+        assert_eq!(build_request(0x1f, 0x80)[5..8], [0x02, 0x07, 0x80]);
+    }
+
+    #[test]
+    fn model_names_drop_the_connection_word_and_are_capitalised() {
+        assert_eq!(model_name(0x00ab).as_deref(), Some("Basilisk V3 Pro"));
+        assert_eq!(model_name(0x00a4).as_deref(), Some("Mouse Dock Pro"));
+        assert_eq!(model_name(0xfffe), None);
+    }
+
+    /// A dock reply in class 00: the docked mouse's product id in arguments 2-3.
+    fn dock_reply(product_id: u16) -> Res<Vec<u8>> {
+        let mut raw = vec![0u8; REPORT_SIZE + 1];
+        raw[1] = STATUS_OK;
+        raw[1 + 6] = CLASS_DEVICE;
+        raw[1 + 7] = CMD_DOCKED;
+        raw[1 + 10] = (product_id >> 8) as u8;
+        raw[1 + 11] = product_id as u8;
+        Ok(raw)
+    }
+
+    #[test]
+    fn the_dock_card_gets_the_docked_mouses_model_once_per_few_minutes_and_a_failed_ask_never_fails_the_reading() {
+        let dock = device("dock-e726285", 0x00a4, &[("dock", 0)]);
+        let mut io = Mock::default().answer(
+            "dock",
+            vec![reply(STATUS_OK, CMD_BATTERY, 0xff), reply(STATUS_OK, CMD_CHARGING, 1), dock_reply(0x00ab)],
+        );
+        let r = read_battery_with(&mut io, &dock).unwrap();
+        assert_eq!((r.capacity, r.charging, r.model.map(|m| m.as_str())), (100, Some(true), Some("Basilisk V3 Pro")));
+        let docked_ask = &io.sent[2].1;
+        assert_eq!((docked_ask[1 + 5], docked_ask[1 + 6], docked_ask[1 + 7]), (0x1f, CLASS_DEVICE, CMD_DOCKED));
+        // within five minutes: the cached model, no third request
+        let mut io = Mock::default().answer("dock", vec![reply(STATUS_OK, CMD_BATTERY, 0x80), reply(STATUS_OK, CMD_CHARGING, 0)]);
+        let r = read_battery_with(&mut io, &dock).unwrap();
+        assert_eq!(r.model.map(|m| m.as_str()), Some("Basilisk V3 Pro"));
+        assert_eq!(io.sent.len(), 2);
+        // stale and refused: the model known before stays, the reading stands
+        docked().get_mut("dock-e726285").unwrap().0 = Instant::now() - DOCKED_TTL;
+        let mut io = Mock::default().answer(
+            "dock",
+            vec![reply(STATUS_OK, CMD_BATTERY, 0x80), reply(STATUS_OK, CMD_CHARGING, 0), reply(0x05, CMD_DOCKED, 0)],
+        );
+        let r = read_battery_with(&mut io, &dock).unwrap();
+        assert_eq!((r.capacity, r.model.map(|m| m.as_str())), (50, Some("Basilisk V3 Pro")));
+        // an empty dock: no model
+        docked().get_mut("dock-e726285").unwrap().0 = Instant::now() - DOCKED_TTL;
+        let mut io = Mock::default().answer("dock", vec![reply(STATUS_OK, CMD_BATTERY, 0x80), reply(STATUS_OK, CMD_CHARGING, 0), dock_reply(0)]);
+        assert_eq!(read_battery_with(&mut io, &dock).unwrap().model, None);
+        // other Razer devices are not asked
+        let viper = device("viper-e726285", 0x00a6, &[("v", 0)]);
+        let mut io = Mock::default().answer("v", vec![reply(STATUS_OK, CMD_BATTERY, 0xff), reply(STATUS_OK, CMD_CHARGING, 0)]);
+        assert_eq!(read_battery_with(&mut io, &viper).unwrap().model, None);
+        assert_eq!(io.sent.len(), 2);
     }
 
     // test/protocols.test.js 'Razer requests carry the checksum OpenRazer computes'

@@ -403,7 +403,7 @@ impl Poller {
             Command::Stop => self.stop(),
             Command::UsbChanged => self.on_usb_change(),
             Command::Headset { id, msg } => match msg {
-                HeadsetMsg::Reading { capacity, charging } => self.on_headset_reading(&id, Reading { capacity, charging, voltage_mv: None, parts: None }),
+                HeadsetMsg::Reading { capacity, charging } => self.on_headset_reading(&id, Reading { capacity, charging, voltage_mv: None, parts: None, model: None }),
                 HeadsetMsg::Status(state) => self.on_headset_status(&id, &state),
             },
             Command::WithHid { fresh, started, job } => {
