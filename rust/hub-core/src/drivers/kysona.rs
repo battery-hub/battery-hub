@@ -294,6 +294,41 @@ pub(crate) fn read_battery(io: &mut impl HidIo, d: &LogicalDevice) -> Res<Readin
     read_mouse(io, d)
 }
 
+/// Pulsar's own configurator (PULSAR BIBIMBAP 1.2.3, its cMouse page, read 2026-12-12; issue #467)
+/// shows a level worked out from the voltage the mouse sends (bytes 8-9), not the mouse's own level
+/// byte: 5 % per step of this table (mV), straight between steps, 100 above the last (99 while
+/// charging). The configurator also nudges 0 and 15 up by one. The mouse's own byte is kept when no
+/// voltage came. (upgrade-electron 0e59ab3)
+const PULSAR: u16 = 0x3710;
+const PULSAR_MV: [u32; 21] =
+    [3050, 3420, 3480, 3540, 3600, 3660, 3720, 3760, 3800, 3840, 3880, 3920, 3940, 3960, 3980, 4000, 4020, 4040, 4060, 4080, 4110];
+
+/// kysona.js `pulsarLevel(mv, charging)`: None below the table or without a voltage.
+pub fn pulsar_level(mv: Option<u32>, charging: bool) -> Option<u8> {
+    let mv = mv.filter(|&mv| mv > 0)?;
+    let Some(step) = PULSAR_MV.iter().position(|&top| mv < top) else {
+        return Some(if charging { 99 } else { 100 });
+    };
+    if step == 0 {
+        return None; // below the table: the mouse's own byte says more
+    }
+    let low = PULSAR_MV[step - 1];
+    let mut level = f64::from(mv - low) / (f64::from(PULSAR_MV[step] - low) / 5.0) + 5.0 * (step - 1) as f64;
+    if level == 0.0 || level == 15.0 {
+        level += 1.0;
+    }
+    // JS Math.round: half up (the level is never negative here).
+    let level = (level + 0.5).floor() as u8;
+    (level != 0).then_some(level)
+}
+
+fn pulsar_reading(reading: Reading) -> Reading {
+    match pulsar_level(reading.voltage_mv, reading.charging == Some(true)) {
+        Some(capacity) => Reading { capacity, ..reading },
+        None => reading,
+    }
+}
+
 /// The mouse read itself, also used by compx.rs when the 3554:fa09 receiver turns out to carry a
 /// mouse.
 pub(crate) fn read_mouse(io: &mut impl HidIo, d: &LogicalDevice) -> Res<Reading> {
@@ -309,6 +344,7 @@ pub(crate) fn read_mouse(io: &mut impl HidIo, d: &LogicalDevice) -> Res<Reading>
     let mut failures: Vec<(&Channel, String)> = Vec::new();
     for (i, channel) in channels.iter().enumerate() {
         match read_from(io, channel, if i == 0 { answers } else { None }, tenths) {
+            Ok(reading) if d.vendor_id == PULSAR => return Ok(pulsar_reading(reading)),
             Ok(reading) => return Ok(reading),
             Err(e) if refused(&e) => failures.push((channel, e)),
             Err(e) => return Err(e),
@@ -799,6 +835,36 @@ mod tests {
         let channels = [(1, 2), (0xff05, 0), (0xff03, 0), (0x0c, 1), (1, 0x80), (0xff02, 2), (0xff04, 2), (1, 6)];
         assert_eq!(detected(&test_device(0x260d, 0x1174, "", &channels)), Some("kysona"));
         assert_eq!(detected(&test_device(0x260d, 0x1175, "", &channels)), Some("kysona"));
+    }
+
+    // test/check-1212.test.js 'Pulsar mice: the level comes from the voltage, as Pulsar's own
+    // configurator works it out (#467)'
+    #[test]
+    fn pulsar_level_comes_from_the_voltage_as_pulsars_configurator_works_it_out() {
+        assert_eq!(pulsar_level(Some(3800), false), Some(40));
+        assert_eq!(pulsar_level(Some(4000), false), Some(75));
+        assert_eq!(pulsar_level(Some(4110), false), Some(100));
+        assert_eq!(pulsar_level(Some(4200), true), Some(99));
+        assert_eq!(pulsar_level(Some(3050), false), Some(1), "0 is nudged to 1, as in Pulsar's code");
+        assert_eq!(pulsar_level(Some(2900), false), None, "below the table: the mouse's own byte stays");
+        assert_eq!(pulsar_level(Some(0), false), None);
+        assert_eq!(pulsar_level(None, false), None);
+        // inside a step, and 15 nudged to 16
+        assert_eq!(pulsar_level(Some(3450), false), Some(8));
+        assert_eq!(pulsar_level(Some(3540), false), Some(16));
+        assert_eq!(pulsar_level(Some(3600), false), Some(20));
+    }
+
+    #[test]
+    fn only_a_pulsar_mouse_gets_the_level_from_its_voltage() {
+        // reply() carries 0x0FA0 = 4000 mV, which Pulsar's table puts at 75 %
+        for (vendor, path, want) in [(0x3710, "k-pulsar", 75), (0x3554, "k-not-pulsar", 88)] {
+            let mut fake = Fake::default();
+            let d = device(vendor, 0x5406, &[(0xff02, 2, path)]);
+            script(&mut fake, path, vec![vec![], status_on(), reply(88, 0)]);
+            let reading = read_mouse(&mut fake, &d).unwrap();
+            assert_eq!((reading.capacity, reading.voltage_mv), (want, Some(4000)), "{vendor:04x}");
+        }
     }
 
     #[test]
