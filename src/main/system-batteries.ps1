@@ -119,17 +119,45 @@ function Scan-Bluetooth {
 
 function Scan-XInput {
   $WIRELESS = 2, 3 # alkaline and rechargeable; wired pads report neither
+  $script:unread = $false # a pad is connected but XInput has no battery for it
   foreach ($slot in 0..3) {
     $info = New-Object Batteries+PadBattery
     $result = 1
     try { $result = [Batteries]::XInputGetBatteryInformation($slot, 0, [ref]$info) } catch { return }
-    if ($result -ne 0 -or $WIRELESS -notcontains [int]$info.Type) { continue }
+    if ($result -ne 0) { continue }
+    if ($WIRELESS -notcontains [int]$info.Type) { $script:unread = $true; continue }
     [pscustomobject]@{ id = "xinput:$slot"; name = "Xbox controller $($slot + 1)"; kind = 'xinput'; capacity = @(5, 35, 65, 100)[[int]$info.Level]; connected = $true }
   }
 }
 
+# Some pads on classic Bluetooth (045E:02FD) get no battery type from XInput, but
+# Windows.Gaming.Input does report their level. Only asked when XInput came up empty.
+function Scan-GamingInput {
+  try {
+    $null = [Windows.Gaming.Input.RawGameController, Windows.Gaming.Input, ContentType = WindowsRuntime]
+    if (-not $script:primed) { # the list fills a moment after the first look
+      $null = [Windows.Gaming.Input.RawGameController]::RawGameControllers
+      Start-Sleep -Milliseconds 1000
+      $script:primed = $true
+    }
+    $n = 0
+    foreach ($pad in [Windows.Gaming.Input.RawGameController]::RawGameControllers) {
+      if ($pad.HardwareVendorId -ne 0x045E -or -not $pad.IsWireless) { continue }
+      $report = $pad.TryGetBatteryReport()
+      $full = $report.FullChargeCapacityInMilliwattHours
+      if (-not $full) { continue }
+      $level = [int][math]::Round(100 * $report.RemainingCapacityInMilliwattHours / $full)
+      $id = 'xinput:wgi:{0:x4}:{1}' -f $pad.HardwareProductId, $n
+      $n++
+      [pscustomobject]@{ id = $id; name = "Xbox controller $n"; kind = 'xinput'; capacity = [math]::Min($level, 100); connected = $true }
+    }
+  } catch { }
+}
+
 do {
-  $found = @(@(Scan-Bluetooth) + @(Scan-XInput) | Where-Object { $_ })
+  $pads = @(Scan-XInput)
+  if ($script:unread -and -not $pads) { $pads = @(Scan-GamingInput) }
+  $found = @(@(Scan-Bluetooth) + $pads | Where-Object { $_ })
   [Console]::Out.WriteLine((ConvertTo-Json -InputObject $found -Compress -Depth 3))
   [Console]::Out.Flush()
   if ($Every -le 0) { break }

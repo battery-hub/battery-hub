@@ -11,6 +11,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Windows.Gaming.Input;
 
 static class Program
 {
@@ -142,18 +143,52 @@ static class Program
     static void XInput(List<string> found)
     {
         int[] levels = { 5, 35, 65, 100 };
+        bool unread = false; // a pad is connected but XInput has no battery for it
+        int listed = 0;
         try
         {
             for (uint slot = 0; slot < 4; slot++)
             {
                 PadBattery info;
                 if (XInputGetBatteryInformation(slot, 0, out info) != 0) continue;
-                if (info.Type != 2 && info.Type != 3) continue; // alkaline and rechargeable; wired pads report neither
+                if (info.Type != 2 && info.Type != 3) { unread = true; continue; } // alkaline and rechargeable; wired pads report neither
+                listed++;
                 found.Add(Entry("xinput:" + slot, "Xbox controller " + (slot + 1), "xinput", levels[Math.Min((int)info.Level, 3)], true));
             }
         }
         catch (DllNotFoundException) { }
         catch (EntryPointNotFoundException) { }
+        if (unread && listed == 0)
+        {
+            try { GamingInput(found); } catch (Exception) { }
+        }
+    }
+
+    static bool primed;
+
+    // Some pads on classic Bluetooth (045E:02FD) get no battery type from XInput, but
+    // Windows.Gaming.Input does report their level. Only asked when XInput came up empty.
+    static void GamingInput(List<string> found)
+    {
+        if (!primed) // the list fills a moment after the first look
+        {
+            var first = RawGameController.RawGameControllers;
+            Thread.Sleep(1000);
+            primed = true;
+        }
+        int n = 0;
+        foreach (RawGameController pad in RawGameController.RawGameControllers)
+        {
+            if (pad.HardwareVendorId != 0x045E || !pad.IsWireless) continue;
+            var report = pad.TryGetBatteryReport();
+            if (report == null) continue;
+            int? remaining = report.RemainingCapacityInMilliwattHours, full = report.FullChargeCapacityInMilliwattHours;
+            if (!remaining.HasValue || !full.HasValue || full.Value <= 0) continue;
+            int level = Math.Min((int)Math.Round(100.0 * remaining.Value / full.Value), 100);
+            string id = "xinput:wgi:" + pad.HardwareProductId.ToString("x4") + ":" + n;
+            n++;
+            found.Add(Entry(id, "Xbox controller " + n, "xinput", level, true));
+        }
     }
 
     // Misiom headsets on their 2.4G dongles: Alpha Pro 39a5:3ff1 (issue #421), Scorpio 3206:7015 (issue #451), as

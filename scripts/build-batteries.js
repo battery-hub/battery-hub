@@ -8,6 +8,7 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const SOURCE = path.join(ROOT, 'src', 'main', 'batteries', 'SystemBatteries.cs');
 const OUT = path.join(ROOT, 'src', 'main', 'system-batteries.exe');
+const WINMD = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WinMetadata');
 const CSC = path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
 
 if (process.platform !== 'win32' || !fs.existsSync(CSC)) {
@@ -16,7 +17,10 @@ if (process.platform !== 'win32' || !fs.existsSync(CSC)) {
 }
 
 if (!(fs.existsSync(OUT) && fs.statSync(OUT).mtimeMs >= fs.statSync(SOURCE).mtimeMs)) {
-  execFileSync(CSC, ['/nologo', '/optimize+', '/target:exe', '/platform:anycpu', `/out:${OUT}`, SOURCE], { stdio: 'inherit' });
+  execFileSync(CSC, ['/nologo', '/optimize+', '/target:exe', '/platform:anycpu', `/out:${OUT}`,
+    // Windows.Gaming.Input, for the pads XInput has no battery for
+    ...['Windows.Devices', 'Windows.Foundation', 'Windows.Gaming', 'Windows.System'].map((m) => `/r:${path.join(WINMD, m + '.winmd')}`),
+    `/r:${path.join(path.dirname(CSC), 'System.Runtime.dll')}`, SOURCE], { stdio: 'inherit' });
   console.log(`Wrote ${path.relative(ROOT, OUT)} (${Math.round(fs.statSync(OUT).size / 1024)} KB)`);
 }
 
@@ -37,7 +41,6 @@ if (!(fs.existsSync(WATCH_OUT) && fs.statSync(WATCH_OUT).mtimeMs >= fs.statSync(
 // Windows 10 and 11 has. If it can't be built, the app just doesn't read those devices directly.
 const BLE_SOURCE = path.join(ROOT, 'src', 'main', 'batteries', 'BleBatteries.cs');
 const BLE_OUT = path.join(ROOT, 'src', 'main', 'ble-batteries.exe');
-const WINMD = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WinMetadata');
 if (!(fs.existsSync(BLE_OUT) && fs.statSync(BLE_OUT).mtimeMs >= fs.statSync(BLE_SOURCE).mtimeMs)) {
   try {
     execFileSync(CSC, ['/nologo', '/optimize+', '/target:exe', '/platform:anycpu', `/out:${BLE_OUT}`,
