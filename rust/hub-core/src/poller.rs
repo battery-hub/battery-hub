@@ -996,6 +996,16 @@ impl Poller {
                         rescanned = true;
                         a = self.attempt_read(&route.id, driver, route.profile.as_ref(), &live);
                     }
+                    // A card the table reader reads gets the type its entry knows (issue #499: a
+                    // keyboard on a "2.4G" dongle showed the plug icon); a type already set, or an
+                    // icon picked by hand, still wins.
+                    if a.status == "ok" && route.driver_id.as_deref() == Some("tabled") && cfg.device_type.as_deref().is_none_or(str::is_empty) {
+                        let kind = live.iter().find(|d| d.id == route.id).and_then(drivers::table::icon_kind);
+                        if let Some(kind) = kind {
+                            self.upsert(&id, |c| c.device_type = Some(kind.to_string()));
+                            cfg.device_type = Some(kind.to_string());
+                        }
+                    }
                     a
                 };
                 if attempt.status == "ok" {

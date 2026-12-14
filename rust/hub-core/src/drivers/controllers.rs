@@ -12,6 +12,8 @@
 //! NVIDIA SHIELD controller                                SDL_hidapi_shield.c
 //! Amazon Luna over Bluetooth                              SDL_hidapi_luna.c
 //! SInput pads (Hand Held Legend ProGCC and others)        SDL_hidapi_sinput.c
+//! GameSir Cyclone 2                                       GameSir Connect 1.17.7 (GameSir's own app)
+//! GameSir G7 Pro 8K                                       agnostos-t/gamesir-battery-tray, checked against GameSir Connect
 //! ```
 
 use std::collections::HashMap;
@@ -367,6 +369,30 @@ pub fn parse_gamesir_c2(f: &[u8]) -> Option<Reading> {
     Some(Reading::new(f[36], f[35] == 1))
 }
 
+/// 0575 is also what an idle G7 Pro 8K receiver shows (ferloom, myfinder): take it only when it
+/// names a Cyclone. (upgrade-electron 22badc5)
+fn is_cyclone2(d: &LogicalDevice) -> bool {
+    GAMESIR_C2.contains(&d.product_id) && (d.product_id != 0x0575 || d.product.to_lowercase().contains("cyclone"))
+}
+
+// ---- GameSir G7 Pro 8K ----
+
+/// GameSir G7 Pro 8K (issue #512): the same report 0x12 on FFF0:0040 as the Cyclone 2, brought by
+/// the heartbeat 0F F2 00 that GameSir Connect keeps sending (it changes no setting); byte 36 the
+/// percent, bit 0 of byte 35 charging. Ids 1033 / 1035 / 10c5 (cable) / 10c6 (receiver) / 10b8
+/// (SDL usb_ids.h). Sources: agnostos-t/gamesir-battery-tray (matched GameSir Connect on
+/// hardware), krisgfx9 and ferloom captures. Its Xbox side (XInput) always says FULL, which is why
+/// the card showed 100. Not confirmed on hardware. (upgrade-electron 22badc5)
+const GAMESIR_G7: [u16; 5] = [0x1033, 0x1035, 0x10c5, 0x10c6, 0x10b8];
+const G7_HEARTBEAT: [u8; 3] = [0x0f, 0xf2, 0x00];
+
+pub fn parse_gamesir_g7(f: &[u8]) -> Option<Reading> {
+    if f.len() < 37 || f[0] != 0x12 || !(1..=100).contains(&f[36]) {
+        return None;
+    }
+    Some(Reading::new(f[36], f[35] & 1 == 1))
+}
+
 // ---- Which controller, and how to read it ----
 
 #[derive(Debug, Clone, Copy)]
@@ -381,6 +407,7 @@ enum Kind<'a> {
     Shield,
     Luna,
     GameSirC2,
+    GameSirG7,
     SInput,
 }
 
@@ -423,8 +450,11 @@ fn plan(d: &LogicalDevice) -> Option<Plan<'_>> {
     if vendor == 0x0171 && product == 0x0419 {
         return plan_on(pad, Kind::Luna);
     }
-    if vendor == GAMESIR && GAMESIR_C2.contains(&product) {
+    if vendor == GAMESIR && is_cyclone2(d) {
         return plan_on(has(d, 0xfff0, None), Kind::GameSirC2);
+    }
+    if vendor == GAMESIR && GAMESIR_G7.contains(&product) {
+        return plan_on(has(d, 0xfff0, Some(0x40)), Kind::GameSirG7);
     }
     if SINPUT.contains(&(vendor, product)) {
         return plan_on(pad, Kind::SInput);
@@ -482,6 +512,9 @@ fn read<P: Port>(port: &mut P, d: &LogicalDevice, p: &Plan<'_>) -> Res<Option<An
         }
         Kind::Luna => listen(port, c, parse_luna, 2000, None)?,
         Kind::GameSirC2 => listen(port, c, parse_gamesir_c2, 2000, None)?,
+        Kind::GameSirG7 => {
+            listen(port, c, parse_gamesir_g7, 2000, Some(Ask { next: &mut || G7_HEARTBEAT.to_vec(), repoke_ms: 700 }))?
+        }
         Kind::SInput => listen(port, c, parse_sinput, 1500, None)?,
     };
     Ok(reading.map(Answer::Reading))
@@ -763,6 +796,36 @@ mod tests {
         f[0] = 0x11;
         assert_eq!(parse_gamesir_c2(&f), None, "another report");
         assert!(crate::unconfirmed::IDS.contains(&"3537:0575"));
+    }
+
+    fn g7_status(f35: u8, f36: u8) -> Vec<u8> {
+        let mut f = vec![0u8; 64];
+        f[0] = 0x12;
+        f[35] = f35;
+        f[36] = f36;
+        f
+    }
+
+    // test/check-1212.test.js 'GameSir G7 Pro 8K: one 0F F2 00 heartbeat write, report 0x12 byte 36
+    // level, byte 35 bit 0 charging (#512)'
+    #[test]
+    fn gamesir_g7_pro_8k_one_heartbeat_write_report_0x12_byte_36_level_byte_35_bit_0_charging() {
+        let ch = [(0xfff0, 0x40)];
+        let g7 = test_device(0x3537, 0x10c6, "GameSir-G7 Pro 8K", &ch);
+        assert_eq!(detected(&g7), Some("controllers"));
+        // 0575 is a Cyclone 2 only when it says so (an idle G7 receiver uses the same id)
+        assert_eq!(detected(&test_device(0x3537, 0x0575, "GameSir Receiver", &ch)), None);
+        assert_eq!(detected(&device(0x3537, 0x10c6, &[(0xfff0, 0x41)])), None, "another 0xFFF0 usage");
+        assert_eq!(parse_gamesir_g7(&g7_status(0x03, 66)), lvl(66, true));
+        assert_eq!(parse_gamesir_g7(&g7_status(0x02, 66)), lvl(66, false));
+        assert_eq!(parse_gamesir_g7(&g7_status(0x02, 0)), None);
+        assert_eq!(parse_gamesir_g7(&g7_status(0x02, 101)), None);
+        let mut fake = Fake::new(|req| (req == [0x0f, 0xf2, 0x00]).then(|| g7_status(0x02, 66)));
+        assert_eq!(read_controller(&mut fake, &g7), Ok(Reading::new(66, false)));
+        assert_eq!(fake.writes, vec![vec![0x0f, 0xf2, 0x00]]);
+        for id in ["1033", "1035", "10c5", "10c6", "10b8"] {
+            assert!(crate::unconfirmed::IDS.contains(&format!("3537:{id}").as_str()), "{id}");
+        }
     }
 
     #[test]

@@ -475,6 +475,23 @@ pub fn find(device: &LogicalDevice) -> Option<&'static Entry> {
     find_in(devices(), device)
 }
 
+/// table.js `iconKind(logicalDevice)`: the card's icon type for a device this table reads (issue
+/// #499: an AULA F75 dongle named "2.4G ..." got the plug icon); `None` when the entry says nothing
+/// the icons know. (upgrade-electron 0e45be5)
+pub fn icon_kind(device: &LogicalDevice) -> Option<&'static str> {
+    const ICON_KINDS: [&str; 4] = ["mouse", "keyboard", "headset", "controller"];
+    find(device).map(|e| e.kind).filter(|k| ICON_KINDS.contains(k))
+}
+
+/// The device type a table entry knows, for devices the table reader reads (main.js `tableKindOf`).
+pub fn table_kind_of(device: &LogicalDevice) -> Option<&'static str> {
+    if crate::drivers::detect(device).is_some_and(|d| d.id() == "tabled") {
+        icon_kind(device)
+    } else {
+        None
+    }
+}
+
 /// `find` over any list of entries (tests, and the entry runs before they join `DEVICES`).
 pub fn find_in<'a>(entries: &'a [Entry], device: &LogicalDevice) -> Option<&'a Entry> {
     entries.iter().find(|e| {
@@ -491,6 +508,16 @@ mod tests {
 
     fn named(vendor_id: u16, product_id: u16, product: &str) -> LogicalDevice {
         test_device(vendor_id, product_id, product, &[(0xff60, 0x61)])
+    }
+
+    // test/check-1212.test.js 'a device the table reads gets its entry's type for the icon (#499)'
+    #[test]
+    fn a_device_the_table_reads_gets_its_entrys_type_for_the_icon() {
+        let kb = devices().iter().find(|e| e.kind == "keyboard" && e.product.is_none()).unwrap();
+        assert_eq!(icon_kind(&named(kb.vendor_id, kb.product_ids[0], "2.4G Dongle")), Some("keyboard"));
+        let mouse = devices().iter().find(|e| e.kind == "mouse" && e.product.is_none()).unwrap();
+        assert_eq!(icon_kind(&named(mouse.vendor_id, mouse.product_ids[0], "")), Some("mouse"));
+        assert_eq!(icon_kind(&named(0x1234, 0x5678, "")), None);
     }
 
     // test/tabled.test.js 'a product-gated entry only claims a device with that name', on entries

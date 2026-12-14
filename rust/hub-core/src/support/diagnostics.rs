@@ -921,11 +921,24 @@ pub fn scan_lines(request: &Value, facts: &DeviceFacts) -> Vec<String> {
     lines
 }
 
+/// An id several products share (a table entry tells them apart by name, as on 05ac:024f) is only
+/// the same hardware when the name matches too (issue #497: a GANSS board was sent to an AULA's
+/// report). (upgrade-electron ec53204)
+fn shared_id(vendor: &str, product: &str) -> bool {
+    let (Ok(v), Ok(p)) = (u16::from_str_radix(vendor, 16), u16::from_str_radix(product, 16)) else {
+        return false;
+    };
+    crate::drivers::table::devices().iter().any(|e| e.product.is_some() && e.vendor_id == v && e.product_ids.contains(&p))
+}
+
 /// An earlier report on the same hardware, so people add to it instead of opening another. Open
 /// issues come first. GitHub search is the only lookup; if it can't be reached, nothing is
-/// blocked (the caller treats an error as nothing found). `{ number, url, state }`.
-pub fn find_existing_report(fetcher: &Fetcher<'_>, vendor: &str, product: &str) -> Res<Option<Map<String, Value>>> {
-    let q = format!("repo:{REPO} is:issue in:body \"VID_{vendor}\" \"PID_{product}\"");
+/// blocked (the caller treats an error as nothing found). `{ number, url, state }`. On a shared id
+/// the device's `name` is searched for too.
+pub fn find_existing_report(fetcher: &Fetcher<'_>, vendor: &str, product: &str, name: &str) -> Res<Option<Map<String, Value>>> {
+    let named = if shared_id(vendor, product) { trim(&name.replace(['"', '\\'], "")).to_string() } else { String::new() };
+    let named = if named.is_empty() { String::new() } else { format!(" \"{named}\"") };
+    let q = format!("repo:{REPO} is:issue in:body \"VID_{vendor}\" \"PID_{product}\"{named}");
     let url = format!("{ISSUE_SEARCH}?q={}&per_page=20", encode_uri_component(&q));
     let response = fetcher(&Request::get(&url, &GITHUB_HEADERS, NETWORK_TIMEOUT_MS))?;
     if !response.ok() {
@@ -960,13 +973,13 @@ pub fn find_existing_report(fetcher: &Fetcher<'_>, vendor: &str, product: &str) 
 /// - outdated: an old version, where the problem may already be fixed
 /// - sent: this PC opened a report on this device before
 /// - known: someone already reported this hardware
-pub fn report_gate(deps: &Deps, checks: &[Check], vendor: &str, product: Option<&str>, not_sent: bool) -> Option<Value> {
+pub fn report_gate(deps: &Deps, checks: &[Check], vendor: &str, product: Option<&str>, not_sent: bool, name: &str) -> Option<Value> {
     if let Some(version) = checks.iter().find(|c| c.id == "version").filter(|c| c.status == "fail") {
         return Some(json!({ "kind": "outdated", "detail": version.detail }));
     }
     let product = product.filter(|p| !p.is_empty())?;
     let key = format!("{vendor}:{product}");
-    if let Ok(Some(existing)) = find_existing_report(deps.fetcher, vendor, product) {
+    if let Ok(Some(existing)) = find_existing_report(deps.fetcher, vendor, product, name) {
         let mut gate = Map::new();
         gate.insert("kind".into(), json!("known"));
         gate.extend(existing);
@@ -1153,7 +1166,7 @@ pub fn device_report(deps: &Deps, request: &Value, live: Option<&[LiveChannel]>)
     lines.push(String::new());
     lines.push(health.report.clone());
     let report = sanitize(&lines.join("\n"), &deps.home);
-    let gate = report_gate(deps, &health.checks, &vendor, product.as_deref(), truthy(request.get("notSent")));
+    let gate = report_gate(deps, &health.checks, &vendor, product.as_deref(), truthy(request.get("notSent")), &facts.product);
     let mut fields = vec![
         ("title".to_string(), format!("[Device] {}", facts.product)),
         ("device".into(), device_field(&facts)),

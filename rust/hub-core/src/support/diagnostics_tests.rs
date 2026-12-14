@@ -826,7 +826,7 @@ fn the_issue_search_asks_github_the_right_question() {
         asked.lock().unwrap().push((r.url.to_string(), r.headers.to_vec().iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>(), r.timeout_ms));
         ok_json(r.url, json!({ "items": [] }))
     };
-    assert_eq!(find_existing_report(&fetcher, "3554", "F58A").unwrap(), None);
+    assert_eq!(find_existing_report(&fetcher, "3554", "F58A", "").unwrap(), None);
     let (url, headers, timeout) = asked.lock().unwrap()[0].clone();
     assert_eq!(
         url,
@@ -834,6 +834,24 @@ fn the_issue_search_asks_github_the_right_question() {
     );
     assert_eq!(headers, ["User-Agent: Battery-Hub", "Accept: application/vnd.github+json"]);
     assert_eq!(timeout, 5000);
+}
+
+// test/check-1212.test.js 'a report on a shared id (05ac:024f) only counts as the same hardware when
+// the name matches (#497)'
+#[test]
+fn a_report_on_a_shared_id_only_counts_as_the_same_hardware_when_the_name_matches() {
+    let asked = Mutex::new(Vec::new());
+    let fetcher = |r: &Request| {
+        asked.lock().unwrap().push(r.url.to_string());
+        ok_json(r.url, json!({ "items": [] }))
+    };
+    find_existing_report(&fetcher, "05AC", "024F", "GS3104T-PRO 2.4G").unwrap();
+    find_existing_report(&fetcher, "3554", "F517", "Scyrox Turbo 8k dongle").unwrap();
+    find_existing_report(&fetcher, "05AC", "024F", " \"\\ ").unwrap();
+    let asked = asked.lock().unwrap();
+    assert!(asked[0].contains("%22VID_05AC%22%20%22PID_024F%22%20%22GS3104T-PRO%202.4G%22&"), "{}", asked[0]);
+    assert!(asked[1].contains("%22PID_F517%22&"), "{}", asked[1]);
+    assert!(asked[2].contains("%22PID_024F%22&"), "nothing left of the name: {}", asked[2]);
 }
 
 // ---- It works ----

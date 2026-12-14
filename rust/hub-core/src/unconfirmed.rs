@@ -93,6 +93,20 @@ pub const IDS: &[&str] = &[
     "3554:f54c", // Redragon King Pro 4K (#432, Redragon's own software: level from the voltage)
     "3554:f54f", // Redragon King Pro 4K (#432, Redragon's own software: level from the voltage)
     "3554:f54d", // Redragon King Pro 4K (#432, Redragon's own software: level from the voltage)
+    "3554:f517", // Scyrox S-center mice (#506, Scyrox's S-center: level from the voltage)
+    "3554:f5f4", // Scyrox S-center mice (#506, Scyrox's S-center: level from the voltage)
+    "3554:f5f7", // Scyrox S-center mice (#506, Scyrox's S-center: level from the voltage)
+    "3554:f515", // Scyrox S-center mice (#506, Scyrox's S-center: level from the voltage)
+    "3554:f5f6", // Scyrox S-center mice (#506, Scyrox's S-center: level from the voltage)
+    "41e4:1001", // MCHOSE G7 Max (#511, MCHOSE's G7 MAX driver: feature report 3, 03 22 50 00 02 4F 81)
+    "41e4:1003", // MCHOSE G7 Max (#511, MCHOSE's G7 MAX driver: feature report 3, 03 22 50 00 02 4F 81)
+    "41e4:1204", // MCHOSE G7 Max (#511, MCHOSE's G7 MAX driver: feature report 3, 03 22 50 00 02 4F 81)
+    "093a:822d", // Glorious Model O 2 Wireless (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
+    "093a:822a", // Glorious Model O 2 Wireless cable (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
+    "093a:824d", // Glorious Model D 2 Wireless (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
+    "093a:824a", // Glorious Model D 2 Wireless cable (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
+    "093a:826d", // Glorious Model O 2 Mini Wireless (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
+    "093a:826a", // Glorious Model O 2 Mini Wireless cable (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
     "0416:e324", // MelGeek MG-Dongle (#441, MelGeek Hive 10 60)
     "331a:502e", // Genesis Zircon 660 Pro 2.4G (#485, Genesis' own software)
     "373e:0084", // LunaFury TYPE33 8K receiver (#422, mouse.lunafury.games getBatPer)
@@ -103,6 +117,11 @@ pub const IDS: &[&str] = &[
     "3537:102a", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
     "3537:1053", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
     "3537:100b", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
+    "3537:1033", // GameSir G7 Pro 8K (#512, heartbeat 0F F2 00, report 0x12 bytes 35/36)
+    "3537:1035", // GameSir G7 Pro 8K (#512, heartbeat 0F F2 00, report 0x12 bytes 35/36)
+    "3537:10c5", // GameSir G7 Pro 8K (#512, heartbeat 0F F2 00, report 0x12 bytes 35/36)
+    "3537:10c6", // GameSir G7 Pro 8K (#512, heartbeat 0F F2 00, report 0x12 bytes 35/36)
+    "3537:10b8", // GameSir G7 Pro 8K (#512, heartbeat 0F F2 00, report 0x12 bytes 35/36)
     "20bc:5130", // BEITONG BTP-KP70A XInput dongle (#458, BEITONG iControl 1.0.6 kp70.js)
     "258a:2031", // Glorious Series One PRO Wireless receiver (#472, Glorious CORE 2.1.24)
     "258a:2018", // Glorious Series One PRO Wireless cable (#472, Glorious CORE 2.1.24)
@@ -263,7 +282,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 161);
+        assert_eq!(IDS.len(), 180);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 

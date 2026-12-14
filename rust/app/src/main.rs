@@ -419,8 +419,8 @@ async fn devices_list_live(app: AppHandle) -> Result<Vec<Value>, String> {
                             "product": d.product, "manufacturer": d.manufacturer, "channelCount": d.channels.len(),
                             "suggestedDriver": drivers::detect(d).map(|x| x.id()),
                         });
-                        // a receiver's device: keyboard or mouse
-                        if let Some(t) = d.device_type {
+                        // a receiver's device, or what its table entry reads (issue #499)
+                        if let Some(t) = d.device_type.or_else(|| hub_core::drivers::table::table_kind_of(d)) {
                             v["deviceType"] = json!(t);
                         }
                         v

@@ -28,6 +28,7 @@ pub mod turtle_beach;
 pub mod zowie;
 pub mod elecom;
 pub mod gearhub;
+pub mod glorious_v2;
 pub mod hs6209;
 pub mod generic;
 pub mod hidpp;
@@ -110,6 +111,7 @@ pub static KNOWN: &[&dyn Driver] = &[
     &cherry::Cherry,
     &akko::Akko,
     &rapoo::Rapoo,
+    &glorious_v2::GloriousV2,
     &gearhub::Gearhub,
     &bytech::Bytech,
     &msi_gm41::MsiGm41,
@@ -157,7 +159,7 @@ mod tests {
             ids,
             [
                 "atk-serial", "kraken-serial", "compx", "bytech-8k", "kysona", "mchose", "mchose-mouse", "sinowealth", "beken",
-                "bitmouse", "yjx", "cherry", "akko", "rapoo", "gearhub", "bytech", "msi-gm41", "bloody", "darmoshark", "zowie", "turtle-beach", "corsair-nxp", "atkHoltek", "rog-omni",
+                "bitmouse", "yjx", "cherry", "akko", "rapoo", "glorious-v2", "gearhub", "bytech", "msi-gm41", "bloody", "darmoshark", "zowie", "turtle-beach", "corsair-nxp", "atkHoltek", "rog-omni",
                 "hs6209", "tabled", "audeze", "barracuda-x", "logitech-f2", "pulse3d", "razer", "inzone", "inzone-serial", "playstation",
                 "nintendo", "controllers", "elecom", "hidpp"
             ]

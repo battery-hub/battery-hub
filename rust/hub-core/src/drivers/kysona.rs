@@ -313,9 +313,20 @@ pub(crate) fn read_battery(io: &mut impl HidIo, d: &LogicalDevice) -> Res<Readin
 const PULSAR: u16 = 0x3710;
 /// Redragon's King Pro 4K (M916-PRO-4K) software (v1.0.0.4, its HIDUsb.dll and Cfg BatteryParam; read
 /// 2026-12-13, issue #432) works the level out from the voltage with this same table and the same
-/// steps, for its receivers 3554:f54c / f54f and the mouse on its cable f54d. Exact ids: 3554 is also
-/// VXE's. (upgrade-electron b3f42d5)
-const VOLTAGE_LEVEL: [(u16, u16); 3] = [(0x3554, 0xf54c), (0x3554, 0xf54f), (0x3554, 0xf54d)];
+/// steps, for its receivers 3554:f54c / f54f and the mouse on its cable f54d. Scyrox's S-center
+/// 3.1.0 web driver (www.scyrox.net, read 2026-12-14, issue #506) does the same for its receivers
+/// f517 / f5f4 / f5f7 and cables f515 / f5f6. Exact ids: 3554 is also VXE's (none of these is in
+/// ATK/VXE's hub). (upgrade-electron b3f42d5, b324dd2)
+const VOLTAGE_LEVEL: [(u16, u16); 8] = [
+    (0x3554, 0xf54c),
+    (0x3554, 0xf54f),
+    (0x3554, 0xf54d),
+    (0x3554, 0xf517),
+    (0x3554, 0xf5f4),
+    (0x3554, 0xf5f7),
+    (0x3554, 0xf515),
+    (0x3554, 0xf5f6),
+];
 
 /// kysona.js `usesVoltage`: the level comes from the voltage table.
 pub fn uses_voltage(d: &LogicalDevice) -> bool {
@@ -911,6 +922,19 @@ mod tests {
         let king = device(0x3554, 0xf54f, &[(0xff02, 2, "k-king")]);
         script(&mut fake, "k-king", vec![vec![], status_on(), reply(88, 0)]);
         assert_eq!(read_mouse(&mut fake, &king).unwrap().capacity, 75, "4000 mV");
+    }
+
+    // test/check-1212.test.js 'Scyrox S-center receivers: level from the voltage, the reporter's
+    // 3641 mV is 23 % (#506)'
+    #[test]
+    fn scyrox_s_center_receivers_level_from_the_voltage_3641_mv_is_23() {
+        let d = |p| device(0x3554, p, &[(0xff02, 2, "sc-a")]);
+        for p in [0xf517, 0xf5f4, 0xf5f7, 0xf515, 0xf5f6] {
+            assert!(uses_voltage(&d(p)), "{p:04x}");
+            assert!(crate::unconfirmed::IDS.contains(&format!("3554:{p:04x}").as_str()), "{p:04x}");
+        }
+        assert!(!uses_voltage(&d(0xf500)));
+        assert_eq!(pulsar_level(Some(3641), false), Some(23));
     }
 
     #[test]
