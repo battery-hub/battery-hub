@@ -26,6 +26,13 @@
 //!   also reads an 'O'/'F' (taken/busy) acknowledgement with HidD_GetInputReport, which node-hid
 //!   doesn't have, so the Electron app simply sends a request that gets no reply again, and so
 //!   does this port.
+//! - 0x0555 BlackShark V2 Pro (2023) dongle (issue #503): the YS-Tech frame without the CRC
+//!   (bytes 3-4 stay 0) and with sequence 0, as Razer Synapse's own headset module sends it
+//!   (OpenSynapse's RazerMxicHeadsetProtocol; OpenRazer PR #2862, HaloBattery, blackshark-battery
+//!   and ferloom send the same bytes). Remote mode is sent twice, 35 ms apart, without waiting for
+//!   an answer, as Synapse does; local mode once on the way out. Captured replies: 21 01 01 4B =
+//!   75 %. The dongle also pushes 02 0D 50 49 01 C0 status reports, which don't fit a frame and are
+//!   skipped. Not confirmed on hardware yet. (upgrade-electron c7561ab)
 //!
 //! The level is the headset's own percentage and charging is its cable flag, both "customer data"
 //! GETs (group 0x08) answered with op 01 and no 0x80|seq: from nightdevx/barracuda-x-battery (MIT,
@@ -48,6 +55,9 @@ use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 const RAZER: u16 = 0x1532;
 const MACRONIX: u16 = 0x0552;
 const YSTECH: u16 = 0x0550;
+const BLACKSHARK: u16 = 0x0555;
+/// The BlackShark's pause between its two remote-mode frames.
+const BLACKSHARK_REMOTE_GAP_MS: u64 = 35;
 const VENDOR_PAGE: u16 = 0xff00;
 const REPORT_SIZE: usize = 64;
 /// A RACE command: its group and body.
@@ -110,6 +120,9 @@ pub fn frame_for(product_id: u16, race: &[u8]) -> Vec<u8> {
     frame[1] = 0x80;
     frame[2] = race.len() as u8;
     frame[5..5 + race.len()].copy_from_slice(race);
+    if product_id == BLACKSHARK {
+        return frame;
+    }
     let crc = crc16_xmodem(&frame);
     frame[3] = (crc & 0xff) as u8;
     frame[4] = (crc >> 8) as u8;
@@ -263,7 +276,7 @@ fn ms_left(deadline: Instant) -> i32 {
 /// customer-data GET, which is answered by that instead of the sequence number. `Ok(None)` when
 /// nothing answered; `Err` only for a failed HID call.
 fn race(io: &mut impl Io, path: &CStr, product_id: u16, (group, body): Command<'_>, custom: Option<u8>) -> Res<Option<Vec<u8>>> {
-    let seq = next_sequence();
+    let seq = if product_id == BLACKSHARK { 0 } else { next_sequence() };
     let answer = match custom {
         Some(cmd) => custom_answer(cmd),
         None => answers(group, seq),
@@ -346,12 +359,52 @@ fn in_remote_mode(io: &mut impl Io, path: &CStr, product_id: u16) -> Result<Hear
     Ok(Heard::Samples(samples))
 }
 
+/// A BlackShark frame (sequence 0) sent without waiting for an answer.
+fn send_blackshark(io: &mut impl Io, path: &CStr, (group, body): Command<'_>) -> Res<usize> {
+    let mut request = vec![0x50, 0x41, group, 0x00];
+    request.extend_from_slice(body);
+    io.write(path, &frame_for(BLACKSHARK, &request))
+}
+
+/// JS `readBlackShark`'s `try` block: remote mode twice, then the percentage and cable flag.
+fn blackshark_in_remote_mode(io: &mut impl Io, path: &CStr) -> Result<Reading, Stop> {
+    for _ in 0..2 {
+        send_blackshark(io, path, REMOTE_MODE).map_err(Stop::Hid)?;
+        io.sleep(BLACKSHARK_REMOTE_GAP_MS);
+    }
+    let (group, body) = custom_get(PERCENT);
+    let percent = custom_value(race(io, path, BLACKSHARK, (group, &body), Some(PERCENT)).map_err(Stop::Hid)?.as_deref());
+    let Some(percent) = percent.filter(|p| *p <= 100) else {
+        return Err(Stop::Headset("headset is off"));
+    };
+    let (group, body) = custom_get(CABLE);
+    let cable = custom_value(race(io, path, BLACKSHARK, (group, &body), Some(CABLE)).map_err(Stop::Hid)?.as_deref());
+    Ok(Reading::new(percent.max(1), cable == Some(1)))
+}
+
+/// JS `readBlackShark`: local mode once on the way out, whatever happened (as below, not after a
+/// failed HID call).
+fn read_blackshark(io: &mut impl Io, path: &CStr) -> Res<Reading> {
+    let heard = blackshark_in_remote_mode(io, path);
+    if !matches!(heard, Err(Stop::Hid(_))) {
+        let _ = send_blackshark(io, path, LOCAL_MODE);
+    }
+    match heard {
+        Ok(reading) => Ok(reading),
+        Err(Stop::Hid(e)) => Err(e),
+        Err(Stop::Headset(e)) => Err(e.to_string()),
+    }
+}
+
 fn read_battery_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
     let channel = channel_of(d).ok_or_else(|| "no command channel".to_string())?;
     let path = channel.path.as_c_str();
     let product_id = d.product_id;
     io.acquire(path)?;
     io.read_queued(path)?;
+    if product_id == BLACKSHARK {
+        return read_blackshark(io, path);
+    }
     if product_id == MACRONIX && !enter_app_mode(io, path)? {
         return Err("headset is not answering".into());
     }
@@ -376,7 +429,7 @@ impl Driver for BarracudaX {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        d.vendor_id == RAZER && (d.product_id == MACRONIX || d.product_id == YSTECH) && channel_of(d).is_some()
+        d.vendor_id == RAZER && [MACRONIX, YSTECH, BLACKSHARK].contains(&d.product_id) && channel_of(d).is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
@@ -452,6 +505,75 @@ mod tests {
             assert_eq!(ys, expected);
             assert_eq!(frame_for(MACRONIX, race), [&[0x01, 0x80, race.len() as u8][..], race].concat());
         }
+    }
+
+    /// The BlackShark dongle as the JS test fakes it: each read answers the last command written
+    /// (byte 10), the first GET 21 with a status report in front.
+    #[derive(Default)]
+    struct BlackShark {
+        writes: Vec<Vec<u8>>,
+        sleeps: Vec<u64>,
+        sent_status: bool,
+        percent: u8,
+    }
+
+    impl Io for BlackShark {
+        fn acquire(&mut self, _path: &CStr) -> Res<()> {
+            Ok(())
+        }
+        fn read_queued(&mut self, _path: &CStr) -> Res<Vec<Vec<u8>>> {
+            Ok(Vec::new())
+        }
+        fn write(&mut self, _path: &CStr, bytes: &[u8]) -> Res<usize> {
+            self.writes.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+        fn read(&mut self, _path: &CStr, _timeout_ms: i32) -> Res<Vec<u8>> {
+            let head = [0x02, 0x0e, 0x50, 0x49, 0x08, 0xce, 0x2d, 0x83, 0x03, 0x00, 0x04, 0x00];
+            Ok(match self.writes.last().map(|f| f[10]) {
+                Some(0x21) if !self.sent_status => {
+                    self.sent_status = true;
+                    vec![0x02, 0x0d, 0x50, 0x49, 0x01, 0xc0, 0, 0, 0, 0, 0x30, 0]
+                }
+                Some(0x21) => [&head[..], &[0x21, 0x01, 0x01, self.percent]].concat(),
+                Some(0x2a) => [&head[..], &[0x2a, 0x01, 0x01, 0x01]].concat(),
+                _ => Vec::new(),
+            })
+        }
+        fn sleep(&mut self, ms: u64) {
+            self.sleeps.push(ms);
+        }
+    }
+
+    // test/check-1212.test.js 'Razer BlackShark V2 Pro (2023) dongle 1532:0555: Synapse's PA frames
+    // without CRC, seq 0, reply 21 01 01 <pct> (#503)'
+    #[test]
+    fn blackshark_v2_pro_2023_dongle_synapses_frames_without_crc_seq_0() {
+        let d = test_device(RAZER, 0x0555, "Razer BlackShark V2 Pro 2.4", &[(0x0c, 1), (VENDOR_PAGE, 1)]);
+        assert_eq!(crate::drivers::detect(&d).map(|x| x.id()), Some("barracuda-x"));
+        let remote = frame_for(0x0555, &[0x50, 0x41, 0x0e, 0x00, 0x02, 0xe1, 0x01]);
+        assert_eq!(remote[..12], [0x02, 0x80, 0x07, 0, 0, 0x50, 0x41, 0x0e, 0x00, 0x02, 0xe1, 0x01]);
+        assert_eq!(remote.len(), 64);
+        let mut io = BlackShark { percent: 0x4b, ..BlackShark::default() };
+        assert_eq!(read_battery_with(&mut io, &d), Ok(Reading::new(75, true)));
+        let sent: Vec<Vec<u8>> = io.writes.iter().map(|f| f[7..12].to_vec()).collect();
+        assert_eq!(
+            sent,
+            [
+                vec![0x0e, 0, 2, 0xe1, 1],
+                vec![0x0e, 0, 2, 0xe1, 1],
+                vec![0x08, 0, 3, 0x21, 0],
+                vec![0x08, 0, 3, 0x2a, 0],
+                vec![0x0e, 0, 2, 0xe1, 0]
+            ]
+        );
+        assert_eq!(io.sleeps, [35, 35]);
+        assert!(io.writes.iter().all(|f| f[3] == 0 && f[4] == 0), "no CRC");
+        // a level over 100 is the headset being off; local mode still goes out
+        let mut off = BlackShark { percent: 0xff, ..BlackShark::default() };
+        assert_eq!(read_battery_with(&mut off, &d), Err("headset is off".to_string()));
+        assert_eq!(off.writes.last().unwrap()[7..12], [0x0e, 0, 2, 0xe1, 0]);
+        assert!(crate::unconfirmed::IDS.contains(&"1532:0555"));
     }
 
     #[test]

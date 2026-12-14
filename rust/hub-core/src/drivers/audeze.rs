@@ -1,4 +1,5 @@
-//! Audeze Maxwell and Maxwell 2, and Skullcandy's PLYR / Crusher PLYR 720. Port of
+//! Audeze Maxwell and Maxwell 2, Skullcandy's PLYR / Crusher PLYR 720, and the Turtle Beach
+//! Stealth 500P dongle. Port of
 //! src/main/hid/drivers/audeze.js (upgrade-electron). Protocol recovered by HeadsetControl from
 //! Audeze's own app.
 //!
@@ -30,6 +31,12 @@ const AUDEZE_PRODUCTS: [u16; 6] = [0x4b19, 0x4b18, 0x4b29, 0x4b28, 0x4b1e, 0x4ba
 /// the author's PLYR 720).
 const SKULLCANDY: u16 = 0x34f0;
 const SKULLCANDY_PRODUCTS: [u16; 2] = [0x3210, 0x5310];
+/// The Turtle Beach Stealth 500P dongle (10f5:2280, issue #510) too: GhouI's tb-battery reader
+/// sends these bytes on its FF13 collection and reads 05 5D 05 00 D6 0C 00 00 <percent> back from
+/// input report 7; the reporter's scan has that collection and caught nothing, as a pulled reply
+/// would. Swarm II itself wasn't read. Not confirmed on hardware yet. (upgrade-electron cd2bc8a)
+const TURTLE_BEACH: u16 = 0x10f5;
+const TURTLE_BEACH_PRODUCTS: [u16; 1] = [0x2280];
 
 const REPORT_OUT: u8 = 0x06;
 const REPORT_SIZE: usize = 62;
@@ -59,6 +66,7 @@ fn products(vendor_id: u16) -> &'static [u16] {
     match vendor_id {
         AUDEZE => &AUDEZE_PRODUCTS,
         SKULLCANDY => &SKULLCANDY_PRODUCTS,
+        TURTLE_BEACH => &TURTLE_BEACH_PRODUCTS,
         _ => &[],
     }
 }
@@ -280,6 +288,16 @@ mod tests {
         }
         assert!(!Audeze.matches(&device(0x34f0, 0x4b19, &[])));
         assert!(!Audeze.matches(&device(0x3329, 0x3210, &[])));
+    }
+
+    // test/check-1212.test.js 'Turtle Beach Stealth 500P dongle 10f5:2280 is read like the Maxwell
+    // (Airoha D6 0C on FF13) (#510)'
+    #[test]
+    fn turtle_beach_stealth_500p_dongle_is_read_like_the_maxwell() {
+        let d = device(0x10f5, 0x2280, &[("c", 0x0c, 1), ("v", 0xff13, 1)]);
+        assert_eq!(drivers::detect(&d).map(|d| d.id()), Some("audeze"));
+        assert_ne!(drivers::detect(&device(0x10f5, 0x5004, &[("c", 0x0c, 1), ("v", 0xff13, 1)])).map(|d| d.id()), Some("audeze"));
+        assert!(crate::unconfirmed::IDS.contains(&"10f5:2280"));
     }
 
     #[test]

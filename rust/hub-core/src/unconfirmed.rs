@@ -107,6 +107,8 @@ pub const IDS: &[&str] = &[
     "093a:824a", // Glorious Model D 2 Wireless cable (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
     "093a:826d", // Glorious Model O 2 Mini Wireless (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
     "093a:826a", // Glorious Model O 2 Mini Wireless cable (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
+    "10f5:2280", // Turtle Beach Stealth 500P dongle (#510, audeze.js: Airoha D6 0C on FF13, GhouI tb-battery)
+    "1532:0555", // Razer BlackShark V2 Pro (2023) dongle (#503, barracuda-x.js: Synapse's PA frame, no CRC)
     "0416:e324", // MelGeek MG-Dongle (#441, MelGeek Hive 10 60)
     "331a:502e", // Genesis Zircon 660 Pro 2.4G (#485, Genesis' own software)
     "373e:0084", // LunaFury TYPE33 8K receiver (#422, mouse.lunafury.games getBatPer)
@@ -282,7 +284,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 180);
+        assert_eq!(IDS.len(), 182);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 
