@@ -10,7 +10,8 @@
 //! listing and a battery read on the same receiver never threw away each other's replies. Here
 //! everything runs one call at a time on the thread that owns the [`Hid`], so no lock is needed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::CStr;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -59,6 +60,48 @@ pub fn is_target(device: &LogicalDevice) -> bool {
         && RECEIVER_PIDS.contains(&device.product_id)
         && channel_of(device, 0x01).is_some()
         && channel_of(device, 0x02).is_some()
+}
+
+/// The c547 reports no USB serial number (Solaar shows HID_UNIQ empty), so the catalog puts two of
+/// them under one id (issue #487: a G515 on its own receiver next to a PRO X's) and only the first
+/// was asked. Windows names each collection ...&MI_02&Col01#8&<hash>&0&0000#{guid}; the collections
+/// of one receiver's HID++ interface share 8&<hash>&0. Only a device holding more than one HID++
+/// long channel is split this way, each part keeping only its own receiver's collections; one
+/// receiver stays as it was. (upgrade-electron eb883fd)
+static WINDOWS_COLLECTION: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?i)&col[0-9a-f]+#([^#]+)&[0-9a-f]{4}#").expect("valid pattern"));
+
+fn interface_of(path: &CStr) -> String {
+    let path = path.to_string_lossy();
+    WINDOWS_COLLECTION.captures(&path).map(|m| m[1].to_lowercase()).unwrap_or_default()
+}
+
+/// JS `receiversOf(device)`: each receiver behind this catalog device, with its cache key (the
+/// device id, or "<id>|<interface>" when split).
+fn receivers_of(device: &LogicalDevice) -> Vec<(LogicalDevice, String)> {
+    let whole = || vec![(device.clone(), device.id.clone())];
+    let longs = device.channels.iter().filter(|c| c.usage_page == 0xff00 && c.usage == 0x02).count();
+    if longs < 2 {
+        return whole();
+    }
+    let mut groups: Vec<(String, Vec<Channel>)> = Vec::new(); // in the order first seen, as a JS Map
+    for c in &device.channels {
+        let k = interface_of(&c.path);
+        match groups.iter_mut().find(|(g, _)| *g == k) {
+            Some((_, list)) => list.push(c.clone()),
+            None => groups.push((k, vec![c.clone()])),
+        }
+    }
+    let parts: Vec<(LogicalDevice, String)> = groups
+        .into_iter()
+        .map(|(k, channels)| (LogicalDevice { channels, ..device.clone() }, format!("{}|{k}", device.id)))
+        .filter(|(receiver, _)| is_target(receiver))
+        .collect();
+    if parts.is_empty() {
+        whole()
+    } else {
+        parts
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,7 +201,7 @@ fn scan_receiver(ask: &mut dyn FnMut(u8) -> Res<Vec<u8>>) -> Scan {
     Scan { answered, devices, timed_out }
 }
 
-/// JS `cache`: receiver id -> devices found on it, while it stays plugged in.
+/// JS `cache`: receiver id (| interface when split) -> devices found on it, while it stays plugged in.
 static CACHE: LazyLock<Mutex<HashMap<String, Vec<Found>>>> = LazyLock::new(Default::default);
 
 // HID++ 1.0 long register read of 0xB5: sent as a short report, answered as a long one. The
@@ -238,44 +281,54 @@ fn expand(
     fresh: bool,
     ask: &mut dyn FnMut(&LogicalDevice, u8) -> Res<Vec<u8>>,
 ) -> Vec<LogicalDevice> {
-    cache.retain(|id, _| devices.iter().any(|d| &d.id == id)); // unplugged receivers are forgotten
+    // unplugged receivers are forgotten
+    let present: HashSet<String> =
+        devices.iter().filter(|d| is_target(d)).flat_map(|d| receivers_of(d).into_iter().map(|(_, key)| key)).collect();
+    cache.retain(|key, _| present.contains(key));
     let mut out = Vec::new();
     for device in devices {
         if !is_target(&device) {
             out.push(device);
             continue;
         }
-        if fresh || !cache.contains_key(&device.id) {
-            // The JS caught a failed scan as unanswered; scan_receiver itself never fails.
-            let scan = scan_receiver(&mut |sub| ask(&device, sub));
-            if scan.answered {
-                let kept: Vec<Found> = cache
-                    .get(&device.id)
-                    .map(|before| {
-                        before
-                            .iter()
-                            .filter(|d| scan.timed_out.contains(&d.slot) && !scan.devices.iter().any(|f| f.wpid == d.wpid))
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let mut found = scan.devices;
-                found.extend(kept);
-                found.sort_by_key(|f| f.slot);
-                if found.is_empty() {
-                    cache.remove(&device.id);
-                } else {
-                    cache.insert(device.id.clone(), found);
+        let mut children: Vec<LogicalDevice> = Vec::new();
+        for (receiver, key) in receivers_of(&device) {
+            if fresh || !cache.contains_key(&key) {
+                // The JS caught a failed scan as unanswered; scan_receiver itself never fails.
+                let scan = scan_receiver(&mut |sub| ask(&receiver, sub));
+                if scan.answered {
+                    let kept: Vec<Found> = cache
+                        .get(&key)
+                        .map(|before| {
+                            before
+                                .iter()
+                                .filter(|d| scan.timed_out.contains(&d.slot) && !scan.devices.iter().any(|f| f.wpid == d.wpid))
+                                .cloned()
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let mut found = scan.devices;
+                    found.extend(kept);
+                    found.sort_by_key(|f| f.slot);
+                    if found.is_empty() {
+                        cache.remove(&key);
+                    } else {
+                        cache.insert(key.clone(), found);
+                    }
+                }
+            }
+            for f in cache.get(&key).into_iter().flatten() {
+                let child = child_of(&receiver, f); // receiver.id is the device's id: child ids don't change
+                if !children.iter().any(|c| c.id == child.id) {
+                    children.push(child); // the same model on two receivers: the first wins
                 }
             }
         }
-        match cache.get(&device.id) {
-            None => out.push(device),
-            Some(found) => {
-                let children: Vec<LogicalDevice> = found.iter().map(|f| child_of(&device, f)).collect();
-                out.push(LogicalDevice { expanded: true, ..device });
-                out.extend(children);
-            }
+        if children.is_empty() {
+            out.push(device);
+        } else {
+            out.push(LogicalDevice { expanded: true, ..device });
+            out.extend(children);
         }
     }
     out
@@ -422,6 +475,53 @@ mod tests {
     }
 
     const ALL: [&str; 3] = ["1133:50503:ABC", "1133:50503:ABC:408e", "1133:50503:ABC:409f"];
+
+    // test/lightspeed.test.js 'two c547 receivers without a serial (one id): each is asked for its
+    // own devices (#487)'
+    #[test]
+    fn two_c547_receivers_without_a_serial_are_each_asked_for_their_own_devices() {
+        let p = |hash: &str, col: u8, n: u8| {
+            format!(r"\\?\HID#VID_046D&PID_C547&MI_02&Col0{col}#8&{hash}&0&000{n}#{{4d1e55b2-f16f-11cf-88cb-001111000030}}")
+        };
+        let ch = |path: String, usage| Channel { path: std::ffi::CString::new(path).unwrap(), usage_page: 0xff00, usage, interface: -1 };
+        let both = LogicalDevice {
+            id: "1133:50503:".into(),
+            manufacturer: "Logitech".into(),
+            channels: vec![ch(p("aaaa", 1, 0), 1), ch(p("aaaa", 2, 1), 2), ch(p("bbbb", 1, 0), 1), ch(p("bbbb", 2, 1), 2)],
+            ..test_device(LOGITECH, 0xc547, "USB Receiver", &[])
+        };
+        let prox = Paired { pairing: hex("20 07 08 40 93 11 00 02 b1"), name: named(0x40, "PRO X") };
+        let g515 = Paired { pairing: hex("20 07 08 40 b4 11 00 01 b1"), name: named(0x40, "G515 LS TKL") };
+        let calls = RefCell::new(Vec::new());
+        let (mut on_a, mut on_b) = (answering(&[Some(prox)], &calls), answering(&[Some(g515)], &calls));
+        let asked = RefCell::new(0usize); // scans: each starts at slot 1's pairing
+        let mut ask = |r: &LogicalDevice, sub: u8| {
+            if sub == PAIRING {
+                *asked.borrow_mut() += 1;
+            }
+            if r.channels[0].path.to_string_lossy().contains("aaaa") {
+                on_a(r, sub)
+            } else {
+                on_b(r, sub)
+            }
+        };
+        let mut cache = HashMap::new();
+        let out = expand(&mut cache, vec![both.clone()], false, &mut ask);
+        assert_eq!(ids(&out), ["1133:50503:", "1133:50503::4093", "1133:50503::40b4"]);
+        assert_eq!(out[1..].iter().map(|d| d.product.as_str()).collect::<Vec<_>>(), ["PRO X", "G515 LS TKL"]);
+        assert!(out[1].channels.iter().all(|c| c.path.to_string_lossy().contains("aaaa")));
+        assert!(out[2].channels.iter().all(|c| c.path.to_string_lossy().contains("bbbb")));
+        assert_eq!(*asked.borrow(), 2);
+        // the G515's receiver unplugged: its card goes, the PRO X stays
+        let one = LogicalDevice { channels: both.channels[..2].to_vec(), ..both.clone() };
+        let again = expand(&mut cache, vec![one.clone()], false, &mut ask);
+        assert_eq!(ids(&again), ["1133:50503:", "1133:50503::4093"]);
+        assert_eq!(*asked.borrow(), 3); // one receiver alone is keyed by its id, as before: asked once more
+        let third = expand(&mut cache, vec![one], false, &mut ask);
+        assert_eq!(ids(&third), ["1133:50503:", "1133:50503::4093"]);
+        assert_eq!(*asked.borrow(), 3);
+        assert_eq!(interface_of(&std::ffi::CString::new(p("AbCd", 2, 1)).unwrap()), "8&abcd&0");
+    }
 
     #[test]
     fn a_receiver_lists_one_child_per_paired_device_after_the_receiver_itself() {

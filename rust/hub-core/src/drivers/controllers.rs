@@ -354,19 +354,47 @@ const SINPUT: [(u16, u16); 6] =
 
 // ---- GameSir Cyclone 2 ----
 
-/// GameSir Cyclone 2 (issue #495), as GameSir's own GameSir Connect 1.17.7 reads it (proxyC2,
-/// parseGamepadState; read 2026-12-13): nothing is asked, the pad streams input report 0x12 on its
-/// 0xFFF0 collection, byte 35 the charge state (1 = charging) and byte 36 the percent. Connect lists
-/// the C2 as 101d / 1053 (cable) and 102a / 100b (wireless); 0575 is the owner's. Not confirmed on
-/// hardware. (upgrade-electron 509dcb6)
+/// GameSir Cyclone 2 (#495) and G7 Pro 8K (#512), as GameSir Connect 1.17.7 reads them (read again
+/// 2026-12-15): it opens the 0xFFF0 collection, writes the heartbeat 0F F2 00 (report 0x0F) at once
+/// and every second after, and reads input report 0x12: byte 35 the charge state (charging only
+/// when 1), byte 36 the percent. Without the heartbeat the channel is silent (vdemonchy/
+/// cyclone2-linux, danielcadev/openpad-hub, broroeror/gamesir-linux-tools). Cyclone 2: 101d / 1053
+/// cable, 102a / 100b receiver (100b names itself "Xbox 360 Controller for Windows"). 0575 is the
+/// receiver with no pad behind it (pad off, asleep or charging on its dock, or in its macro mode):
+/// all-zero 0x12 frames, no answers. A wired pad has two 0xFFF0 channels, one empty, so each is
+/// tried. Not confirmed on hardware. (upgrade-electron 509dcb6, 25adfe5)
 const GAMESIR: u16 = 0x3537;
 const GAMESIR_C2: [u16; 5] = [0x0575, 0x101d, 0x102a, 0x1053, 0x100b];
+const GAMESIR_HEARTBEAT: [u8; 3] = [0x0f, 0xf2, 0x00];
 
 pub fn parse_gamesir_c2(f: &[u8]) -> Option<Reading> {
     if f.len() < 37 || f[0] != 0x12 || !(1..=100).contains(&f[36]) {
         return None;
     }
     Some(Reading::new(f[36], f[35] == 1))
+}
+
+/// An empty receiver's frame: sticks (bytes 1-4, about 128 at rest on a live pad) and level all zero.
+fn is_empty_gamesir(f: &[u8]) -> bool {
+    f.len() >= 37 && f[0] == 0x12 && f[1..=4].iter().all(|&b| b == 0) && f[36] == 0
+}
+
+/// Every 0xFFF0 channel, with the heartbeat; only empty frames everywhere means no pad behind it.
+fn read_gamesir<P: Port>(port: &mut P, d: &LogicalDevice, parse: fn(&[u8]) -> Option<Reading>) -> Res<Option<Answer>> {
+    let empty = std::cell::Cell::new(false);
+    for c in d.channels.iter().filter(|c| c.usage_page == 0xfff0) {
+        let seen = |f: &[u8]| {
+            if is_empty_gamesir(f) {
+                empty.set(true);
+            }
+            parse(f)
+        };
+        let ask = Ask { next: &mut || GAMESIR_HEARTBEAT.to_vec(), repoke_ms: 700 };
+        if let Some(reading) = listen(port, c, seen, 2000, Some(ask))? {
+            return Ok(Some(Answer::Reading(reading)));
+        }
+    }
+    Ok(empty.get().then_some(Answer::Offline))
 }
 
 /// 0575 is also what an idle G7 Pro 8K receiver shows (ferloom, myfinder): take it only when it
@@ -377,14 +405,16 @@ fn is_cyclone2(d: &LogicalDevice) -> bool {
 
 // ---- GameSir G7 Pro 8K ----
 
-/// GameSir G7 Pro 8K (issue #512): the same report 0x12 on FFF0:0040 as the Cyclone 2, brought by
-/// the heartbeat 0F F2 00 that GameSir Connect keeps sending (it changes no setting); byte 36 the
-/// percent, bit 0 of byte 35 charging. Ids 1033 / 1035 / 10c5 (cable) / 10c6 (receiver) / 10b8
-/// (SDL usb_ids.h). Sources: agnostos-t/gamesir-battery-tray (matched GameSir Connect on
-/// hardware), krisgfx9 and ferloom captures. Its Xbox side (XInput) always says FULL, which is why
-/// the card showed 100. Not confirmed on hardware. (upgrade-electron 22badc5)
-const GAMESIR_G7: [u16; 5] = [0x1033, 0x1035, 0x10c5, 0x10c6, 0x10b8];
-const G7_HEARTBEAT: [u8; 3] = [0x0f, 0xf2, 0x00];
+/// GameSir G7 Pro 8K (#512): read like the Cyclone 2 above; bit 0 of byte 35 charging. The ids are
+/// GameSir Connect 1.17.7's "G7 Pro 8K" model (cable / receiver pairs per edition); 10b8 from SDL
+/// usb_ids.h. Also agnostos-t/gamesir-battery-tray, broroeror/gamesir-linux-tools. Its Xbox side
+/// (XInput) always says FULL, which is why the old "Xbox controller" card showed 100. Not confirmed
+/// on hardware. (upgrade-electron 22badc5, 25adfe5)
+const GAMESIR_G7: [u16; 29] = [
+    0x10b7, 0x10b9, 0x10cd, 0x10ce, 0x10c5, 0x10c6, 0x10fd, 0x10fe, 0x10c7, 0x10c8, 0x10c9, 0x10ca, 0x10cb, 0x10cc,
+    0x1032, 0x1033, 0x1034, 0x1035, 0x1036, 0x1037, 0x0913, 0x0914, 0x0929, 0x092a, 0x0927, 0x0928, 0x10fb, 0x10fc,
+    0x10b8,
+];
 
 pub fn parse_gamesir_g7(f: &[u8]) -> Option<Reading> {
     if f.len() < 37 || f[0] != 0x12 || !(1..=100).contains(&f[36]) {
@@ -454,7 +484,7 @@ fn plan(d: &LogicalDevice) -> Option<Plan<'_>> {
         return plan_on(has(d, 0xfff0, None), Kind::GameSirC2);
     }
     if vendor == GAMESIR && GAMESIR_G7.contains(&product) {
-        return plan_on(has(d, 0xfff0, Some(0x40)), Kind::GameSirG7);
+        return plan_on(has(d, 0xfff0, None), Kind::GameSirG7);
     }
     if SINPUT.contains(&(vendor, product)) {
         return plan_on(pad, Kind::SInput);
@@ -511,10 +541,8 @@ fn read<P: Port>(port: &mut P, d: &LogicalDevice, p: &Plan<'_>) -> Res<Option<An
             listen(port, c, parse_shield, 1500, Some(Ask { next: &mut shield_request, repoke_ms: REPOKE_MS }))?
         }
         Kind::Luna => listen(port, c, parse_luna, 2000, None)?,
-        Kind::GameSirC2 => listen(port, c, parse_gamesir_c2, 2000, None)?,
-        Kind::GameSirG7 => {
-            listen(port, c, parse_gamesir_g7, 2000, Some(Ask { next: &mut || G7_HEARTBEAT.to_vec(), repoke_ms: 700 }))?
-        }
+        Kind::GameSirC2 => return read_gamesir(port, d, parse_gamesir_c2),
+        Kind::GameSirG7 => return read_gamesir(port, d, parse_gamesir_g7),
         Kind::SInput => listen(port, c, parse_sinput, 1500, None)?,
     };
     Ok(reading.map(Answer::Reading))
@@ -815,7 +843,7 @@ mod tests {
         assert_eq!(detected(&g7), Some("controllers"));
         // 0575 is a Cyclone 2 only when it says so (an idle G7 receiver uses the same id)
         assert_eq!(detected(&test_device(0x3537, 0x0575, "GameSir Receiver", &ch)), None);
-        assert_eq!(detected(&device(0x3537, 0x10c6, &[(0xfff0, 0x41)])), None, "another 0xFFF0 usage");
+        assert_eq!(detected(&device(0x3537, 0x10c6, &[(0xfff0, 0x41)])), Some("controllers"), "any 0xFFF0 usage (25adfe5)");
         assert_eq!(parse_gamesir_g7(&g7_status(0x03, 66)), lvl(66, true));
         assert_eq!(parse_gamesir_g7(&g7_status(0x02, 66)), lvl(66, false));
         assert_eq!(parse_gamesir_g7(&g7_status(0x02, 0)), None);
@@ -825,6 +853,61 @@ mod tests {
         assert_eq!(fake.writes, vec![vec![0x0f, 0xf2, 0x00]]);
         for id in ["1033", "1035", "10c5", "10c6", "10b8"] {
             assert!(crate::unconfirmed::IDS.contains(&format!("3537:{id}").as_str()), "{id}");
+        }
+    }
+
+    /// Answers by channel: `live` on the channels named in it, an all-zero 0x12 frame elsewhere.
+    struct ByPath {
+        live: Vec<&'static str>,
+        writes: Vec<(String, Vec<u8>)>,
+    }
+
+    impl Port for ByPath {
+        fn acquire(&mut self, _path: &CStr) -> Res<()> {
+            Ok(())
+        }
+        fn read_queued(&mut self, _path: &CStr) -> Res<Vec<Vec<u8>>> {
+            Ok(Vec::new())
+        }
+        fn read(&mut self, path: &CStr, _timeout_ms: i32) -> Res<Vec<u8>> {
+            let mut f = vec![0u8; 64];
+            f[0] = 0x12;
+            if self.live.contains(&path.to_str().unwrap()) {
+                f[1..=4].fill(0x80);
+                f[35] = 1;
+                f[36] = 57;
+            } else {
+                f[63] = 0xcc;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            Ok(f)
+        }
+        fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
+            self.writes.push((path.to_str().unwrap().to_string(), bytes.to_vec()));
+            Ok(bytes.len())
+        }
+    }
+
+    // test/check-1212.test.js 'GameSir heartbeat on every FFF0 channel: Cyclone 2 on 100b, empty 0575
+    // receiver is off, more G7 ids (#495, #512)'
+    #[test]
+    fn gamesir_heartbeat_on_every_fff0_channel_empty_0575_is_off_more_g7_ids() {
+        // 100b: the receiver that names itself "Xbox 360 Controller for Windows", one empty channel then the live one
+        let c2 = test_device(0x3537, 0x100b, "Xbox 360 Controller for Windows", &[(0xfff0, 0x01), (0xfff0, 0x40)]);
+        assert_eq!(detected(&c2), Some("controllers"));
+        let mut port = ByPath { live: vec!["p1"], writes: Vec::new() };
+        assert_eq!(read_controller(&mut port, &c2), Ok(Reading::new(57, true)));
+        let first = |p: &str| port.writes.iter().find(|(w, _)| w == p).map(|(_, b)| b.clone());
+        assert_eq!(first("p0"), Some(vec![0x0f, 0xf2, 0x00]));
+        assert_eq!(first("p1"), Some(vec![0x0f, 0xf2, 0x00]));
+        // 0575 with only all-zero frames (the #495 scan): no pad behind the receiver
+        let receiver = test_device(0x3537, 0x0575, "GameSir-Cyclone 2", &[(0xfff0, 0x40)]);
+        let mut port = ByPath { live: Vec::new(), writes: Vec::new() };
+        assert_eq!(read_controller(&mut port, &receiver), Err("controller is off".to_string()));
+        // G7 Pro 8K: GameSir Connect's wider id list, any FFF0 usage
+        for pid in [0x1032u16, 0x1034, 0x10c8, 0x0913] {
+            assert_eq!(detected(&test_device(0x3537, pid, "GameSir-G7 Pro 8K", &[(0xfff0, 0x01)])), Some("controllers"), "{pid:04x}");
+            assert!(crate::unconfirmed::IDS.contains(&format!("3537:{pid:04x}").as_str()), "{pid:04x}");
         }
     }
 

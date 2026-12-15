@@ -8,6 +8,26 @@ use super::{re, Entry, Fields, Part, Partial, Rule, Step, Via};
 /// table.js `gskyBattery`: GSKY wireless keyboard modules (Red Square Alumix TKL, Dark Project ONIONITE
 /// 87): the answer to 05 01 01 0a 07 8b is 05 a1 01 0a <..> 8b <..> <..> <level>, after report id 7
 /// when asked that way.
+/// Razer's AudioValkyrie headsets (BlackShark V3 family): class 0x21 forwarded by the dongle (byte
+/// 9 = 0x80), reply 02 02 60 00 00 00 05 00 00 80 21 <01 reply | 02 push> 01 <level>; 0xff = the
+/// radio link isn't up.
+fn blackshark_v3_battery() -> Step {
+    Step::new(razer_headset_request(0x21, 0x80), |f, _, _| {
+        if f.len() < 14
+            || f[0] != 0x02
+            || f[1] != 0x02
+            || f[2] != 0x60
+            || f[9] != 0x80
+            || f[10] != 0x21
+            || (f[11] != 0x01 && f[11] != 0x02)
+            || f[12] != 0x01
+        {
+            return None;
+        }
+        Some(if f[13] == 0 || f[13] > 100 { OFFLINE } else { Part::level(f[13]) })
+    })
+}
+
 fn gsky_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     let o = if f.first() == Some(&0x05) {
         0
@@ -328,21 +348,20 @@ pub(super) fn entries() -> Vec<Entry> {
         // poll is a minute by default and never under 10 s.
         Entry {
             channel: Some(vec![Rule::page(0xff14).usage(0x01)]),
-            steps: vec![Step::new(razer_headset_request(0x21, 0x80), |f, _, _| {
-                if f.len() < 14
-                    || f[0] != 0x02
-                    || f[1] != 0x02
-                    || f[2] != 0x60
-                    || f[9] != 0x80
-                    || f[10] != 0x21
-                    || (f[11] != 0x01 && f[11] != 0x02)
-                    || f[12] != 0x01
-                {
-                    return None;
-                }
-                Some(if f[13] == 0 || f[13] > 100 { OFFLINE } else { Part::level(f[13]) })
-            })],
+            steps: vec![blackshark_v3_battery()],
             ..Entry::new("Razer BlackShark V3", "headset", 0x1532, &[0x0576, 0x0577, 0x0579, 0x057a])
+        },
+        // Razer BlackShark V3 for PlayStation, "BlackShark V3 PS HID" 1532:101E (issue #516). Synapse 4's
+        // own module for 101E registers rzDeviceType AudioValkyrie, the BlackShark V3's class, with 101E
+        // as its own dongle (OpenSynapse's audit of the Synapse bundles; RazerValkyrieHeadsetProtocol:
+        // 21 00 00 with byte 9 = 0x80, reply 21 01 01 <level>). The owner's scan caught Synapse's own EQ
+        // read in the same framing on FF14 report 2 (02 02 60 .. 0f 00 00 80 15 01 0b .., XOR in byte
+        // 62). 101F (its cable) is left out: there byte 9 is 0x00. Not confirmed on hardware.
+        // (upgrade-electron 1089422)
+        Entry {
+            channel: Some(vec![Rule::page(0xff14).usage(0x01)]),
+            steps: vec![blackshark_v3_battery()],
+            ..Entry::new("Razer BlackShark V3 for PlayStation", "headset", 0x1532, &[0x101e])
         },
         // The X9's protocol behind a C-Media dongle (HeadsetControl mchose_v9_pro, issue #43).
         // 291d:385d is C-Media's generic dongle id, also on the GamePro Skadi (#318) and the Secret Gear
@@ -1004,7 +1023,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 61);
+        assert_eq!(mine.len(), 62);
         for e in &mine {
             for &p in &e.product_ids {
                 // an entry matched on its name (the MCHOSE V9 PRO) is looked for under that name
@@ -1093,8 +1112,10 @@ mod tests {
             "Keychron Link-KM",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[59], "Lenovo Wireless VoIP Headset");
-        assert_eq!(names[60], "Logitech G321");
+        assert_eq!(names[60], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[61], "Logitech G321");
+        let v3 = names.iter().position(|n| *n == "Razer BlackShark V3").unwrap();
+        assert_eq!(names[v3 + 1], "Razer BlackShark V3 for PlayStation", "table.js puts it right after (1089422)");
         let x2 = names.iter().position(|n| *n == "Logitech G PRO X 2").unwrap();
         assert_eq!(
             names[x2 + 1..x2 + 8],
@@ -1115,7 +1136,7 @@ mod tests {
         assert_eq!(entry(0x1b1c, 0x0a62).family.as_deref(), Some("Corsair HS80 RGB, Virtuoso XT"));
         assert_eq!(entry(0x35bb, 0xa211).family.as_deref(), Some("HECATE G5 Max"));
         let kinds = |k: &str| mine.iter().filter(|e| e.kind == k).count();
-        assert_eq!((kinds("mouse"), kinds("headset")), (12, 45)); // 5b32f6e: the 1919:1919 mouse, the Maono and the Yealink; b3f42d5: Keychron Link-KM; 00483c3: Genesis
+        assert_eq!((kinds("mouse"), kinds("headset")), (12, 46)); // 1089422: the BlackShark V3 for PlayStation; 5b32f6e: the 1919:1919 mouse, the Maono and the Yealink; b3f42d5: Keychron Link-KM; 00483c3: Genesis
         // a35445b: the Cetra Open right after the Delta II, the G522 right after the G325, as in table.js
         let after = |n: &str| names[names.iter().position(|x| *x == n).unwrap() + 1];
         assert_eq!(after("ASUS ROG Delta II, Pelta, Cetra SpeedNova"), "ASUS ROG Cetra Open Wireless");
@@ -1355,6 +1376,24 @@ mod tests {
         // the headset's own push (02 at byte 11) counts; the V2's 0x61 at byte 2 does not here
         assert_eq!(parse(step, &frame(&[0x02, 0x02, 0x60, 0, 0, 0, 0x05, 0, 0, 0x80, 0x21, 0x02, 0x01, 36])), Some(Part::level(36)));
         assert_eq!(parse(step, &frame(&[0x02, 0x02, 0x61, 0, 0, 0, 0x05, 0, 0, 0x80, 0x21, 0x01, 0x01, 36])), None);
+    }
+
+    // test/protocols.test.js 'Razer BlackShark V3 for PlayStation 1532:101E: the V3 class 0x21 frame on FF14 (#516)'
+    #[test]
+    fn blackshark_v3_for_playstation_101e_asks_the_v3_class_0x21_on_ff14() {
+        let ps = entry(0x1532, 0x101e);
+        assert_eq!(ps.name, "Razer BlackShark V3 for PlayStation");
+        let step = &ps.steps[0];
+        let r = request(step);
+        assert_eq!(&r[..13], &[0x02, 0x00, 0x60, 0, 0, 0, 0x04, 0, 0, 0x80, 0x21, 0, 0]);
+        assert_eq!(r[62], 0xc7);
+        assert_eq!(parse(step, &frame(&[0x02, 0x02, 0x60, 0, 0, 0, 0x05, 0, 0, 0x80, 0x21, 0x01, 0x01, 31])), Some(Part::level(31)));
+        // From the owner's scan: Synapse's EQ-bands reply (class 0x15), not the battery.
+        let mut eq = frame(&[0x02, 0x02, 0x60, 0, 0, 0, 0x0f, 0, 0, 0x80, 0x15, 0x01, 0x0b, 0x05, 0, 0, 0x03, 0x03, 0, 0, 0x02, 0x03, 0x01, 0x01]);
+        eq[62] = 0xf4;
+        assert_eq!(parse(step, &eq), None);
+        let d = test_device(0x1532, 0x101e, "", &[(0x0c, 1), (0xff13, 1), (0xff14, 1)]);
+        assert_eq!(crate::drivers::detect(&d).map(|drv| drv.id()), Some("tabled"));
     }
 
     // test/protocols.test.js 'MCHOSE V9 PRO reads like the X9'

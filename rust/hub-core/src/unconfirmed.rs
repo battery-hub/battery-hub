@@ -56,6 +56,7 @@ pub const IDS: &[&str] = &[
     "24ae:46a1", // Rapoo VT0 Air MAX on its cable (#388, rapoo.js)
     "24ae:1414", // Rapoo VT9 receiver (#513, rapoo.js report 7)
     "24ae:4614", // Rapoo VT9 on its cable (#513, rapoo.js report 7)
+    "1532:101e", // Razer BlackShark V3 for PlayStation (#516, Synapse AudioValkyrie class 0x21 on FF14)
     "24ae:186a", // Rapoo MT760PRO NearLink receiver (#413, rapoo.js BB frame)
     "24ae:1905", // Rapoo V700DIY-98 receiver (#439, rapoo.js BD frame)
     "24ae:1906", // Rapoo V700-DIY 87 receiver (#446, rapoo.js BD frame)
@@ -116,6 +117,30 @@ pub const IDS: &[&str] = &[
     "373e:0084", // LunaFury TYPE33 8K receiver (#422, mouse.lunafury.games getBatPer)
     "260d:0037", // DAREU TG keyboard receiver (#434, ALL IN ONE)
     "260d:1131", // DAREU TG mouse receiver (#434, ALL IN ONE)
+    "3537:10b7", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:10b9", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:10cd", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:10ce", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:10fd", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:10fe", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:10c7", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:10c8", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:10c9", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:10ca", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:10cb", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:10cc", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:1032", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:1034", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:1036", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:1037", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:0913", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:0914", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:0929", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:092a", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:0927", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:0928", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:10fb", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
+    "3537:10fc", // GameSir G7 Pro 8K / Cyclone 2 ids from GameSir Connect 1.17.7 (#512, #495)
     "3537:0575", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
     "3537:101d", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
     "3537:102a", // GameSir Cyclone 2 (#495, GameSir Connect 1.17.7: report 0x12 bytes 35/36)
@@ -286,7 +311,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 184);
+        assert_eq!(IDS.len(), 209);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 
