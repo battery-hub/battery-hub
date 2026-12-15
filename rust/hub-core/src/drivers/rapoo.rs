@@ -23,6 +23,11 @@ const VENDOR: u16 = 0x24ae;
 /// the same way, percent at f[8], and pedro3z0/rapoo-software-linux saw it every ~3 s on a 14a1.
 /// Not confirmed on hardware.
 ///
+/// 1414 is the VT9's receiver and 4614 its cable (Rapoo's AHUB manifest "VT9": productId [17940,
+/// 5140], Dongle_NordicL5, driver VT_nrf54L; issue #513). Wireless-Device-Battery-Monitor captured
+/// 07 10 03 40 06 40 06 01 64 ... (16-byte report, 100 %) on a 1414 and 07 12 ... 02 64 on the 4614
+/// cable (charging). Not confirmed on hardware. (upgrade-electron 73a4859)
+///
 /// Rapoo's Telink mice (the MT760 family) push a different frame on the same channel, report 0xBB:
 ///
 /// ```text
@@ -47,7 +52,7 @@ const VENDOR: u16 = 0x24ae;
 /// 1906 (issue #446, 69 %). The layout and the charging byte are from Wireless-Device-Battery-Monitor
 /// (rapoo_v700.rs, captured live on a V700DIY-75, receiver 1907). Rapoo's web driver was not
 /// reachable here. Nothing is written. The built-in read is not confirmed on hardware.
-const PRODUCTS: [u16; 11] = [0x1413, 0x1417, 0x14a1, 0x14a9, 0x4613, 0x46a1, 0x186a, 0x1205, 0x1905, 0x1906, 0x187b];
+const PRODUCTS: [u16; 13] = [0x1413, 0x1414, 0x1417, 0x14a1, 0x14a9, 0x4613, 0x4614, 0x46a1, 0x186a, 0x1205, 0x1905, 0x1906, 0x187b];
 /// rapoo.js `LISTEN_ONLY`: receivers that get no unlock, only listened to.
 /// 187b (issue #404) isn't in Rapoo's AHUB list, but its collections are those of the listed MT-series
 /// Telink receivers (1870-1876, 186c: ff00:000e control, ffef update), and AHUB only listens there for
@@ -65,7 +70,7 @@ const TIMEOUT: Duration = Duration::from_millis(4000);
 /// The VT3 MAX (1417, issue #285) sends report 7 only every 6-10 s while idle, as
 /// Wireless-Device-Battery-Monitor measured on one (rapoo.rs, issue #424 there), so it is heard
 /// longer. 186a: one frame in three ~10 s scan windows; 1905/1906: ~5 s.
-const SLOW_PUSHERS: [u16; 5] = [0x1417, 0x186a, 0x1905, 0x1906, 0x187b];
+const SLOW_PUSHERS: [u16; 6] = [0x1417, 0x1414, 0x186a, 0x1905, 0x1906, 0x187b];
 const SLOW_TIMEOUT: Duration = Duration::from_millis(10500);
 /// rapoo.js `RARE_PUSHERS`: the MT760PRO (186a) sends its level only now and then (issue #413: one
 /// frame while it was switched off and on during a scan, nothing for minutes on the card), and
@@ -214,6 +219,23 @@ mod tests {
         assert_eq!(crate::drivers::detect(&test_device(0x24ae, 0x14a1, "", &channels)).map(|d| d.id()), Some("rapoo"));
         assert_eq!(crate::drivers::detect(&test_device(0x24ae, 0x46a1, "", &channels)).map(|d| d.id()), Some("rapoo"));
         assert_eq!(parse_status(&[0x07, 0x20, 1, 0x20, 0x03, 0x20, 0x03, 0x00, 64]), Some(Reading::new(64, false)));
+    }
+
+    // test/check-1205.test.js on upgrade-electron (73a4859).
+    #[test]
+    fn vt9_receiver_1414_and_cable_4614_are_read_like_the_other_vt_mice() {
+        let channels = [(1, 2), (1, 6), (0x0c, 1), (1, 0x80), (0xff00, 0x0e), (0xff00, 0x0f), (0xff00, 0x10), (0xff00, 0x11), (0xff00, 2), (0xff00, 1)];
+        assert_eq!(crate::drivers::detect(&test_device(0x24ae, 0x1414, "", &channels)).map(|d| d.id()), Some("rapoo"));
+        assert_eq!(crate::drivers::detect(&test_device(0x24ae, 0x4614, "", &channels)).map(|d| d.id()), Some("rapoo"));
+        assert_eq!(
+            parse_status(&[0x07, 0x10, 0x03, 0x40, 0x06, 0x40, 0x06, 0x01, 0x64, 0x00, 0x03, 0x01, 0x00, 0x14, 0x46, 0x01]),
+            Some(Reading::new(100, false))
+        );
+        assert_eq!(
+            parse_status(&[0x07, 0x12, 0x04, 0x80, 0x0c, 0x80, 0x0c, 0x02, 0x64, 0x00, 0x03, 0x01, 0x00, 0x14, 0x46, 0x01, 0x02, 0x02, 0x00]),
+            Some(Reading::new(100, true))
+        );
+        assert_eq!(listen_for(0x1414), SLOW_TIMEOUT);
     }
 
     // test/check-1203 'Rapoo MT760PRO NearLink 24ae:186a (#413): the pushed BB B0 frame from the owner's scan is 49 %'

@@ -248,13 +248,19 @@ mod winrt {
             });
             handlers.0.push((characteristic.clone(), characteristic.ValueChanged(&handler)?));
             // Shared: XP-Pen's driver keeps its own subscription. Left on afterwards for the same
-            // reason (the C#'s comment). Whether Windows took it isn't checked, as there.
-            let _ = wait!(
-                characteristic.WriteClientCharacteristicConfigurationDescriptorAsync(
-                    GattClientCharacteristicConfigurationDescriptorValue::Notify
-                ),
-                SUBSCRIBE_TIMEOUT_MS
-            );
+            // reason (the C#'s comment). Whether Windows took it isn't checked, as there. One that
+            // fails (XP-Pen's driver reconnecting, say) doesn't stop the others (issue #329,
+            // upgrade-electron c6788cd).
+            let subscribe = || -> Result<(), Failed> {
+                let _ = wait!(
+                    characteristic.WriteClientCharacteristicConfigurationDescriptorAsync(
+                        GattClientCharacteristicConfigurationDescriptorValue::Notify
+                    ),
+                    SUBSCRIBE_TIMEOUT_MS
+                );
+                Ok(())
+            };
+            let _ = subscribe();
         }
         let writer = DataWriter::new()?;
         writer.WriteBytes(&REQUEST)?;

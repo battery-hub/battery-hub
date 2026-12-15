@@ -277,15 +277,19 @@ pub(super) fn entries() -> Vec<Entry> {
         },
         // Woken the way HeadsetControl does it without switching to software mode (which pops in the
         // headset): the receiver's firmware and a heartbeat, then a heartbeat to the headset.
+        // On Windows (issue #514; HeadsetControl #657, #521) MI_04 FF42:0001 takes a 64-byte output
+        // report with id 0x02 and FF42:0002 has none: the 65-byte 00 02 .. write those projects send
+        // works on Linux only (the kernel drops the 00), so it is framed like the Virtuoso SE (issue
+        // #99, on hardware). (upgrade-electron 441463a)
         // 2a03, 2a0f, 2a0c, 2a05, 2a12: Xbox and second ids of the same family in OpenLinkHub's devices.go.
         Entry {
             family: Some("Corsair Void Wireless v2".into()),
-            channel: Some(vec![Rule::page(0xff42)]),
+            channel: Some(vec![Rule::page(0xff42).usage(0x01)]),
             steps: vec![
-                bragi_step(&[0x00], BRAGI_RECEIVER, 0x13, |_| Some(Part::empty())),
-                bragi_step(&[0x00], BRAGI_RECEIVER, 0x12, |_| Some(Part::empty())),
-                bragi_step(&[0x00], BRAGI_HEADSET, 0x12, |_| Some(Part::empty())),
-                bragi_step(&[0x00], BRAGI_HEADSET, 0x0f, bragi_battery),
+                bragi_step(&[], BRAGI_RECEIVER, 0x13, |_| Some(Part::empty())),
+                bragi_step(&[], BRAGI_RECEIVER, 0x12, |_| Some(Part::empty())),
+                bragi_step(&[], BRAGI_HEADSET, 0x12, |_| Some(Part::empty())),
+                bragi_step(&[], BRAGI_HEADSET, 0x0f, bragi_battery),
             ],
             ..Entry::new(
                 "Corsair Void Wireless v2, HS80 MAX, Virtuoso MAX",
@@ -770,19 +774,37 @@ mod tests {
         assert!(std::ptr::eq(entry(0x1b1c, 0x0a97), entry(0x1b1c, 0x2a08)));
         let battery = steps.last().unwrap();
         let r = req(battery);
-        assert_eq!(r[..6], [0x00, 0x02, 0x09, 0x02, 0x0f, 0x00]);
-        assert_eq!(r.len(), 65);
+        assert_eq!(r[..5], [0x02, 0x09, 0x02, 0x0f, 0x00]);
+        assert_eq!(r.len(), 64);
         assert_eq!(parse(battery, &frame(&[0x01, 0x01, 0x02, 0x00, 0x52, 0x03])), Some(Part::level(85)));
         assert_eq!(parse(battery, &frame(&[0x01, 0x01, 0x02, 0x00, 0x1c, 0x1b])), None);
         assert!(offline(parse(battery, &frame(&[0x01, 0x00, 0x02, 0x05, 0x00, 0x00]))));
         assert_eq!(parse(battery, &frame(&[0x01, 0x01, 0x06, 0x00, 0x00, 0x00])), None);
         assert_eq!(parse(&steps[0], &frame(&[0x01, 0x00, 0x02, 0x00, 0x13, 0x01])), Some(Part::empty()));
         assert_eq!(parse(&steps[2], &frame(&[0x01, 0x00, 0x02, 0x00, 0x13, 0x01])), None);
-        assert_eq!(req(&steps[0])[..6], [0x00, 0x02, 0x08, 0x02, 0x13, 0x00]);
+        assert_eq!(req(&steps[0])[..5], [0x02, 0x08, 0x02, 0x13, 0x00]);
         let se = &entry(0x1b1c, 0x0a40).steps[0];
         assert_eq!(req(se)[..5], [0x02, 0x09, 0x02, 0x0f, 0x00]);
         assert_eq!(req(se).len(), 64);
         assert_eq!(parse(se, &frame(&[0x01, 0x01, 0x02, 0x00, 0x5a, 0x00])), Some(Part::level(9)));
+    }
+
+    // protocols.test.js 'Corsair Void v2 / HS80 MAX / Virtuoso MAX write report 2 at 64 bytes on
+    // FF42:0001 only (#514)' (upgrade-electron 441463a)
+    #[test]
+    fn corsair_void_v2_hs80_max_virtuoso_max_write_report_2_at_64_bytes_on_ff42_0001_only() {
+        let max = entry(0x1b1c, 0x2a02);
+        assert!(std::ptr::eq(max, entry(0x1b1c, 0x2a08)));
+        for step in &max.steps {
+            assert_eq!(req(step)[0], 0x02);
+            assert_eq!(req(step).len(), 64);
+        }
+        let d = test_device(0x1b1c, 0x2a02, "", &[(0xff42, 0x01), (0xff42, 0x02)]);
+        let picked: Vec<String> = channels_for(&d, max.channel.as_deref()).iter().map(|c| c.path_str()).collect();
+        assert_eq!(picked, ["p0"]);
+        let cable = entry(0x1b1c, 0x2a09);
+        assert_eq!(req(&cable.steps[0])[0], 0x02);
+        assert_eq!(req(&cable.steps[0]).len(), 64);
     }
 
     // tabled.test.js 'Corsair dongles read the OpenLinkHub frame, and fall back to the headset frame'

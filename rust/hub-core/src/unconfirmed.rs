@@ -54,6 +54,8 @@ pub const IDS: &[&str] = &[
     "24ae:1205", // Rapoo VT9 PRO 4K (first version) receiver (#466, BB B0 frame as Rapoo AHUB listens)
     "24ae:14a1", // Rapoo VT0 Air MAX dongle (#388, rapoo.js)
     "24ae:46a1", // Rapoo VT0 Air MAX on its cable (#388, rapoo.js)
+    "24ae:1414", // Rapoo VT9 receiver (#513, rapoo.js report 7)
+    "24ae:4614", // Rapoo VT9 on its cable (#513, rapoo.js report 7)
     "24ae:186a", // Rapoo MT760PRO NearLink receiver (#413, rapoo.js BB frame)
     "24ae:1905", // Rapoo V700DIY-98 receiver (#439, rapoo.js BD frame)
     "24ae:1906", // Rapoo V700-DIY 87 receiver (#446, rapoo.js BD frame)
@@ -284,7 +286,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 182);
+        assert_eq!(IDS.len(), 184);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 

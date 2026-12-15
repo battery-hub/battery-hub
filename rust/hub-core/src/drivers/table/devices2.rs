@@ -232,8 +232,9 @@ pub(super) fn entries() -> Vec<Entry> {
         Entry {
             family: Some("Corsair Void Wireless v2".into()),
             wired: true,
-            channel: Some(vec![Rule::page(0xff42)]),
-            steps: vec![bragi_step(&[0x00], BRAGI_RECEIVER, 0x0f, bragi_battery)],
+            // Framed for Windows like the receivers (issue #514, upgrade-electron 441463a).
+            channel: Some(vec![Rule::page(0xff42).usage(0x01)]),
+            steps: vec![bragi_step(&[], BRAGI_RECEIVER, 0x0f, bragi_battery)],
             ..Entry::new("Corsair Void Wireless v2 (cable)", "headset", 0x1b1c, &[0x2a09])
         },
         // The AULA F108 Pro's dongle uses Apple's vendor id (05ac:024f, issue #81), so it is matched on
@@ -893,7 +894,7 @@ mod tests {
         assert_eq!(void.steps.len(), 1);
         assert!(void.wired);
         assert_eq!(void.family.as_deref(), Some("Corsair Void Wireless v2"));
-        assert_eq!(req(&void.steps[0]), pad(&[0x00, 0x02, BRAGI_RECEIVER, BRAGI_GET, 0x0f, 0x00], 65));
+        assert_eq!(req(&void.steps[0]), pad(&[0x02, BRAGI_RECEIVER, BRAGI_GET, 0x0f, 0x00], 64));
         // the receiver target answers from 00; 0x02ee tenths = 75 %
         assert_eq!((void.steps[0].parse)(&[0x01, 0x00, 0x02, 0x00, 0xee, 0x02], 0x2a09, &p()), Some(Part::level(75)));
     }

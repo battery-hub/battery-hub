@@ -403,8 +403,9 @@ pub const BRAGI_HEADSET: u8 = 0x09;
 pub const BRAGI_GET: u8 = 0x02;
 
 /// A Bragi GET of `property` from `target` (HeadsetControl corsair_void_v2w, corsair_virtuoso_xt).
-/// The newer receivers take a 65-byte write with a leading 0 (`prefix` `[0x00]`), the others 64
-/// bytes (`prefix` empty). Replies: [0] 0x01, [1] 0x00 receiver / 0x01 headset, [2] command echo,
+/// A leading 0 (`prefix` `[0x00]`, 65 bytes) is the Linux framing HeadsetControl and OpenLinkHub
+/// send; on Windows the Bragi headset receivers only take report id 2 at 64 bytes (`prefix` empty,
+/// issue #514), so their entries pass no prefix. Replies: [0] 0x01, [1] 0x00 receiver / 0x01 headset, [2] command echo,
 /// [3] status, [4..5] the value (little-endian), which `parse` gets. Status 0x05 ("no such
 /// property") is the receiver answering for a headset that isn't there.
 pub fn bragi_step(prefix: &[u8], target: u8, property: u8, parse: impl Fn(u16) -> Option<Part> + Send + Sync + 'static) -> Step {

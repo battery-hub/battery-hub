@@ -22,6 +22,13 @@ pub const REQUEST: [u8; 8] = [0x04, 0x00, 0x00, 0x1a, 0x06, 0x00, 0x00, 0x00];
 /// in bytes 1-2 as the 16-bit sum of the command bytes; Akko's leaves them 0. Telink firmware may
 /// want it.
 pub const REQUEST_SUMMED: [u8; 8] = [0x04, 0x20, 0x00, 0x1a, 0x06, 0x00, 0x00, 0x00];
+/// The form a Telink 320f:226f receiver answered while another program polled it in #193's scan:
+/// length 2, the sum filled in (04 1C 00 1A 02 -> 04 1c 00 1a 02 00 00 00 5d, level 93). For
+/// Telink's own 320f receivers, tried after the two above (issue #11). Byte 7 of a reply is the
+/// EVision status: FF or FE means this form was refused (as in cherry.rs and the HUAWEI entry), so
+/// the next form is tried. (upgrade-electron c6788cd)
+pub const REQUEST_SHORT: [u8; 8] = [0x04, 0x1c, 0x00, 0x1a, 0x02, 0x00, 0x00, 0x00];
+const TELINK: u16 = 0x320f;
 const CHERRY: u16 = 0x046a;
 /// CHERRY MX 3.0S Wireless (046a:00ea dongle, 00e3 cable) asks the same register with 03 .. 55
 /// and the sum filled in (HaloBattery cherry.py, from B1Chat/BatteryWatch, on the dongle).
@@ -40,19 +47,25 @@ fn channel_of(d: &LogicalDevice) -> Option<&Channel> {
     d.channels.iter().find(|c| c.usage_page == 0xff1c && c.usage == 0x92)
 }
 
-/// A battery answer: a level, or the mouse is off.
+/// A battery answer: a level, the mouse is off, or this form of the request was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reply {
     Level(Reading),
     /// A level of 0: the receiver has no mouse.
     Offline,
+    /// EVision status FF or FE at byte 7: the device doesn't take this form (issue #11).
+    Refused,
 }
 
-/// Input report 4 with command 0x1A: `[8]` percent, `[9]` 1 while charging. `None` for any other
-/// frame, and for a byte 8 above 100, which isn't a level (keep waiting).
+/// Input report 4 with command 0x1A: `[7]` status (FF/FE refused), `[8]` percent, `[9]` 1 while
+/// charging. `None` for any other frame, and for a byte 8 above 100, which isn't a level (keep
+/// waiting).
 pub fn parse_reply(f: &[u8]) -> Option<Reply> {
     if f.len() < 10 || f[0] != 0x04 || f[3] != 0x1a {
         return None;
+    }
+    if f[7] == 0xff || f[7] == 0xfe {
+        return Some(Reply::Refused);
     }
     if f[8] > 100 {
         return None;
@@ -82,12 +95,16 @@ fn is_timeout(e: &str) -> bool {
     e.starts_with("timeout")
 }
 
-/// The first request: CHERRY's own for its vendor id, Akko's for everyone else.
-fn first_request(d: &LogicalDevice) -> &'static [u8; 8] {
+/// The forms a mouse is asked with, in turn: CHERRY's own and the summed one for its vendor id;
+/// Akko's, the summed one and the short one for Telink's 320f receivers; Akko's and the summed one
+/// for everyone else.
+fn forms(d: &LogicalDevice) -> &'static [&'static [u8; 8]] {
     if d.vendor_id == CHERRY {
-        &REQUEST_CHERRY
+        &[&REQUEST_CHERRY, &REQUEST_SUMMED]
+    } else if d.vendor_id == TELINK {
+        &[&REQUEST, &REQUEST_SUMMED, &REQUEST_SHORT]
     } else {
-        &REQUEST
+        &[&REQUEST, &REQUEST_SUMMED]
     }
 }
 
@@ -116,6 +133,7 @@ fn keyboard_bursts(gap_ms: u64, ask: &mut impl FnMut(&[u8], u64) -> Res<Reply>) 
         for _ in 0..BURST {
             match ask(&REQUEST, BURST_STEP_MS) {
                 Err(e) if is_timeout(&e) => {}
+                Ok(Reply::Refused) => {}
                 other => return other,
             }
         }
@@ -123,22 +141,41 @@ fn keyboard_bursts(gap_ms: u64, ask: &mut impl FnMut(&[u8], u64) -> Res<Reply>) 
     Err(super::exchange::TIMEOUT.to_string())
 }
 
-/// A keyboard asks in bursts (`keyboard_bursts`); a mouse asks the first request, and the summed
-/// one if the first got no answer in time. Only a timeout leads to a retry; any other error ends
-/// the read as it is. `ask(request, timeout_ms)` is one exchange; `gap_ms` the wait between bursts.
+/// akko.js `mouseRead`: each form in turn until one gives a level. A timeout or a refusal moves on.
+/// A 0 ("off") ends it, as before, except on Telink's 320f receivers, where the next form may still
+/// give the level (issue #11). Any other error ends the read as it is.
+fn mouse_read(d: &LogicalDevice, ask: &mut impl FnMut(&[u8], u64) -> Res<Reply>) -> Res<Reply> {
+    let mut off = false;
+    for request in forms(d) {
+        match ask(*request, TIMEOUT_MS) {
+            Err(e) if is_timeout(&e) => {}
+            Err(e) => return Err(e),
+            Ok(Reply::Level(r)) => return Ok(Reply::Level(r)),
+            Ok(Reply::Offline) => {
+                off = true;
+                if d.vendor_id != TELINK {
+                    break;
+                }
+            }
+            Ok(Reply::Refused) => {}
+        }
+    }
+    if off {
+        Ok(Reply::Offline)
+    } else {
+        Err(super::exchange::TIMEOUT.to_string())
+    }
+}
+
+/// A keyboard asks in bursts (`keyboard_bursts`); a mouse asks each of its forms (`mouse_read`).
+/// `ask(request, timeout_ms)` is one exchange; `gap_ms` the wait between bursts.
 fn read_with(d: &LogicalDevice, gap_ms: u64, mut ask: impl FnMut(&[u8], u64) -> Res<Reply>) -> Res<Reading> {
     let kind = if is_keyboard(d) { "keyboard" } else { "mouse" };
-    let reply = if kind == "keyboard" {
-        keyboard_bursts(gap_ms, &mut ask)
-    } else {
-        match ask(first_request(d), TIMEOUT_MS) {
-            Err(e) if is_timeout(&e) => ask(&REQUEST_SUMMED, TIMEOUT_MS),
-            other => other,
-        }
-    };
+    let reply = if kind == "keyboard" { keyboard_bursts(gap_ms, &mut ask) } else { mouse_read(d, &mut ask) };
     match reply {
         Ok(Reply::Level(r)) => Ok(r),
         Ok(Reply::Offline) => Err(format!("{kind} is off")),
+        Ok(Reply::Refused) => Err(format!("{kind} is not answering")),
         Err(e) if is_timeout(&e) => Err(format!("{kind} is not answering")),
         Err(e) => Err(e),
     }
@@ -232,8 +269,9 @@ mod tests {
         let mouse = test_device(0x320f, 0x226f, "Telink 2.4G Wireless Receiver", &[(0xff1c, 0x92)]);
         let (result, sent) = read_fake(&mouse, |_| None);
         assert_eq!(result, Err("mouse is not answering".into()));
-        assert_eq!(sent.len(), 2);
+        assert_eq!(sent.len(), 3, "then 04 1C 00 1A 02 (issue #11)");
         assert_eq!(sent[1][..5], [0x04, 0x20, 0x00, 0x1a, 0x06]);
+        assert_eq!(sent[2][..5], [0x04, 0x1c, 0x00, 0x1a, 0x02]);
         let off = vec![0x04, 0x00, 0x00, 0x1a, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00];
         assert_eq!(read_fake(&rainy(), |_| Some(off.clone())).0, Err("keyboard is off".into()));
         assert!(is_keyboard(&test_device(1, 2, "USB KBD", &[])));
@@ -248,6 +286,34 @@ mod tests {
         assert_eq!(parse_reply(&[0x04, 0x1c, 0x00, 0x1a, 0x02, 0, 0, 0, 60, 1]), level(60, true));
         assert_eq!(parse_reply(&[0x04, 0x1c, 0x00, 0x1a, 0x02, 0, 0, 0, 0, 0]), Some(Reply::Offline));
         assert_eq!(parse_reply(&[0x04, 0x1c, 0x00, 0x1b, 0x02, 0, 0, 0, 50, 0]), None);
+    }
+
+    // test/more-drivers.test.js 'Telink 320f mice: a refused or "off" answer tries the next form, up
+    // to 04 1C 00 1A 02 (issue #11)' (upgrade-electron c6788cd)
+    #[test]
+    fn telink_320f_mice_a_refused_or_off_answer_tries_the_next_form() {
+        assert_eq!(REQUEST_SHORT[..5], [0x04, 0x1c, 0x00, 0x1a, 0x02]);
+        assert_eq!(parse_reply(&[0x04, 0x00, 0x00, 0x1a, 0x06, 0, 0, 0xff, 0x00, 0x00]), Some(Reply::Refused));
+        assert_eq!(parse_reply(&[0x04, 0x1c, 0x00, 0x1a, 0x02, 0, 0, 0, 0x5d, 0x00]), level(93, false));
+        let telink = |req: &[u8]| {
+            Some(match req[1] {
+                0x1c => vec![0x04, 0x1c, 0x00, 0x1a, 0x02, 0, 0, 0, 0x5d, 0],
+                0x00 => vec![0x04, 0x00, 0x00, 0x1a, 0x06, 0, 0, 0xff, 0, 0],
+                _ => vec![0x04, 0x20, 0x00, 0x1a, 0x06, 0, 0, 0, 0, 0],
+            })
+        };
+        let mouse = |vendor_id| test_device(vendor_id, 0x2261, "Wireless Gaming Mouse", &[(0xff1c, 0x92)]);
+        let (result, sent) = read_fake(&mouse(0x320f), telink);
+        assert_eq!(result, Ok(Reading::new(93, false)));
+        assert_eq!(sent.len(), 3);
+        // Akko's own receivers: a 0 still ends it
+        let (result, sent) = read_fake(&mouse(0x38ee), |_| Some(vec![0x04, 0x00, 0x00, 0x1a, 0x06, 0, 0, 0, 0, 0]));
+        assert_eq!(result, Err("mouse is off".into()));
+        assert_eq!(sent.len(), 1);
+        // a refused first form on another vendor moves on to the summed one
+        let (result, sent) = read_fake(&mouse(0x38ee), telink);
+        assert_eq!(result, Err("mouse is off".into()));
+        assert_eq!(sent.len(), 2);
     }
 
     // test/keyboards-2026-11-27.test.js on upgrade-electron.
@@ -285,8 +351,9 @@ mod tests {
             assert_eq!(r[1..3], sum.to_le_bytes());
         }
         assert_eq!(REQUEST[1..3], [0, 0]);
-        assert_eq!(first_request(&test_device(0x046a, 0x00ea, "", &[(0xff1c, 0x92)])), &REQUEST_CHERRY);
-        assert_eq!(first_request(&test_device(0x38ee, 0x0024, "", &[(0xff1c, 0x92)])), &REQUEST);
+        assert_eq!(forms(&test_device(0x046a, 0x00ea, "", &[(0xff1c, 0x92)])), [&REQUEST_CHERRY, &REQUEST_SUMMED]);
+        assert_eq!(forms(&test_device(0x38ee, 0x0024, "", &[(0xff1c, 0x92)])), [&REQUEST, &REQUEST_SUMMED]);
+        assert_eq!(parse_reply(&[0x04, 0x00, 0x00, 0x1a, 0x06, 0, 0, 0xfe, 50, 0]), Some(Reply::Refused));
         assert_eq!(parse_reply(&[0x04, 0x1c, 0x00, 0x1a, 0x02, 0, 0, 0, 100, 2]), level(100, false));
         assert_eq!(parse_reply(&[0x04, 0x1c, 0x00, 0x1a, 0x02, 0, 0, 0, 101, 0]), None);
         assert_eq!(parse_reply(&[0x04, 0x1c, 0x00, 0x1a, 0x02, 0, 0, 0, 50]), None); // too short

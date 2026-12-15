@@ -168,8 +168,9 @@ trait Source: Send + Sync + 'static {
     fn supported(&self) -> bool;
     /// One SystemBatteries.cs scan.
     fn scan(&self) -> Vec<Found>;
-    /// One BleBatteries.cs run on the calling thread (a thread of our own).
-    fn read_ble(&self, only: Option<&[String]>) -> Vec<Found>;
+    /// One BleBatteries.cs run on the calling thread (a thread of our own). `so_far` gets the
+    /// list read so far after each device found (each line the C# printed).
+    fn read_ble(&self, only: Option<&[String]>, so_far: &dyn Fn(&[Found])) -> Vec<Found>;
 }
 
 struct Windows;
@@ -183,8 +184,8 @@ impl Source for Windows {
         read_windows()
     }
 
-    fn read_ble(&self, only: Option<&[String]>) -> Vec<Found> {
-        ble::read_on_this_thread(only, false)
+    fn read_ble(&self, only: Option<&[String]>, so_far: &dyn Fn(&[Found])) -> Vec<Found> {
+        ble::read_on_this_thread(only, false, so_far)
     }
 }
 
@@ -429,8 +430,10 @@ impl Drop for Inner {
 
 /// `readBle(only)`: the LE read in progress, or a new one for `only` (`None`: every paired LE
 /// device Windows has no level for). The read runs on a thread of its own and is given up after
-/// BLE_TIMEOUT_MS (execFile's timeout): it counts as failed, and what it finds after that is
-/// dropped. (The JS killed the helper then; a WinRT read can't be killed, so the thread runs on
+/// BLE_TIMEOUT_MS (execFile's timeout): what it had read by then is kept, as system-batteries.js
+/// `lastList` keeps the last full line of a run stopped early (issue #329, upgrade-electron
+/// c6788cd); with nothing read it counts as failed, and what it finds after that is dropped. (The
+/// JS killed the helper then; a WinRT read can't be killed, so the thread runs on
 /// until its own 45 s stop and current call end, and a new read may start beside it.)
 fn start_ble_run(inner: &Arc<Inner>, st: &mut State, only: Option<Vec<String>>) -> Arc<Run> {
     if let Some(running) = &st.ble_run {
@@ -444,10 +447,16 @@ fn start_ble_run(inner: &Arc<Inner>, st: &mut State, only: Option<Vec<String>>) 
     let this = run.clone();
     let started = thread::Builder::new().name("ble-batteries-run".into()).spawn(move || {
         let (tx, rx) = mpsc::channel();
+        let so_far: Arc<Mutex<Option<Vec<Found>>>> = Arc::new(Mutex::new(None));
+        let found = so_far.clone();
         let reader = thread::Builder::new().name("ble-batteries".into()).spawn(move || {
-            let _ = tx.send(source.read_ble(only.as_deref()));
+            let keep = |list: &[Found]| *found.lock().unwrap_or_else(PoisonError::into_inner) = Some(list.to_vec());
+            let _ = tx.send(source.read_ble(only.as_deref(), &keep));
         });
-        let list = reader.ok().and_then(|_| rx.recv_timeout(timeout).ok());
+        let list = reader
+            .ok()
+            .and_then(|_| rx.recv_timeout(timeout).ok())
+            .or_else(|| so_far.lock().unwrap_or_else(PoisonError::into_inner).take());
         if let Some(inner) = weak.upgrade() {
             inner.ble_done(&this, list);
         }
@@ -678,6 +687,8 @@ mod tests {
         /// "system-batteries-scan" (a one-off scan).
         scans: Mutex<Vec<String>>,
         ble: Mutex<Vec<Found>>,
+        /// What an LE read reports as read so far before it waits for `finish()`.
+        ble_so_far: Mutex<Option<Vec<Found>>>,
         ble_calls: Mutex<Vec<Option<Vec<String>>>>,
         open: Mutex<bool>,
         gate: Condvar,
@@ -691,6 +702,7 @@ mod tests {
                 scan_delay: Duration::ZERO,
                 scans: Mutex::new(Vec::new()),
                 ble: Mutex::new(vec![found("ble:AABBCCDDEEFF", 70)]),
+                ble_so_far: Mutex::new(None),
                 ble_calls: Mutex::new(Vec::new()),
                 open: Mutex::new(open),
                 gate: Condvar::new(),
@@ -722,8 +734,11 @@ mod tests {
             self.windows.lock().unwrap().clone()
         }
 
-        fn read_ble(&self, only: Option<&[String]>) -> Vec<Found> {
+        fn read_ble(&self, only: Option<&[String]>, so_far: &dyn Fn(&[Found])) -> Vec<Found> {
             self.ble_calls.lock().unwrap().push(only.map(<[String]>::to_vec));
+            if let Some(list) = self.ble_so_far.lock().unwrap().clone() {
+                so_far(&list);
+            }
             let mut open = self.open.lock().unwrap();
             while !*open {
                 open = self.gate.wait(open).unwrap();
@@ -891,6 +906,25 @@ mod tests {
         fake.finish(); // its answer comes too late
         thread::sleep(Duration::from_millis(100));
         assert_eq!(sys.get("ble:AABBCCDDEEFF"), None);
+        sys.stop_watching();
+    }
+
+    // more-drivers.test.js 'the Bluetooth LE reader keeps the last full list line, even from a run
+    // stopped early (issue #329)' (upgrade-electron c6788cd)
+    #[test]
+    fn an_le_read_that_takes_too_long_keeps_what_it_read_so_far() {
+        let fake = Fake::new(false);
+        *fake.ble_so_far.lock().unwrap() = Some(vec![found("ble:AABBCCDDEEFF", 55), found("ble:112233445566", 40)]);
+        let timing = Timing { ble_timeout: Duration::from_millis(100), ..Timing::default() };
+        let sys = system(&fake, timing);
+        sys.start_watching(macs(&[MOUSE_MAC]));
+        assert!(wait_until(|| fake.ble_calls().len() == 1));
+        assert!(wait_until(|| sys.inner.lock().ble_run.is_none())); // given up
+        assert_eq!(sys.get("ble:AABBCCDDEEFF").map(|d| d.capacity), Some(55));
+        assert_eq!(sys.get("ble:112233445566").map(|d| d.capacity), Some(40));
+        fake.finish(); // the full answer comes too late
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(sys.get("ble:AABBCCDDEEFF").map(|d| d.capacity), Some(55));
         sys.stop_watching();
     }
 

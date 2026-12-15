@@ -46,6 +46,17 @@ fn le_mac(id: &str) -> Option<String> {
     LE_DEVICE.captures(id).map(|c| c[1].to_ascii_uppercase())
 }
 
+/// BleBatteries.cs `IsXpPen`: an LE device node of an XP-Pen tablet (its address in `xppen`).
+fn is_xppen(id: &str, xppen: &HashSet<String>) -> bool {
+    le_mac(id).is_some_and(|mac| xppen.contains(&mac))
+}
+
+/// XP-Pen tablets first, the rest in their order, so a list of paired devices that are away can't
+/// push them past the 45 s stop (issue #329, upgrade-electron c6788cd).
+fn xppen_first<T>(ids: &mut [T], text: impl Fn(&T) -> &str, xppen: &HashSet<String>) {
+    ids.sort_by_key(|id| !is_xppen(text(id), xppen));
+}
+
 /// `--only <MAC,MAC>` as BleBatteries.cs read it: upper case, split on commas, empty entries
 /// dropped. `None` reads every device.
 fn only_set(only: Option<&[String]>) -> Option<HashSet<String>> {
@@ -172,7 +183,7 @@ pub fn read_ble(only: Option<&[String]>, all: bool) -> Vec<Found> {
     let only = only.map(<[String]>::to_vec);
     thread::Builder::new()
         .name("ble-batteries".into())
-        .spawn(move || read_on_this_thread(only.as_deref(), all))
+        .spawn(move || read_on_this_thread(only.as_deref(), all, &|_| {}))
         .ok()
         .and_then(|reader| reader.join().ok())
         .unwrap_or_default()
@@ -185,24 +196,26 @@ pub fn read_ble(_only: Option<&[String]>, _all: bool) -> Vec<Found> {
 }
 
 /// [`read_ble`] on the calling thread, which this joins to the multithreaded apartment for the
-/// run (WinRT needs it); for threads the system module started itself.
+/// run (WinRT needs it); for threads the system module started itself. `so_far` gets the list
+/// read so far after each device found (the C# printed it then, issue #329), so a run given up at
+/// the timeout still gives what it read.
 #[cfg(windows)]
-pub(super) fn read_on_this_thread(only: Option<&[String]>, all: bool) -> Vec<Found> {
-    winrt::in_mta(|| read_paired(only, all))
+pub(super) fn read_on_this_thread(only: Option<&[String]>, all: bool, so_far: &dyn Fn(&[Found])) -> Vec<Found> {
+    winrt::in_mta(|| read_paired(only, all, so_far))
 }
 
 #[cfg(not(windows))]
-pub(super) fn read_on_this_thread(_only: Option<&[String]>, _all: bool) -> Vec<Found> {
+pub(super) fn read_on_this_thread(_only: Option<&[String]>, _all: bool, _so_far: &dyn Fn(&[Found])) -> Vec<Found> {
     Vec::new()
 }
 
-/// BleBatteries.cs `Main`: every LE device node, once per address, the ones asked for, skipping
-/// those Windows has a level for unless `all`; for an XP-Pen tablet (its address in an XP-Pen HID
-/// id) whose Battery Service gave nothing, XP-Pen's own request. Then the Apple headsets, also
-/// when the 45 s limit stopped the LE devices early, skipping an address the LE loop already went
-/// through.
+/// BleBatteries.cs `Main`: every LE device node, XP-Pen tablets first, once per address, the ones
+/// asked for, skipping those Windows has a level for unless `all`; for an XP-Pen tablet (its
+/// address in an XP-Pen HID id) whose Battery Service gave nothing, XP-Pen's own request. Each
+/// find goes to `so_far` with the list so far. Then the Apple headsets, also when the 45 s limit
+/// stopped the LE devices early, skipping an address the LE loop already went through.
 #[cfg(windows)]
-fn read_paired(only: Option<&[String]>, all: bool) -> Vec<Found> {
+fn read_paired(only: Option<&[String]>, all: bool, so_far: &dyn Fn(&[Found])) -> Vec<Found> {
     use super::devnode::{ids, locate, property, text, BATTERY, BLUETOOTH_CLASS, NAME};
 
     let only = only_set(only);
@@ -210,7 +223,9 @@ fn read_paired(only: Option<&[String]>, all: bool) -> Vec<Found> {
     let mut seen = HashSet::new();
     let stop_at = Instant::now() + STOP_AFTER;
     let xppen = super::xppen::macs();
-    for id in ids(BLUETOOTH_CLASS) {
+    let mut le_ids = ids(BLUETOOTH_CLASS);
+    xppen_first(&mut le_ids, |id| id.text.as_str(), &xppen);
+    for id in le_ids {
         if Instant::now() > stop_at {
             break;
         }
@@ -231,6 +246,7 @@ fn read_paired(only: Option<&[String]>, all: bool) -> Vec<Found> {
         let Some((level, charging)) = le_reading(battery, xppen.contains(&mac), pen) else { continue };
         let name = text(property(node, &NAME)).unwrap_or_else(|| "Bluetooth device".into());
         found.push(Found { id: format!("ble:{mac}"), name, kind: "bluetooth".into(), capacity: level, connected: true, device_type: None, charging });
+        so_far(&found);
     }
     found.extend(super::apple::read(only.as_ref(), &mut seen));
     found
@@ -321,6 +337,24 @@ mod winrt {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    // BleBatteries.cs (upgrade-electron c6788cd, issue #329): XP-Pen tablets are read first
+    #[test]
+    fn xppen_tablets_are_read_first() {
+        let xppen: HashSet<String> = ["D228599C0140".to_string()].into();
+        let mut ids = vec![
+            r"BTHLE\DEV_AABBCCDDEEFF\8&1&0&AABBCCDDEEFF".to_string(),
+            r"BTHLEDEVICE\{0000180F-0000-1000-8000-00805F9B34FB}_DEV_VID&02046D_PID&B042_REV&0019_D228599C0140\9&1".to_string(),
+            r"BTHLE\Dev_d228599c0140\8&1420c792&0&d228599c0140".to_string(),
+            r"BTHLE\DEV_112233445566\8&2&0&112233445566".to_string(),
+        ];
+        let before = ids.clone();
+        xppen_first(&mut ids, String::as_str, &xppen);
+        assert_eq!(ids, [before[2].clone(), before[0].clone(), before[1].clone(), before[3].clone()]);
+        assert!(is_xppen(&before[2], &xppen));
+        assert!(!is_xppen(&before[1], &xppen), "an LE service node isn't a device node");
+        assert!(!is_xppen(&before[0], &xppen));
+    }
 
     #[test]
     fn le_device_nodes_give_their_address() {
