@@ -694,6 +694,21 @@ button { font: inherit; color: inherit; }
   .popup-scrim, .popup-panel, .popup-body .view.active, .popup-body .view-header { animation: none !important; transition: none !important; }
 }
 
+/* ---------- welcome (welcome.js) ---------- */
+/* The final app's one-time hello with the Buy Me a Coffee link: a small panel on the pop-up's
+   scrim, logo, title, two short lines and two buttons centered under them, the coffee one the
+   primary. Kept small on purpose (the user's "not massive", like WinRAR's). */
+.welcome-panel {
+  max-width: 380px; align-items: center; text-align: center;
+  padding: var(--space-xl) var(--space-xl) var(--space-lg);
+}
+.welcome-logo { width: 56px; height: 56px; margin-bottom: var(--space-md); }
+.welcome-panel h2 { font: 600 20px/26px var(--font-display); color: var(--color-text); margin: 0 0 var(--space-sm); }
+.welcome-body { font-size: 13px; line-height: 19px; color: var(--color-text); margin: 0; }
+.welcome-note { font-size: 12px; line-height: 16px; color: var(--color-text-muted); margin: var(--space-sm) 0 0; }
+.welcome-actions { display: flex; gap: var(--space-sm); justify-content: center; margin-top: var(--space-lg); }
+.welcome-coffee svg { width: 16px; height: 16px; }
+
 /* ---------- settings ---------- */
 .settings-group-title {
   font-size: 11px; line-height: 14px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;

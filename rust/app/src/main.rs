@@ -40,6 +40,9 @@ pub const BRIDGE: &str = include_str!("bridge.js");
 pub const THEME: &str = theme::SCRIPT;
 /// The new design's Bluetooth mark, level-colored history chart and card name tooltip (main window only).
 const DESIGN: &str = include_str!("design.js");
+/// The final app's one-time welcome with the Buy Me a Coffee link (welcome.js; nothing in the
+/// preview or the betas).
+const WELCOME: &str = include_str!("welcome.js");
 const MAIN: &str = "main";
 /// A window closed to the tray is kept this long, so reopening it soon is instant, then freed.
 const FREE_WINDOW_AFTER: Duration = Duration::from_secs(30);
@@ -256,6 +259,7 @@ fn create_main_window(app: &AppHandle, show: bool) {
         .initialization_script(theme::flags_script())
         .initialization_script(THEME)
         .initialization_script(DESIGN)
+        .initialization_script(WELCOME)
         .build();
     let win = match built {
         Ok(w) => w,
