@@ -12,14 +12,14 @@
   const STRINGS = {
     en: {
       title: 'Welcome to Battery Hub 3.0',
-      body: 'Battery Hub is free, with no ads and no account. If it has saved you from a dead mouse or headset, and if you’d like to say thanks, you can buy me a coffee.',
+      body: 'Battery Hub is free, with no ads and no account. If it has saved you from a dead mouse or headset and you’d like to say thanks, you can buy me a coffee.',
       note: 'Totally optional. Everything stays free either way.',
       coffee: 'Buy me a coffee',
       later: 'Maybe later',
     },
     he: {
       title: 'ברוכים הבאים ל־Battery Hub 3.0',
-      body: 'Battery Hub חינמי, בלי פרסומות ובלי חשבון. אם הוא חסך לכם עכבר או אוזניות שנגמרה להם הסוללה, ואם אתם רוצים להגיד תודה, אפשר לקנות לי קפה.',
+      body: 'Battery Hub חינמי, בלי פרסומות ובלי חשבון. אם הוא חסך לכם עכבר או אוזניות שנגמרה להם הסוללה ואתם רוצים להגיד תודה, אפשר לקנות לי קפה.',
       note: 'לגמרי לא חובה. הכול נשאר חינמי בכל מקרה.',
       coffee: 'קנו לי קפה',
       later: 'אולי אחר כך',
