@@ -11,6 +11,8 @@
 //! "unlock" 06 A5 A3 (33 bytes) is written on 0xFF00/0x000E. Feature report 0x2B is never read:
 //! on Rapoo it drops the link until a replug.
 
+use std::ffi::CStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::Driver;
@@ -102,6 +104,74 @@ fn command_channel(d: &LogicalDevice) -> Option<&Channel> {
     d.channels.iter().find(|c| c.usage_page == 0xff00 && c.usage == 0x0e)
 }
 
+/// The MT760PRO's NearLink receiver 186a is "MT760 NL" in Rapoo's A HUB Office 1.0.2 (rapoo.cn,
+/// 2026-12-07; RapooDevice.dll: receiver 186a, cable 4510, ChipType 10 = NearLink 2K). Its
+/// Mouse::getElectricity (message 0x7DA of the MT760 NL table) writes output report BA F7 F8 on
+/// ff00:000e (BA report, F7 = NearLink over the receiver, F8 = battery), waits 50 ms and reads
+/// input report BA (32 bytes) with HidD_GetInputReport, again while the status is 2 (busy):
+///
+/// ```text
+/// <1 ok | 2 busy> <state: 1 battery, 2 slow charge, 3 fast charge> <percent>
+/// ```
+///
+/// Read from the program, not confirmed on hardware (issue #413). If it doesn't answer, the card
+/// still waits for the BB frame the mouse sends on its own. Windows only, as in the JS.
+/// (upgrade-electron a7b246a)
+const ASK: [(u16, [u8; 3]); 1] = [(0x186a, [0xba, 0xf7, 0xf8])];
+const ASK_REPORT: u8 = 0xba;
+/// The program's 32; 33 if Windows wants the report id counted on top.
+const ASK_SIZES: [usize; 2] = [32, 33];
+const ASK_TRIES: usize = 4;
+const ASK_WAIT: Duration = Duration::from_millis(50);
+/// The Electron app stopped get-input-report.ps1 after this long (SCRIPT_TIMEOUT_MS).
+const SCRIPT_TIMEOUT: Duration = Duration::from_millis(4000);
+/// JS `askSize`: the size that last worked.
+static ASK_SIZE: AtomicUsize = AtomicUsize::new(ASK_SIZES[0]);
+
+fn ask_request(product_id: u16) -> Option<&'static [u8; 3]> {
+    ASK.iter().find(|(p, _)| *p == product_id).map(|(_, r)| r)
+}
+
+/// The BA answer: Windows puts the report id first; the program's status byte follows it.
+pub fn parse_answer(r: &[u8]) -> Option<Reading> {
+    let f = if r.first() == Some(&ASK_REPORT) { &r[1..] } else { r };
+    if f.len() < 3 || f[0] != 1 {
+        return None; // 2 = still asking the mouse
+    }
+    if !(1..=3).contains(&f[1]) || !(1..=100).contains(&f[2]) {
+        return None;
+    }
+    Some(Reading::new(f[2], f[1] >= 2))
+}
+
+/// JS `readAnswer`: the size that worked last, else the other one (kept when it works).
+fn read_answer(hid: &Hid, path: &CStr) -> Res<Vec<u8>> {
+    let size = ASK_SIZE.load(Ordering::Relaxed);
+    if let Ok(r) = hid.get_input_report(path, ASK_REPORT, size, SCRIPT_TIMEOUT) {
+        return Ok(r);
+    }
+    let other = ASK_SIZES.into_iter().find(|&n| n != size).unwrap_or(size);
+    let r = hid.get_input_report(path, ASK_REPORT, other, SCRIPT_TIMEOUT).map_err(|_| "mouse is not answering".to_string())?;
+    ASK_SIZE.store(other, Ordering::Relaxed);
+    Ok(r)
+}
+
+/// JS `ask(d, request)`: only the 3 bytes, as the program's hid_write sends them, then up to 4
+/// reads of input report BA, 50 ms apart.
+fn ask(hid: &mut Hid, d: &LogicalDevice, request: &[u8]) -> Res<Option<Reading>> {
+    let Some(command) = command_channel(d) else { return Ok(None) };
+    let path = command.path.as_c_str();
+    hid.acquire(path)?;
+    hid.write(path, request)?;
+    for _ in 0..ASK_TRIES {
+        std::thread::sleep(ASK_WAIT);
+        if let Some(r) = parse_answer(&read_answer(hid, path)?) {
+            return Ok(Some(r));
+        }
+    }
+    Ok(None)
+}
+
 /// Report 7 to a reading, or `None` for any other frame. The level reads 0 or 1 for a moment
 /// after plugging in, so only 2-100 counts. The Telink BB B0 frame: a level (charging unknown) when
 /// byte 5 says byte 6 is one. The V700DIY's BD frame: state at byte 7 (1 battery, 2 charging),
@@ -161,6 +231,11 @@ impl Driver for Rapoo {
         hid.acquire(status_path)?;
         if let Some(r) = newest(&hid.read_queued(status_path)?) {
             return Ok(r);
+        }
+        if let Some(request) = ask_request(d.product_id).filter(|_| cfg!(windows)) {
+            if let Ok(Some(r)) = ask(hid, d, request) {
+                return Ok(r); // not taken: listen for the BB frame
+            }
         }
         let command = if LISTEN_ONLY.contains(&d.product_id) { None } else { command_channel(d) };
         if let Some(c) = command {
@@ -325,6 +400,25 @@ mod tests {
         assert!(RARE_PUSHERS.contains(&0x187b), "187b waits too (#404)");
         assert!(crate::diagnostics::is_expected_failure(WAITING, false));
         assert!(!crate::diagnostics::is_expected_failure("mouse is not answering", false));
+    }
+
+    // test/check-1212.test.js 'Rapoo MT760PRO NearLink 186a (#413): A HUB Office asks BA F7 F8; reply
+    // status, state, percent'
+    #[test]
+    fn mt760pro_nearlink_186a_asks_ba_f7_f8_reply_status_state_percent() {
+        assert_eq!(ask_request(0x186a), Some(&[0xba, 0xf7, 0xf8]));
+        assert_eq!(ask_request(0x1413), None);
+        let pad = |a: &[u8]| {
+            let mut f = a.to_vec();
+            f.resize(32, 0);
+            f
+        };
+        assert_eq!(parse_answer(&pad(&[0x01, 0x01, 72])), Some(Reading::new(72, false)));
+        assert_eq!(parse_answer(&pad(&[0x01, 0x03, 90])), Some(Reading::new(90, true)));
+        assert_eq!(parse_answer(&pad(&[0xba, 0x01, 0x02, 50])), Some(Reading::new(50, true))); // Windows' report id first
+        assert_eq!(parse_answer(&pad(&[0x02])), None); // busy
+        assert_eq!(parse_answer(&pad(&[0xba, 0x02])), None);
+        assert_eq!(parse_answer(&pad(&[0x01, 0x00, 72])), None);
     }
 
     #[test]
