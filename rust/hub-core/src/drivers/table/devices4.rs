@@ -6,6 +6,33 @@ use super::helpers::*;
 use super::{re, Entry, Part, Partial, Request, Rule, Step, Via};
 
 /// JBL Quantum's read-only feature report 0x68: 1 = headset on, else off.
+/// EVGA X20 (issue #518), as EVGA Unleash RGB 1.0.28.0 reads it (EDispNetLib.dll
+/// X20HidDevice.GetDeviceBatteryInfo, read 2026-12-15): feature report 0, 65 bytes, on the 0xFFFF
+/// collection: 00 <status> <packet 00> <device: 02 on the 2.4G receiver 3842:2402, 00 on the cable
+/// 3842:2420> <size 02> <type 00 device info> <83 DeviceBatteryInfoGet>. EVGA sets it, waits 20 ms,
+/// gets it back and wants status A1 (A0 busy, A2 failed, A3 unsupported), 10 tries; [7] charging
+/// (1 = charging), [8] percent (EVGA shows 0 as "?"). Status A4 is the sleeping mouse (OpenRGB
+/// EVGAMouseController IsAsleepPacket). The ffa0 report 4 frames 04 06 01/00 are EVGA's
+/// ConnectWireless notice, not a level. Not confirmed on hardware. (upgrade-electron 3183e36)
+fn evga_x20_battery(device: u8) -> Step {
+    Step::new(pad(&[0x00, 0x00, 0x00, device, 0x02, 0x00, 0x83], 65), |f, _, _| {
+        if f.len() < 9 {
+            None
+        } else if f[1] == 0xa4 {
+            Some(OFFLINE)
+        } else if f[1] != 0xa1 || !(1..=100).contains(&f[8]) {
+            None
+        } else {
+            Some(Part::new(f[8], f[7] == 1))
+        }
+    })
+    .with_via(Via::Feature)
+    .with_report_id(0x00)
+    .with_length(65)
+    .with_wait(20)
+    .with_tries(10)
+}
+
 fn jbl_link() -> Step {
     Step::feature(0x68, 2, |f, _, _| match f.first() {
         Some(&0x68) => Some(if f.get(1) == Some(&1) { Part::empty() } else { OFFLINE }),
@@ -238,6 +265,17 @@ pub(super) fn entries() -> Vec<Entry> {
             ..Entry::new("SteelSeries Apex Pro TKL Wireless (cable)", "keyboard", STEELSERIES, &[0x1646])
         },
         // ---- Mice ----
+        Entry {
+            channel: Some(vec![Rule::page(0xffff).no_usage(), Rule::page(0xffff)]), // the scan: ffff:---- and ffff:0001
+            steps: vec![evga_x20_battery(0x02)],
+            ..Entry::new("EVGA X20", "mouse", 0x3842, &[0x2402])
+        },
+        Entry {
+            wired: true,
+            channel: Some(vec![Rule::page(0xffff).no_usage(), Rule::page(0xffff)]),
+            steps: vec![evga_x20_battery(0x00)],
+            ..Entry::new("EVGA X20 (cable)", "mouse", 0x3842, &[0x2420])
+        },
         // ATK "Hechi" mice (ATK's web hub, class Fr; vendor driver decoded, not hardware-confirmed):
         // output report 0B. 0B 14 asks if the mouse is awake (byte 4 = 0: asleep or off), 0B 13 for its
         // info: byte 17 charging, 18 the level. ATK A9 PRO MAX 1147, its 1K dongle 1148 and 8K dongle 1196.
@@ -828,12 +866,14 @@ mod tests {
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 77] = [
+    const NAMES: [&str; 79] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
         "SteelSeries Apex Pro Wireless",
         "SteelSeries Apex Pro TKL Wireless (cable)",
+        "EVGA X20",
+        "EVGA X20 (cable)",
         "ATK A9 PRO MAX (Hechi)",
         "DAREU 2.4G receiver (TG)",
         "DAREU 2.4G mouse receiver (TG)",
@@ -1582,6 +1622,30 @@ mod tests {
         no_echo[3] = 0x08;
         assert_eq!(p(m, &no_echo), None);
         for id in ["260d:0037", "260d:1131"] {
+            assert!(crate::unconfirmed::IDS.contains(&id), "{id}");
+        }
+    }
+    // test/check-1212.test.js 'EVGA X20: Unleash RGB DeviceBatteryInfoGet 83 on feature report 0, status A1 (#518)'
+    #[test]
+    fn evga_x20_device_battery_info_get_83_on_feature_report_0_status_a1() {
+        let all = entries();
+        let step = &find(&all, 0x3842, 0x2402).steps[0];
+        assert_eq!((step.via, step.report_id, step.length, step.wait_ms, step.tries), (Via::Feature, 0x00, 65, Some(20), Some(10)));
+        let r = req(step);
+        assert_eq!(r.len(), 65);
+        assert_eq!(r[..8], [0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x83, 0x00]);
+        let fr = |st: u8, chg: u8, lvl: u8| pad(&[0x00, st, 0x00, 0x02, 0x02, 0x00, 0x83, chg, lvl], 65);
+        assert_eq!(p(step, &fr(0xa1, 0, 77)), Some(Part::new(77, false)));
+        assert_eq!(p(step, &fr(0xa1, 1, 50)), Some(Part::new(50, true)));
+        assert_eq!(p(step, &fr(0xa0, 0, 0)), None); // busy: read again
+        assert_eq!(p(step, &fr(0xa1, 0, 0)), None); // EVGA shows "?"
+        assert_eq!(p(step, &fr(0xa4, 0, 0)), Some(OFFLINE));
+        let cable = find(&all, 0x3842, 0x2420);
+        assert!(cable.wired);
+        assert_eq!(req(&cable.steps[0])[3], 0x00);
+        let d = test_device(0x3842, 0x2402, "", &[(0xffa0, 1), (0xffff, 0), (0xffff, 1)]);
+        assert_eq!(crate::drivers::detect(&d).map(|x| x.id()), Some("tabled"));
+        for id in ["3842:2402", "3842:2420"] {
             assert!(crate::unconfirmed::IDS.contains(&id), "{id}");
         }
     }
