@@ -3,7 +3,8 @@
 //! meanings follow Linux's hid-logitech-hidpp.c.
 //!
 //! Long report: `0x11 <device> <feature index> <function << 4 | software id> <params...>`.
-//! Windows splits short and long reports into separate collections, so everything here is long.
+//! Windows splits short and long reports into separate collections, so everything here is long,
+//! except the HID++ 1.0 battery registers of older devices, read on the short collection.
 //!
 //! The JS ran every read and identify through lightspeed.js `serialize(channel path)`, so a
 //! receiver listing and a battery read never threw away each other's replies. Here everything runs
@@ -76,12 +77,106 @@ const FEATURES: [Feature; 3] = [
 ];
 
 /// Where a device's battery answers: its device index (receiver slot, or DIRECT), the feature's
-/// index on it, and which feature that is.
+/// index on it, and which feature that is. A HID++ 1.0 device has `register` instead: the battery
+/// register read on the short collection (`entry.parse` reads its answer).
 #[derive(Debug, Clone, Copy)]
 struct Route {
     device: u8,
     index: u8,
     entry: Feature,
+    register: Option<u8>,
+}
+
+// HID++ 1.0 devices (older Unifying mice and keyboards) have no feature table: the battery sits in
+// a register, read with a short report 10 <device> 81 <register> 00 00 00 on the short collection
+// (ff00:0001), where Windows also delivers the answer and the receiver's 8F errors. Registers and
+// meanings as in Solaar's hidpp10.py (parse_battery_status) and Linux's hid-logitech-hidpp.c:
+// 0x0D: <percent> <unused> <status: high nibble 3 discharging, 5 charging, 9 full>
+// 0x07: <level: 7 full, 5 good, 3 low, 1 critical> <charging flags: 0x21 charging, 0x22 full>
+// (upgrade-electron 8dec3be, issue #529).
+const SHORT: u8 = 0x10;
+const SHORT_LENGTH: usize = 7;
+const READ_SHORT_REGISTER: u8 = 0x81;
+const OLD_LEVELS: [(u8, u8); 4] = [(7, 90), (5, 50), (3, 20), (1, 5)];
+/// HID++ 1.0 error: this device has no such register.
+const INVALID_ADDRESS: u8 = 0x02;
+
+/// Register 0x0D: `<percent> <unused> <status>`.
+pub fn parse_charge(p: &[u8]) -> Reading {
+    let status = p.get(2).copied().unwrap_or(0) & 0xf0;
+    let full = status == 0x90;
+    Reading::new(if full { 100 } else { p.first().copied().unwrap_or(0) }, status == 0x50 || full)
+}
+
+/// Register 0x07: `<level> <charging flags>`.
+pub fn parse_level(p: &[u8]) -> Reading {
+    let flags = p.get(1).copied().unwrap_or(0);
+    let full = flags & 0x22 == 0x22;
+    let level = p.first().copied().unwrap_or(0);
+    let capacity = if full { 100 } else { OLD_LEVELS.iter().find(|(l, _)| *l == level).map_or(0, |&(_, c)| c) };
+    Reading::new(capacity, flags & 0x21 == 0x21 || full)
+}
+
+/// The registers asked, in order (`feature` and `function` are unused for them).
+const REGISTERS: [(u8, Feature); 2] = [
+    (0x0d, Feature { feature: 0, function: 0, parse: parse_charge }),
+    (0x07, Feature { feature: 0, function: 0, parse: parse_level }),
+];
+
+fn short_channel_of(d: &LogicalDevice) -> Option<&Channel> {
+    on(d, 0xff00, 0x01)
+}
+
+/// The three param bytes of the answer to this register read (`Ok(None)` for any other frame), or
+/// the error answer to it.
+pub fn register_reply(frame: &[u8], device: u8, register: u8) -> Res<Option<Vec<u8>>> {
+    if frame.len() < 7 || frame[0] != SHORT || frame[1] != device {
+        return Ok(None);
+    }
+    if frame[2] == OLD_ERROR_INDEX && frame[3] == READ_SHORT_REGISTER && frame[4] == register {
+        if UNREACHABLE.contains(&frame[5]) {
+            return Err("device is off".into());
+        }
+        if frame[5] == INVALID_ADDRESS {
+            return Err("device refused the request (no such register)".into());
+        }
+        return Err(format!("device refused the request (error {})", frame[5]));
+    }
+    if frame[2] != READ_SHORT_REGISTER || frame[3] != register {
+        return Ok(None);
+    }
+    Ok(Some(frame[4..7].to_vec()))
+}
+
+fn read_register(link: &mut dyn Link, device: u8, register: u8) -> Res<Vec<u8>> {
+    let req = pad(&[SHORT, device, READ_SHORT_REGISTER, register], SHORT_LENGTH);
+    link.exchange_short(&req, &mut |f| register_reply(f, device, register).transpose())?
+}
+
+/// A HID++ 1.0 route in one of the slots that gave no HID++ 2.0 answer, or the strongest failure
+/// seen.
+fn find_old_route(link: &mut dyn Link, slots: &[u8]) -> Res<Result<Route, Option<String>>> {
+    let mut failure: Option<String> = None;
+    for &device in slots {
+        for (register, entry) in REGISTERS {
+            match read_register(link, device, register) {
+                Ok(_) => return Ok(Ok(Route { device, index: 0, entry, register: Some(register) })),
+                Err(e) => {
+                    if !is_outcome(&e) {
+                        return Err(e);
+                    }
+                    if e.contains("no such register") {
+                        continue; // the other register may be there
+                    }
+                    if failure.as_deref().is_none_or(|f| weight(&e) > weight(f)) {
+                        failure = Some(e);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    Ok(Err(failure))
 }
 
 /// JS `routes`: channel path (plus the wireless PID for a device on a receiver) -> its route.
@@ -147,16 +242,23 @@ type Accept<'a> = &'a mut dyn FnMut(&[u8]) -> Option<Answer>;
 /// tests can stand a simulated device in for the receiver, as the JS tests swap out `exchange`.
 trait Link {
     fn exchange(&mut self, request: &[u8], accept: Accept<'_>) -> Res<Answer>;
+    /// The same on the short collection (HID++ 1.0 registers).
+    fn exchange_short(&mut self, request: &[u8], accept: Accept<'_>) -> Res<Answer>;
 }
 
 struct HidLink<'a> {
     hid: &'a mut Hid,
     channel: &'a Channel,
+    short: Option<&'a Channel>,
 }
 
 impl Link for HidLink<'_> {
     fn exchange(&mut self, request: &[u8], accept: Accept<'_>) -> Res<Answer> {
         exchange(self.hid, self.channel, request, accept, REPLY_MS)
+    }
+    fn exchange_short(&mut self, request: &[u8], accept: Accept<'_>) -> Res<Answer> {
+        let short = self.short.ok_or_else(|| "no short channel".to_string())?;
+        exchange(self.hid, short, request, accept, REPLY_MS)
     }
 }
 
@@ -239,14 +341,20 @@ fn weight(e: &str) -> u8 {
 /// reported (refused > off > silence, and silence reads as "device is not answering").
 fn find_route(link: &mut dyn Link, d: &LogicalDevice) -> Res<Route> {
     let mut failure: Option<String> = None;
+    // Slots with no HID++ 2.0 answer: on Windows a HID++ 1.0 device's error comes on the short
+    // collection, so they are asked for the HID++ 1.0 battery registers there.
+    let mut silent = Vec::new();
     for device in slots_of(d) {
         for entry in FEATURES {
             match feature_index(link, device, entry.feature, SOFTWARE_ID) {
                 Ok(0) => {}
-                Ok(index) => return Ok(Route { device, index, entry }),
+                Ok(index) => return Ok(Route { device, index, entry, register: None }),
                 Err(e) => {
                     if !is_outcome(&e) {
                         return Err(e);
+                    }
+                    if weight(&e) == 1 && device != DIRECT {
+                        silent.push(device);
                     }
                     if failure.as_deref().is_none_or(|f| weight(&e) > weight(f)) {
                         failure = Some(e);
@@ -254,6 +362,13 @@ fn find_route(link: &mut dyn Link, d: &LogicalDevice) -> Res<Route> {
                     break; // nothing usable in this slot: try the next one
                 }
             }
+        }
+    }
+    if short_channel_of(d).is_some() && !silent.is_empty() {
+        match find_old_route(link, &silent)? {
+            Ok(route) => return Ok(route),
+            Err(Some(old)) if failure.as_deref().is_none_or(|f| weight(&old) > weight(f)) => failure = Some(old),
+            Err(_) => {}
         }
     }
     match failure {
@@ -264,7 +379,10 @@ fn find_route(link: &mut dyn Link, d: &LogicalDevice) -> Res<Route> {
 }
 
 fn read_route(link: &mut dyn Link, route: &Route) -> Res<Reading> {
-    let params = call(link, route.device, route.index, route.entry.function, &[], SOFTWARE_ID)?;
+    let params = match route.register {
+        Some(register) => read_register(link, route.device, register)?,
+        None => call(link, route.device, route.index, route.entry.function, &[], SOFTWARE_ID)?,
+    };
     let reading = (route.entry.parse)(&params);
     if reading.capacity == 0 {
         return Err("waiting for device to report".into());
@@ -387,19 +505,20 @@ impl Driver for Hidpp {
     /// Which physical unit this is, so its cable and its receiver slot share one card.
     fn identify(&self, hid: &mut Hid, d: &LogicalDevice) -> Res<Option<String>> {
         let Some(channel) = channel_of(d) else { return Ok(None) };
-        identify_via(&mut HidLink { hid, channel }, d)
+        identify_via(&mut HidLink { hid, channel, short: None }, d)
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
         let channel = channel_of(d).ok_or_else(|| "no command channel".to_string())?;
         let mut routes = ROUTES.lock().unwrap_or_else(PoisonError::into_inner);
-        read_on(&mut HidLink { hid, channel }, &mut routes, &channel.path_str(), d)
+        read_on(&mut HidLink { hid, channel, short: short_channel_of(d) }, &mut routes, &channel.path_str(), d)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     use super::*;
     use crate::device::test_device;
@@ -417,6 +536,10 @@ mod tests {
 
     impl<F: Sim> Link for Fake<F> {
         fn exchange(&mut self, request: &[u8], accept: Accept<'_>) -> Res<Answer> {
+            (self.0)(request, accept)
+        }
+        /// The simulation tells the two apart by the report id (10 short, 11 long).
+        fn exchange_short(&mut self, request: &[u8], accept: Accept<'_>) -> Res<Answer> {
             (self.0)(request, accept)
         }
     }
@@ -1021,5 +1144,78 @@ mod tests {
         let mut link = slow_mouse(|r| is_get_feature(r, 0x1004) && std::mem::replace(&mut once, false));
         assert!(read_on(&mut link, &mut HashMap::new(), "m", &mouse()).is_err());
         assert_eq!(identify_via(&mut link, &mouse()).as_ref().map(|i| i.as_deref()), Ok(Some("logi:409fc0980000:aabbccdd")));
+    }
+
+    // ---- HID++ 1.0 battery registers (test/hidpp10.test.js, issue #529) ----
+
+    /// A Unifying receiver whose devices give no HID++ 2.0 answer on the long collection; on the
+    /// short one `slots` holds each slot's registers (any other slot is empty).
+    fn hidpp10_receiver(slots: HashMap<u8, HashMap<u8, [u8; 3]>>, calls: Rc<RefCell<Vec<Vec<u8>>>>) -> impl FnMut(&[u8], Accept<'_>) -> Res<Answer> {
+        move |request, accept| {
+            calls.borrow_mut().push(request.to_vec());
+            if request[0] == LONG {
+                return Err(SILENT.to_string());
+            }
+            let (device, sub, register) = (request[1], request[2], request[3]);
+            let frame = match slots.get(&device) {
+                None => pad(&[0x10, device, 0x8f, sub, register, 0x08], 7), // unknown device
+                Some(regs) => match regs.get(&register) {
+                    None => pad(&[0x10, device, 0x8f, sub, register, 0x02], 7), // no such register
+                    Some(p) => [&[0x10, device, sub, register][..], p].concat(),
+                },
+            };
+            deliver(accept, &frame)
+        }
+    }
+
+    fn unifying() -> LogicalDevice {
+        test_device(LOGITECH, 0xc52b, "USB Receiver", &[(0xff00, 0x01), (0xff00, 0x02)])
+    }
+
+    #[test]
+    fn hidpp10_register_0d_percent_and_the_status_nibble() {
+        assert_eq!(parse_charge(&[50, 0, 0x30]), Reading::new(50, false));
+        assert_eq!(parse_charge(&[70, 0, 0x50]), Reading::new(70, true));
+        assert_eq!(parse_charge(&[95, 0, 0x90]), Reading::new(100, true));
+    }
+
+    #[test]
+    fn hidpp10_register_07_level_steps_and_the_charging_flags() {
+        assert_eq!(parse_level(&[5, 0x00, 0]), Reading::new(50, false));
+        assert_eq!(parse_level(&[7, 0x00, 0]), Reading::new(90, false));
+        assert_eq!(parse_level(&[3, 0x21, 0]), Reading::new(20, true));
+        assert_eq!(parse_level(&[7, 0x22, 0]), Reading::new(100, true));
+        assert_eq!(parse_level(&[0, 0x00, 0]), Reading::new(0, false));
+    }
+
+    #[test]
+    fn a_hidpp10_device_on_a_unifying_receiver_is_read_through_register_0d_on_the_short_collection() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut link = fake(hidpp10_receiver(HashMap::from([(2, HashMap::from([(0x0d, [50, 0, 0x30])]))]), calls.clone()));
+        let mut routes = HashMap::new();
+        let d = unifying();
+        assert_eq!(read_on(&mut link, &mut routes, "l", &d), Ok(Reading::new(50, false)));
+        assert_eq!(calls.borrow().last().unwrap(), &vec![0x10, 2, 0x81, 0x0d, 0, 0, 0]);
+        // the route is kept: the next read asks the register straight away
+        calls.borrow_mut().clear();
+        assert_eq!(read_on(&mut link, &mut routes, "l", &d), Ok(Reading::new(50, false)));
+        assert_eq!(calls.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_device_without_register_0d_is_read_through_07_an_empty_receiver_is_off() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut link = fake(hidpp10_receiver(HashMap::from([(1, HashMap::from([(0x07, [5, 0x00, 0])]))]), calls.clone()));
+        assert_eq!(read_on(&mut link, &mut HashMap::new(), "l", &unifying()), Ok(Reading::new(50, false)));
+        let mut empty = fake(hidpp10_receiver(HashMap::new(), calls));
+        assert_eq!(read_on(&mut empty, &mut HashMap::new(), "l", &unifying()), Err("device is off".into()));
+    }
+
+    #[test]
+    fn an_error_answer_to_another_register_read_is_not_taken_for_this_one() {
+        assert_eq!(register_reply(&[0x10, 2, 0x8f, 0x81, 0x07, 0x02, 0], 2, 0x0d), Ok(None));
+        assert_eq!(register_reply(&[0x10, 3, 0x81, 0x0d, 50, 0, 0x30], 2, 0x0d), Ok(None));
+        assert_eq!(register_reply(&[0x10, 2, 0x8f, 0x81, 0x0d, 0x09, 0], 2, 0x0d), Err("device is off".into()));
+        assert_eq!(register_reply(&[0x10, 2, 0x81, 0x0d, 50, 0, 0x30], 2, 0x0d), Ok(Some(vec![50, 0, 0x30])));
     }
 }

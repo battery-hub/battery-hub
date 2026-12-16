@@ -11,6 +11,25 @@ use super::{re, Entry, Fields, Part, Partial, Rule, Step, Via};
 /// Razer's AudioValkyrie headsets (BlackShark V3 family): class 0x21 forwarded by the dongle (byte
 /// 9 = 0x80), reply 02 02 60 00 00 00 05 00 00 80 21 <01 reply | 02 push> 01 <level>; 0xff = the
 /// radio link isn't up.
+/// The HyperX Cloud Core (Avnera) battery request: millivolts at 11-12, 05 at 9 while charging.
+fn hyperx_core_step() -> Step {
+    avnera_step(
+        &[0xff, 0x07, 0x00, 0xfd, 0x04, 0x0c, 0xf1, 0x02, 0x01, 0x04, 0xf0, 0x0c],
+        |f, _, _| {
+            if f.len() < 13 || f[0] != 0xff || f[1] != 0x12 || f[3] != 0xfe {
+                return None;
+            }
+            let mv = u32::from(f[11]) | (u32::from(f[12]) << 8);
+            if !(MV_MIN..=MV_MAX).contains(&mv) {
+                return (mv == 0).then_some(OFFLINE);
+            }
+            Some(Fields::new(from_voltage(f64::from(mv), &CLOUD_FLIGHT_CURVE), f[9] == 0x05).with_voltage(mv).into())
+        },
+        20,
+        8,
+    )
+}
+
 fn blackshark_v3_battery() -> Step {
     Step::new(razer_headset_request(0x21, 0x80), |f, _, _| {
         if f.len() < 14
@@ -653,22 +672,23 @@ pub(super) fn entries() -> Vec<Entry> {
         // answer lives about 30 ms, so it is read often.
         Entry {
             channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
-            steps: vec![avnera_step(
-                &[0xff, 0x07, 0x00, 0xfd, 0x04, 0x0c, 0xf1, 0x02, 0x01, 0x04, 0xf0, 0x0c],
-                |f, _, _| {
-                    if f.len() < 13 || f[0] != 0xff || f[1] != 0x12 || f[3] != 0xfe {
-                        return None;
-                    }
-                    let mv = u32::from(f[11]) | (u32::from(f[12]) << 8);
-                    if !(MV_MIN..=MV_MAX).contains(&mv) {
-                        return (mv == 0).then_some(OFFLINE);
-                    }
-                    Some(Fields::new(from_voltage(f64::from(mv), &CLOUD_FLIGHT_CURVE), f[9] == 0x05).with_voltage(mv).into())
-                },
-                20,
-                8,
-            )],
+            steps: vec![hyperx_core_step()],
             ..Entry::new("HyperX Cloud Core Wireless", "headset", KINGSTON, &[0x173f, 0x1740])
+        },
+        // HyperX Cloud Stinger Core Wireless (issue #526): the Cloud Core's request and answer, as
+        // HyperBatteryMonitor reads it on the PC dongle 0951:170b, the PlayStation dongle 03f0:0a93 (its
+        // PR #6, checked by an owner) and the DTS one 03f0:0a8e (PR #16). The newer dongles can hand back
+        // an old answer first, so it is asked a few times. Not confirmed on hardware here.
+        Entry {
+            channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
+            steps: vec![hyperx_core_step()],
+            ..Entry::new("HyperX Cloud Stinger Core Wireless", "headset", KINGSTON, &[0x170b])
+        },
+        Entry {
+            family: Some("HyperX Cloud Stinger Core Wireless".into()),
+            channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
+            steps: vec![hyperx_core_step()],
+            ..Entry::new("HyperX Cloud Stinger Core Wireless (HP)", "headset", HP, &[0x0a93, 0x0a8e])
         },
         // HyperX Cloud Alpha 2 Wireless (HeadsetControl hyperx_cloud_alpha_2_wireless.hpp, PR #590
         // on Windows 11; HaloBattery): 52 01 asks if the headset is on (53 01 <on>), 50 02 for the
@@ -1023,7 +1043,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 62);
+        assert_eq!(mine.len(), 64);
         for e in &mine {
             for &p in &e.product_ids {
                 // an entry matched on its name (the MCHOSE V9 PRO) is looked for under that name
@@ -1112,8 +1132,10 @@ mod tests {
             "Keychron Link-KM",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[60], "Lenovo Wireless VoIP Headset");
-        assert_eq!(names[61], "Logitech G321");
+        assert_eq!(names[62], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[63], "Logitech G321");
+        let core = names.iter().position(|n| *n == "HyperX Cloud Core Wireless").unwrap();
+        assert_eq!(&names[core + 1..core + 3], ["HyperX Cloud Stinger Core Wireless", "HyperX Cloud Stinger Core Wireless (HP)"], "8dec3be");
         let v3 = names.iter().position(|n| *n == "Razer BlackShark V3").unwrap();
         assert_eq!(names[v3 + 1], "Razer BlackShark V3 for PlayStation", "table.js puts it right after (1089422)");
         let x2 = names.iter().position(|n| *n == "Logitech G PRO X 2").unwrap();
@@ -1136,7 +1158,7 @@ mod tests {
         assert_eq!(entry(0x1b1c, 0x0a62).family.as_deref(), Some("Corsair HS80 RGB, Virtuoso XT"));
         assert_eq!(entry(0x35bb, 0xa211).family.as_deref(), Some("HECATE G5 Max"));
         let kinds = |k: &str| mine.iter().filter(|e| e.kind == k).count();
-        assert_eq!((kinds("mouse"), kinds("headset")), (12, 46)); // 1089422: the BlackShark V3 for PlayStation; 5b32f6e: the 1919:1919 mouse, the Maono and the Yealink; b3f42d5: Keychron Link-KM; 00483c3: Genesis
+        assert_eq!((kinds("mouse"), kinds("headset")), (12, 48)); // 8dec3be: the two Stinger Core Wireless entries; 1089422: the BlackShark V3 for PlayStation; 5b32f6e: the 1919:1919 mouse, the Maono and the Yealink; b3f42d5: Keychron Link-KM; 00483c3: Genesis
         // a35445b: the Cetra Open right after the Delta II, the G522 right after the G325, as in table.js
         let after = |n: &str| names[names.iter().position(|x| *x == n).unwrap() + 1];
         assert_eq!(after("ASUS ROG Delta II, Pelta, Cetra SpeedNova"), "ASUS ROG Cetra Open Wireless");
@@ -1394,6 +1416,18 @@ mod tests {
         assert_eq!(parse(step, &eq), None);
         let d = test_device(0x1532, 0x101e, "", &[(0x0c, 1), (0xff13, 1), (0xff14, 1)]);
         assert_eq!(crate::drivers::detect(&d).map(|drv| drv.id()), Some("tabled"));
+    }
+
+    // test/check-1217.test.js 'HyperX Cloud Stinger Core Wireless dongles use the Cloud Core request (#526)'
+    #[test]
+    fn hyperx_cloud_stinger_core_wireless_dongles_use_the_cloud_core_request() {
+        let core = request(&entry(KINGSTON, 0x173f).steps[0]);
+        for (vendor_id, product_id) in [(KINGSTON, 0x170b), (HP, 0x0a93), (HP, 0x0a8e)] {
+            let e = entry(vendor_id, product_id);
+            assert!(e.name.contains("Stinger Core"), "{product_id:04x}");
+            assert_eq!(request(&e.steps[0]), core);
+            assert!(crate::unconfirmed::IDS.contains(&format!("{vendor_id:04x}:{product_id:04x}").as_str()));
+        }
     }
 
     // test/protocols.test.js 'MCHOSE V9 PRO reads like the X9'

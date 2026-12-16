@@ -415,6 +415,24 @@ pub(super) fn entries() -> Vec<Entry> {
             steps: vec![Step::new(pad(&[0x55, 0x65, 0x01], 64), mchose_status)],
             ..Entry::new("MCHOSE V9 Turbo", "headset", 0x3837, &[0x600d])
         },
+        // AULA A700 (C-Media dongle, issues #519, #520): AULA Hub 2.3.39's C-Media Xear Service
+        // (CmXearService.exe, battery.rs) writes report 55 65 01 to the headset and reads 55 65 <level>
+        // <status>: 2 on battery, 3 charging, 4 full (AULA's UI counts both as charging), 1A
+        // disconnected. The owner's scan has 55 65 50 02 (80 %, as the generic reader showed) and
+        // 55 65 00 1a, sent by the headset on its own. AULA's own lists name the A700 001f; AULA Hub
+        // matches it by name, so 0001 counts only with the name. Not confirmed on hardware yet.
+        Entry {
+            product: Some(super::re(r"(?i)A700")),
+            channel: Some(vec![Rule::page(0xff90).usage(0x01)]),
+            steps: vec![Step::new(pad(&[0x55, 0x65, 0x01], 64), |f, p, r| {
+                let part = mchose_status(f, p, r)?;
+                if part != OFFLINE && f[3] == 4 {
+                    return Some(Part::new(clamp_percent(f[2].into()), true));
+                }
+                Some(part)
+            })],
+            ..Entry::new("AULA A700", "headset", 0x38a6, &[0x0001, 0x001f])
+        },
         // MCHOSE's "MC" headset protocol (mc_headset_battery above; issue #229).
         Entry {
             channel: Some(vec![Rule::page(0xff07).usage(0x0222)]),
@@ -549,6 +567,25 @@ mod tests {
         p.is_some_and(|p| p.is_offline())
     }
 
+    // test/check-1217.test.js 'AULA A700 (C-Media 38a6:0001): AULA Hub's 55 65 01, 55 65 <level>
+    // <status>, 1A off, 4 full (#519)'
+    #[test]
+    fn aula_a700_asks_55_65_01_and_counts_full_as_charging() {
+        let ch = [(0xff90, 0x01), (0xff21, 0x01)];
+        let e = find(&test_device(0x38a6, 0x0001, "AULA-A700", &ch)).expect("the A700");
+        assert_eq!(e.name, "AULA A700");
+        assert!(find(&test_device(0x38a6, 0x0001, "Other Headset", &ch)).is_none());
+        let step = &e.steps[0];
+        let r = req(step);
+        assert_eq!((&r[..4], r.len()), (&[0x55, 0x65, 0x01, 0x00][..], 64));
+        assert_eq!(parse(step, &frame(&[0x55, 0x65, 0x50, 0x02])), Some(Part::new(80, false)), "the owner's frame");
+        assert_eq!(parse(step, &frame(&[0x55, 0x65, 0x40, 0x03])), Some(Part::new(64, true)));
+        assert_eq!(parse(step, &frame(&[0x55, 0x65, 0x64, 0x04])), Some(Part::new(100, true)));
+        assert!(offline(parse(step, &frame(&[0x55, 0x65, 0x00, 0x1a]))));
+        assert_eq!(parse(step, &frame(&[0x55, 0x65, 0x00, 0x20])), None);
+        assert!(crate::unconfirmed::IDS.contains(&"38a6:0001") && crate::unconfirmed::IDS.contains(&"38a6:001f"));
+    }
+
     // test/mchose-r9.test.js: frames from the owner's scan (issue #386), padded to 64 bytes
     #[test]
     fn mchose_r9_reads_the_mc_battery_frames() {
@@ -572,18 +609,20 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_of_its_ids() {
         let mine = entries();
-        assert_eq!(mine.len(), 34);
+        assert_eq!(mine.len(), 35);
         assert_eq!(mine[0].name, "SteelSeries Arctis 1");
-        assert_eq!(mine[33].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
+        assert_eq!(mine[34].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
         for e in &mine {
             assert!(!e.steps.is_empty() && !e.kind.is_empty(), "{}", e.name);
             for s in e.steps.iter().chain(e.fallback_steps.iter().flatten()) {
                 assert!(matches!(&s.request, Request::Bytes(b) if !b.is_empty()), "{}", e.name);
             }
             for &pid in &e.product_ids {
-                // No pattern and the first entries of the table: nothing earlier can shadow these.
-                assert_eq!(find_in(&mine, &dev(e.vendor_id, pid)).unwrap().name, e.name, "{:04x}:{pid:04x}", e.vendor_id);
-                assert_eq!(find(&dev(e.vendor_id, pid)).unwrap().name, e.name, "{:04x}:{pid:04x}", e.vendor_id);
+                // The first entries of the table: nothing earlier can shadow these. An entry matched
+                // on its name (the AULA A700, 8dec3be) is looked for under that name.
+                let d = test_device(e.vendor_id, pid, if e.product.is_some() { &e.name } else { "" }, &[]);
+                assert_eq!(find_in(&mine, &d).unwrap().name, e.name, "{:04x}:{pid:04x}", e.vendor_id);
+                assert_eq!(find(&d).unwrap().name, e.name, "{:04x}:{pid:04x}", e.vendor_id);
             }
         }
     }

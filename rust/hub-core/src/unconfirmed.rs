@@ -57,6 +57,12 @@ pub const IDS: &[&str] = &[
     "24ae:1414", // Rapoo VT9 receiver (#513, rapoo.js report 7)
     "24ae:4614", // Rapoo VT9 on its cable (#513, rapoo.js report 7)
     "3842:2402", // EVGA X20 2.4G receiver (#518, EVGA Unleash RGB)
+    "38a6:0001", // AULA A700 headset (#519, AULA Hub 2.3.39 C-Media Xear Service: 55 65 01)
+    "38a6:001f", // AULA A700 headset (#519)
+    "1915:232a", // RAWM Receiver (#522, RAWM Hub Web 2.0: QUERY frames, JSON battery)
+    "0951:170b", // HyperX Cloud Stinger Core Wireless (#526, the Cloud Core's Avnera request)
+    "03f0:0a93", // HyperX Cloud Stinger Core Wireless, PlayStation dongle (#526)
+    "03f0:0a8e", // HyperX Cloud Stinger Core Wireless, DTS dongle (#526)
     "3842:2420", // EVGA X20 on its cable (#518, EVGA Unleash RGB)
     "1532:101e", // Razer BlackShark V3 for PlayStation (#516, Synapse AudioValkyrie class 0x21 on FF14)
     "24ae:186a", // Rapoo MT760PRO NearLink receiver (#413, rapoo.js BB frame)
@@ -84,7 +90,6 @@ pub const IDS: &[&str] = &[
     "1919:1919", // mouse receiver (#277, Redragon report-5 family)
     "6993:b204", // Yealink BT51 (#459, Yealink USB Connect 4.42.11)
     "1915:0725", // Darmoshark M5 Pro 8K receiver (#483, Darmoshark web driver)
-    "373b:100f", // FGG MADLIONS MAD G dongle (#492, FGG HUB)
     "373b:1010", // FGG MADLIONS MAD G dongle (FGG HUB)
     "373b:1242", // ATK A87 Ultra 2.4G (#341, ATK HUB BYKB SDK)
     "373b:1244", // ATK A98 Ultra 2.4G (ATK HUB BYKB SDK)
@@ -106,7 +111,6 @@ pub const IDS: &[&str] = &[
     "41e4:1001", // MCHOSE G7 Max (#511, MCHOSE's G7 MAX driver: feature report 3, 03 22 50 00 02 4F 81)
     "41e4:1003", // MCHOSE G7 Max (#511, MCHOSE's G7 MAX driver: feature report 3, 03 22 50 00 02 4F 81)
     "41e4:1204", // MCHOSE G7 Max (#511, MCHOSE's G7 MAX driver: feature report 3, 03 22 50 00 02 4F 81)
-    "093a:822d", // Glorious Model O 2 Wireless (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
     "093a:822a", // Glorious Model O 2 Wireless cable (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
     "093a:824d", // Glorious Model D 2 Wireless (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
     "093a:824a", // Glorious Model D 2 Wireless cable (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
@@ -313,7 +317,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 211);
+        assert_eq!(IDS.len(), 215);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 

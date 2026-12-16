@@ -29,6 +29,7 @@ pub mod zowie;
 pub mod elecom;
 pub mod gearhub;
 pub mod glorious_v2;
+pub mod rawm;
 pub mod hs6209;
 pub mod generic;
 pub mod hidpp;
@@ -112,6 +113,7 @@ pub static KNOWN: &[&dyn Driver] = &[
     &akko::Akko,
     &rapoo::Rapoo,
     &glorious_v2::GloriousV2,
+    &rawm::Rawm,
     &gearhub::Gearhub,
     &bytech::Bytech,
     &msi_gm41::MsiGm41,
@@ -159,7 +161,7 @@ mod tests {
             ids,
             [
                 "atk-serial", "kraken-serial", "compx", "bytech-8k", "kysona", "mchose", "mchose-mouse", "sinowealth", "beken",
-                "bitmouse", "yjx", "cherry", "akko", "rapoo", "glorious-v2", "gearhub", "bytech", "msi-gm41", "bloody", "darmoshark", "zowie", "turtle-beach", "corsair-nxp", "atkHoltek", "rog-omni",
+                "bitmouse", "yjx", "cherry", "akko", "rapoo", "glorious-v2", "rawm", "gearhub", "bytech", "msi-gm41", "bloody", "darmoshark", "zowie", "turtle-beach", "corsair-nxp", "atkHoltek", "rog-omni",
                 "hs6209", "tabled", "audeze", "barracuda-x", "logitech-f2", "pulse3d", "razer", "inzone", "inzone-serial", "playstation",
                 "nintendo", "controllers", "elecom", "hidpp"
             ]
@@ -185,7 +187,7 @@ mod tests {
         // Rapoo 187b (#404): heard on ff00:000e
         assert_eq!(id(&test_device(0x24ae, 0x187b, "", &[(0xff00, 0x0e), (0xffef, 0x01)])), Some("rapoo"));
         let ids = crate::unconfirmed::IDS;
-        for i in ["352f:0414", "1919:1919", "6993:b204", "1915:0725", "373b:100f", "373b:1242", "24ae:187b", "342d:e411"] {
+        for i in ["352f:0414", "1919:1919", "6993:b204", "1915:0725", "373b:1242", "24ae:187b", "342d:e411"] {
             assert!(ids.contains(&i), "{i}");
         }
     }

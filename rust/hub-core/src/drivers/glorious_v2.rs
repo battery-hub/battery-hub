@@ -131,7 +131,8 @@ mod tests {
         assert!(!GloriousV2.matches(&test_device(VENDOR, 0x822d, "", &[(0xff00, 0x01)])), "only FF00:FF00");
         for p in PRODUCTS {
             assert_eq!(detect(&model_o_2(p)).map(|x| x.id()), Some("glorious-v2"), "{p:04x}");
-            assert!(crate::unconfirmed::IDS.contains(&format!("093a:{p:04x}").as_str()), "{p:04x}");
+            // the receiver 822d is confirmed by its owner (#502, upgrade-electron 632bc89)
+            assert_eq!(crate::unconfirmed::IDS.contains(&format!("093a:{p:04x}").as_str()), p != 0x822d, "{p:04x}");
         }
         assert_eq!(parse_push(&[0x06, 0xfb, 90, 0]), Some(Reading::new(90, false)));
         assert_eq!(parse_push(&[0x06, 0xfb, 55, 1]), Some(Reading::new(55, true)));
