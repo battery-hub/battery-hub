@@ -695,6 +695,24 @@ button { font: inherit; color: inherit; }
 }
 
 /* ---------- welcome (welcome.js) ---------- */
+/* The first start of 3.0: the cards wait hidden through the intro and the welcome, then come in
+   with their own entrance (cardIn restarts when the class goes). */
+body.first-run #device-grid { visibility: hidden; }
+body.first-run-cover #view-dashboard { visibility: hidden; }
+body.first-run #device-grid .device-card { animation: none; }
+/* The intro before it (intro.js): the Watcher beside a "2.0" that rolls over to "3.0", over the
+   whole window body. */
+.ix { position: absolute; inset: 0; z-index: 7; overflow: hidden; display: grid; place-items: center; background: var(--color-window); }
+.ix-stage { position: relative; display: flex; align-items: center; gap: 10px; direction: ltr; }
+.ix-wwrap { position: relative; width: 240px; height: 240px; }
+.ix-w { position: absolute; inset: 0; will-change: transform, opacity; transform-origin: 50% 95%; }
+.ix-w > img, .ix-w > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ix-w-shadow { position: absolute; left: 50%; top: 224px; width: 140px; height: 18px; border-radius: 50%; transform-origin: 50% 50%;
+  background: radial-gradient(closest-side, rgba(0,0,0,.55), rgba(0,0,0,0)); }
+.ix-num { display: flex; align-items: flex-start; margin-top: -4px; font: 600 96px/1 var(--font-display); letter-spacing: -2px; color: var(--color-text); }
+.ix-roll { display: inline-block; height: 1em; overflow: hidden; }
+.ix-roll > span { display: flex; flex-direction: column; }
+.ix-roll > span > span { height: 1em; }
 /* The final app's one-time hello with the Buy Me a Coffee link: a small panel on the pop-up's
    scrim, logo, title, two short lines and two buttons centered under them, the coffee one the
    primary. Kept small on purpose (the user's "not massive", like WinRAR's). */
@@ -702,7 +720,13 @@ button { font: inherit; color: inherit; }
   max-width: 380px; align-items: center; text-align: center;
   padding: var(--space-xl) var(--space-xl) var(--space-lg);
 }
-.welcome-logo { width: 56px; height: 56px; margin-bottom: var(--space-md); }
+.welcome-logo { width: 72px; height: 72px; margin-bottom: var(--space-md); }
+.welcome-layer.measure .popup-panel { animation: none; }
+.welcome-fly { position: fixed; z-index: 100; transform-origin: 0 0; pointer-events: none; }
+.welcome-arrive .welcome-panel > :not(.welcome-logo) { animation: welcomeWords 0.32s cubic-bezier(0.23, 1, 0.32, 1) backwards; animation-delay: 0.42s; }
+.welcome-arrive .welcome-panel > p { animation-delay: 0.48s; }
+.welcome-arrive .welcome-panel > .welcome-actions { animation-delay: 0.54s; }
+@keyframes welcomeWords { from { opacity: 0; transform: translateY(6px); } }
 .welcome-panel h2 { font: 600 20px/26px var(--font-display); color: var(--color-text); margin: 0 0 var(--space-sm); }
 .welcome-body { font-size: 13px; line-height: 19px; color: var(--color-text); margin: 0; }
 .welcome-note { font-size: 12px; line-height: 16px; color: var(--color-text-muted); margin: var(--space-sm) 0 0; }

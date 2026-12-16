@@ -19,12 +19,20 @@ const SUPPORTED_LIGHT: &str = include_str!("../ui/supported-light.svg");
 const CHEVRON_LIGHT: &str = include_str!("../ui/chevron-light.svg");
 /// The design's charging bolt (Figma "Bolt" 54:952), drawn by the card badge and the tray rows.
 const BOLT: &str = include_str!("../ui/bolt.svg");
+/// The Watcher in three states, for the final app's first-start intro and welcome (intro.js,
+/// welcome.js): without a face, with its face and lights off, and all lit.
+const WATCHER_BLANK: &[u8] = include_bytes!("../ui/watcher-blank.png");
+const WATCHER_OFF: &[u8] = include_bytes!("../ui/watcher-off.png");
+const WATCHER_FULL: &[u8] = include_bytes!("../ui/watcher-full.png");
 /// The "Rust" tag (preview only) and the maximize button in the title bar.
 pub const SCRIPT: &str = include_str!("theme.js");
 
-/// Runs before theme.js: tells it whether this is the preview (the "Rust" tag).
+/// Runs before theme.js: tells it whether this is the preview (the "Rust" tag), and whether this
+/// is a build made on this PC for testing (`BATTERY_HUB_LOCAL=1` when it was built; never set by
+/// CI, so a released build is never "local"): welcome.js then adds a button that replays the intro.
 pub fn flags_script() -> String {
-    format!("window.__BATTERY_HUB_PREVIEW__ = {};", crate::identity::get().preview)
+    let local = option_env!("BATTERY_HUB_LOCAL") == Some("1");
+    format!("window.__BATTERY_HUB_PREVIEW__ = {}; window.__BATTERY_HUB_LOCAL__ = {};", crate::identity::get().preview, local)
 }
 
 /// The design's files in place of the shared ones; the bronze logo too when `preview`.
@@ -44,6 +52,9 @@ impl<R: Runtime> Assets<R> for Design<R> {
             "/design/supported-light.svg" => Some(Cow::Borrowed(SUPPORTED_LIGHT.as_bytes())),
             "/design/chevron-light.svg" => Some(Cow::Borrowed(CHEVRON_LIGHT.as_bytes())),
             "/design/bolt.svg" => Some(Cow::Borrowed(BOLT.as_bytes())),
+            "/design/watcher-blank.png" => Some(Cow::Borrowed(WATCHER_BLANK)),
+            "/design/watcher-off.png" => Some(Cow::Borrowed(WATCHER_OFF)),
+            "/design/watcher-full.png" => Some(Cow::Borrowed(WATCHER_FULL)),
             _ => self.inner.get(key),
         }
     }
