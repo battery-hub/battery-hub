@@ -2034,7 +2034,7 @@ mod tests {
         assert_eq!(read("50 23 0b 00 03 10 00 06 00 06 0a 2f 32 00"), Some(Part::new(47, false)));
         assert_eq!(read("50 23 0b 00 03 10 00 06 00 06 0a 46 46 01"), Some(Part::new(70, true)));
         assert_eq!(read("50 23 0b 00 03 10 00 06 00 05 0a 46 46 01"), None);
-        assert!(crate::unconfirmed::IDS.contains(&"046d:0b18"));
+        assert!(!crate::unconfirmed::IDS.contains(&"046d:0b18"), "confirmed by its owner (#436)");
     }
 
     // upgrade-electron a35445b: Viro Studio's driver files install the same driver for 0072 and 00f0 (#474).

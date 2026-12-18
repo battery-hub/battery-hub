@@ -255,14 +255,14 @@ pub(super) fn entries() -> Vec<Entry> {
                 }),
                 Step::new(pad(&[0x00, 0xd2], 65), |f, p, r| if f.len() < 2 || f[0] != 0xd2 { None } else { aerox_battery(f, p, r) }),
             ],
-            ..Entry::new("SteelSeries Apex Pro Wireless", "keyboard", STEELSERIES, &[0x1644, 0x1624])
+            ..Entry::new("SteelSeries Apex Pro Wireless", "keyboard", STEELSERIES, &[0x1644, 0x1624, 0x1630])
         },
         Entry {
             family: Some("SteelSeries Apex Pro Wireless".into()),
             wired: true,
             channel: Some(vec![Rule::page(0xffc0).usage(0x01).interface(3)]),
             steps: vec![Step::new(pad(&[0x00, 0x92], 65), |f, p, r| if f.len() < 2 || f[0] != 0x92 { None } else { aerox_battery(f, p, r) })],
-            ..Entry::new("SteelSeries Apex Pro TKL Wireless (cable)", "keyboard", STEELSERIES, &[0x1646])
+            ..Entry::new("SteelSeries Apex Pro TKL Wireless (cable)", "keyboard", STEELSERIES, &[0x1646, 0x1632])
         },
         // ---- Mice ----
         Entry {
@@ -1043,6 +1043,17 @@ mod tests {
         assert_eq!(req(&cable.steps[0]).len(), 65);
         // test/cable.test.js: the dongle and the cable are one family
         assert_eq!(cable.family, find(&all, 0x1038, 0x1624).family);
+        // Apex Pro TKL Wireless (2023), issue #523: cable 1632 asks 92, dongle 1630 asks BC then D2
+        // (upgrade-electron 4222692)
+        let tkl2023 = find(&all, 0x1038, 0x1632);
+        assert!(tkl2023.wired);
+        assert_eq!(req(&tkl2023.steps[0])[..2], [0x00, 0x92]);
+        assert_eq!(p(&tkl2023.steps[0], &[0x92, 0x15]), Some(Part::new(100, false)));
+        // #523's scan saw only memory-like frames on FFC0 (report 33 = 21 00 54 00 ..): never taken as a level
+        assert_eq!(p(&tkl2023.steps[0], &[0x21, 0x00, 0x54, 0x00, 0x58, 0x3e]), None);
+        assert_eq!(find(&all, 0x1038, 0x1630).steps.iter().map(|s| req(s)[1]).collect::<Vec<_>>(), [0xbc, 0xd2]);
+        assert_eq!(tkl2023.family, find(&all, 0x1038, 0x1630).family, "test/cable.test.js");
+        assert!(["1038:1630", "1038:1632"].iter().all(|id| crate::unconfirmed::IDS.contains(id)));
     }
 
     // test/webdrivers-2026-11-27.test.js 'ATK Hechi and Waizowl; kysona leaves the Waizowl receivers alone'

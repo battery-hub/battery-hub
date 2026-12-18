@@ -7,13 +7,14 @@
 
 /// 'vvvv:pppp' (lowercase hex), as in unconfirmed.js IDS.
 pub const IDS: &[&str] = &[
+    "1038:1630", // SteelSeries Apex Pro TKL Wireless (2023) dongle (#523, GG device table, table.js)
+    "1038:1632", // SteelSeries Apex Pro TKL Wireless (2023) on its cable (#523, GG device table, table.js)
     "093a:eb01", // Ninjutso TEN / TEN AIR receiver (#445, table.js)
     "03f0:018b", // HyperX Cloud II Wireless HP-era dongle (README, CHANGELOG, table.js)
     "04a5:800a", // BenQ ZOWIE DW mice 4K receiver (README, CHANGELOG, zowie.js)
     "04a5:800d", // BenQ ZOWIE EC-DW cable (README, CHANGELOG, zowie.js)
     "056d:c077", // EWEADN DK87/DK68/DK75/T75 receiver (README, CHANGELOG, table.js)
     "03f0:0ac1", // HyperX Cloud Flight 2 Wireless (#150, table.js)
-    "046d:0b18", // Logitech G522 LIGHTSPEED (#436, HeadsetControl's Centurion battery 0x0104)
     "046d:0b39", // Logitech G321 LIGHTSPEED receiver (#84, table.js)
     "0b05:1cac", // ASUS ROG Cetra Open Wireless (#479, ASUS Gear Link CC 12 12 / 12 11)
     "0b05:18e5", // ASUS ROG Chakram receiver (#437, table.js, quarters)
@@ -84,6 +85,7 @@ pub const IDS: &[&str] = &[
     "1ea7:0064", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
     "1ea7:0066", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
     "1ea7:0169", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
+    "32c2:0012", // HS6209 receiver, Havit MS65WB (#543), B5 01 status like 32c2:0018
     "32c2:0018", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
     "32c2:0064", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
     "32c2:0066", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
@@ -119,9 +121,14 @@ pub const IDS: &[&str] = &[
     "093a:824a", // Glorious Model D 2 Wireless cable (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
     "093a:826d", // Glorious Model O 2 Mini Wireless (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
     "093a:826a", // Glorious Model O 2 Mini Wireless cable (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
-    "10f5:2280", // Turtle Beach Stealth 500P dongle (#510, audeze.js: Airoha D6 0C on FF13, GhouI tb-battery)
+    "10f5:2232", // Turtle Beach Stealth 600 Gen 3 transmitter, black Xbox (#542, audeze.js: Airoha D6 0C on FF13, like the 500P)
+    "10f5:2275", // Stealth 600 Gen 3 transmitter, purple Xbox (#542, Swarm II STEALTH_600 plugin)
+    "10f5:224c", // Stealth 600 Gen 3 transmitter, PC (#542, tb-stealth600 tb600.py reads it this way)
+    "10f5:225a", // Stealth 600 Gen 3 transmitter, PC white (#542, Swarm II STEALTH_600 plugin)
+    "10f5:2238", // Stealth 600 Gen 3 transmitter, PlayStation (#542, Swarm II STEALTH_600 plugin)
+    "10f5:2242", // Stealth 600 Gen 3 transmitter, PlayStation (#542, Swarm II STEALTH_600 plugin)
+    "10f5:223c", // Turtle Beach Stealth 600X Gen 3 transmitter in Xbox mode (#542, same)
     "1532:0555", // Razer BlackShark V2 Pro (2023) dongle (#503, barracuda-x.js: Synapse's PA frame, no CRC)
-    "0416:e324", // MelGeek MG-Dongle (#441, MelGeek Hive 10 60)
     "331a:502e", // Genesis Zircon 660 Pro 2.4G (#485, Genesis' own software)
     "373e:0084", // LunaFury TYPE33 8K receiver (#422, mouse.lunafury.games getBatPer)
     "260d:0037", // DAREU TG keyboard receiver (#434, ALL IN ONE)
@@ -320,7 +327,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 218);
+        assert_eq!(IDS.len(), 225);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 
