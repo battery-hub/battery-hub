@@ -415,6 +415,17 @@ pub(super) fn entries() -> Vec<Entry> {
             steps: vec![Step::new(pad(&[0x55, 0x65, 0x01], 64), mchose_status)],
             ..Entry::new("MCHOSE V9 Turbo", "headset", 0x3837, &[0x600d])
         },
+        // Misiom Aries Pro (Actions, 39a5:3d21, issue #532): O HUB 1.2.2's ariesProBattery.js opens the
+        // FF90/0001 collection, writes 55 70 in 64 bytes and takes the first 64-byte answer that starts
+        // 55 70: byte 2 is the level, over 100 is refused. It has no charging or off state. Only this
+        // request goes to FF90; FF82 is never touched. Not confirmed on hardware yet. (upgrade-electron 98ad2f5)
+        Entry {
+            channel: Some(vec![Rule::page(0xff90).usage(0x01)]),
+            steps: vec![Step::new(pad(&[0x55, 0x70], 64), |f, _, _| {
+                (f.len() >= 3 && f[0] == 0x55 && f[1] == 0x70 && (1..=100).contains(&f[2])).then(|| Part::level(f[2]))
+            })],
+            ..Entry::new("Misiom Aries Pro", "headset", 0x39a5, &[0x3d21])
+        },
         // AULA A700 (C-Media dongle, issues #519, #520): AULA Hub 2.3.39's C-Media Xear Service
         // (CmXearService.exe, battery.rs) writes report 55 65 01 to the headset and reads 55 65 <level>
         // <status>: 2 on battery, 3 charging, 4 full (AULA's UI counts both as charging), 1A
@@ -586,6 +597,20 @@ mod tests {
         assert!(crate::unconfirmed::IDS.contains(&"38a6:0001") && crate::unconfirmed::IDS.contains(&"38a6:001f"));
     }
 
+    // test/check-1217.test.js 'Misiom Aries Pro 39a5:3d21: O HUB's 55 70 on FF90, level at byte 2 (#532)'
+    #[test]
+    fn misiom_aries_pro_asks_55_70_on_ff90_level_at_byte_2() {
+        let e = find(&test_device(0x39a5, 0x3d21, "", &[(0xff90, 0x01), (0xff82, 0x01)])).expect("the Aries Pro");
+        assert_eq!(e.name, "Misiom Aries Pro");
+        let step = &e.steps[0];
+        let r = req(step);
+        assert_eq!((&r[..3], r.len()), (&[0x55, 0x70, 0x00][..], 64));
+        assert_eq!(parse(step, &frame(&[0x55, 0x70, 0x50])), Some(Part::level(80)));
+        assert_eq!(parse(step, &frame(&[0x55, 0x70, 0x65])), None);
+        assert_eq!(parse(step, &frame(&[0x55, 0x65, 0x50])), None);
+        assert!(crate::unconfirmed::IDS.contains(&"39a5:3d21"));
+    }
+
     // test/mchose-r9.test.js: frames from the owner's scan (issue #386), padded to 64 bytes
     #[test]
     fn mchose_r9_reads_the_mc_battery_frames() {
@@ -609,9 +634,9 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_of_its_ids() {
         let mine = entries();
-        assert_eq!(mine.len(), 35);
+        assert_eq!(mine.len(), 36);
         assert_eq!(mine[0].name, "SteelSeries Arctis 1");
-        assert_eq!(mine[34].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
+        assert_eq!(mine[35].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
         for e in &mine {
             assert!(!e.steps.is_empty() && !e.kind.is_empty(), "{}", e.name);
             for s in e.steps.iter().chain(e.fallback_steps.iter().flatten()) {

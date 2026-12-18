@@ -113,6 +113,21 @@ fn maono_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part>
 /// shows. (upgrade-electron 00483c3)
 const GENESIS_STEPS: [(u32, u8); 9] = [(4200, 100), (4100, 90), (4000, 80), (3900, 70), (3800, 60), (3700, 50), (3500, 40), (3400, 30), (3200, 20)];
 
+/// table.js `smxBonobo`: SMX (Silver Monkey X) Bonobo V2 RGB, as its web driver
+/// (bonoborgb.silvermonkey.com, DeviceControlService, read 2026-12-18) reads the answer to
+/// 05 24 FA 48: <id> <sum> FA 48 <raw lo> <raw hi>, level 100 x (raw - 750) / 235 (about 3.09 to
+/// 4.06 V). The frame has no charging flag.
+fn smx_bonobo(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    if f.len() < 6 || f[2] != 0xfa || f[3] != 0x48 {
+        return None;
+    }
+    let raw = (i32::from(f[5]) << 8) | i32::from(f[4]);
+    if raw == 0 {
+        return None;
+    }
+    Some(Part::level((f64::from(100 * (raw - 750)) / 235.0).round().clamp(0.0, 100.0) as u8))
+}
+
 fn genesis_zircon(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     if f.len() < 7 || f[3] != 0x48 {
         return None;
@@ -920,6 +935,27 @@ pub(super) fn entries() -> Vec<Entry> {
             steps: vec![Step::new(pad(&[0x05, 0x24, 0xfa, 0x48], 33), genesis_zircon)],
             ..Entry::new("Genesis Zircon 660 Pro", "mouse", 0x331a, &[0x502e])
         },
+        // SMX Bonobo V2 RGB (issue #530): its web driver's device list gives 248a:8373 for the 2.4G
+        // receiver and 248a:fb01 for the mouse on its cable (the app shows it charging there). Output
+        // report 5, 33 bytes, 05 24 FA 48 (24 = 66 XOR the sum), on the usage page 1 collection with
+        // no usage, like the Genesis Zircon 660 Pro. Not confirmed on hardware yet. (upgrade-electron 830fdfa)
+        Entry {
+            channel: Some(vec![Rule::page(0x01).no_usage(), Rule::page(0x01).usage(0)]),
+            steps: vec![Step::new(pad(&[0x05, 0x24, 0xfa, 0x48], 33), smx_bonobo)],
+            ..Entry::new("SMX Bonobo V2 RGB", "mouse", 0x248a, &[0x8373])
+        },
+        Entry {
+            wired: true,
+            channel: Some(vec![Rule::page(0x01).no_usage(), Rule::page(0x01).usage(0)]),
+            steps: vec![Step::new(pad(&[0x05, 0x24, 0xfa, 0x48], 33), |f, p, r| {
+                let mut part = smx_bonobo(f, p, r)?;
+                if let Part::Fields(fields) = &mut part {
+                    fields.charging = Some(true);
+                }
+                Some(part)
+            })],
+            ..Entry::new("SMX Bonobo V2 RGB (cable)", "mouse", 0x248a, &[0xfb01])
+        },
         // Jabra Link 390 (HeadsetControl PR #632, 2e51 on Windows) and Link 380 (PR #596, 24c7).
         Entry {
             channel: Some(vec![Rule::page(0xff00).usage(0x05)]),
@@ -1043,7 +1079,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 64);
+        assert_eq!(mine.len(), 66);
         for e in &mine {
             for &p in &e.product_ids {
                 // an entry matched on its name (the MCHOSE V9 PRO) is looked for under that name
@@ -1132,17 +1168,17 @@ mod tests {
             "Keychron Link-KM",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[62], "Lenovo Wireless VoIP Headset");
-        assert_eq!(names[63], "Logitech G321");
+        assert_eq!(names[64], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[65], "Logitech G321");
         let core = names.iter().position(|n| *n == "HyperX Cloud Core Wireless").unwrap();
         assert_eq!(&names[core + 1..core + 3], ["HyperX Cloud Stinger Core Wireless", "HyperX Cloud Stinger Core Wireless (HP)"], "8dec3be");
         let v3 = names.iter().position(|n| *n == "Razer BlackShark V3").unwrap();
         assert_eq!(names[v3 + 1], "Razer BlackShark V3 for PlayStation", "table.js puts it right after (1089422)");
         let x2 = names.iter().position(|n| *n == "Logitech G PRO X 2").unwrap();
         assert_eq!(
-            names[x2 + 1..x2 + 8],
-            ["Dark Project ONIONITE 87 (2.4G)", "Maono PD100W", "Mouse on 1919:1919 receiver", "Yealink BT51 (headset)", "MelGeek keyboard (MG-Dongle)", "Genesis Zircon 660 Pro", "Jabra Link 390"],
-            "upgrade-electron 5b32f6e, 519c66b, 00483c3"
+            names[x2 + 1..x2 + 10],
+            ["Dark Project ONIONITE 87 (2.4G)", "Maono PD100W", "Mouse on 1919:1919 receiver", "Yealink BT51 (headset)", "MelGeek keyboard (MG-Dongle)", "Genesis Zircon 660 Pro", "SMX Bonobo V2 RGB", "SMX Bonobo V2 RGB (cable)", "Jabra Link 390"],
+            "upgrade-electron 5b32f6e, 519c66b, 00483c3, 830fdfa"
         );
         let v9 = names.iter().position(|n| *n == "MCHOSE V9 PRO").unwrap();
         assert_eq!(names[v9 + 1..v9 + 3], ["ENDORFY Viro Wireless", "Logitech G633, G933"]);
@@ -1153,12 +1189,12 @@ mod tests {
         let nari = names.iter().position(|n| *n == "Razer Nari Essential").unwrap();
         assert_eq!(names[nari - 1], "Razer BlackShark V2 Pro (2020), Nari, Barracuda X (2021)", "table.js puts it right after");
         let wired: Vec<&str> = mine.iter().filter(|e| e.wired).map(|e| e.name.as_str()).collect();
-        assert_eq!(wired, ["HECATE G5 Max (cable)", "HECATE G3 Max (cable)", "AJAZZ AJ159 NearLink (cable)", "Corsair HS80 RGB, Virtuoso XT (cable)", "Corsair SABRE v3 PRO (cable)", "ASUS ROG Strix Go 2.4 (cable)"]);
+        assert_eq!(wired, ["HECATE G5 Max (cable)", "HECATE G3 Max (cable)", "AJAZZ AJ159 NearLink (cable)", "Corsair HS80 RGB, Virtuoso XT (cable)", "Corsair SABRE v3 PRO (cable)", "ASUS ROG Strix Go 2.4 (cable)", "SMX Bonobo V2 RGB (cable)"]);
         assert!(mine.iter().all(|e| e.wake.is_some() == e.name.starts_with("HECATE")));
         assert_eq!(entry(0x1b1c, 0x0a62).family.as_deref(), Some("Corsair HS80 RGB, Virtuoso XT"));
         assert_eq!(entry(0x35bb, 0xa211).family.as_deref(), Some("HECATE G5 Max"));
         let kinds = |k: &str| mine.iter().filter(|e| e.kind == k).count();
-        assert_eq!((kinds("mouse"), kinds("headset")), (12, 48)); // 8dec3be: the two Stinger Core Wireless entries; 1089422: the BlackShark V3 for PlayStation; 5b32f6e: the 1919:1919 mouse, the Maono and the Yealink; b3f42d5: Keychron Link-KM; 00483c3: Genesis
+        assert_eq!((kinds("mouse"), kinds("headset")), (14, 48)); // 830fdfa: the SMX Bonobo V2 RGB and its cable; 8dec3be: the two Stinger Core Wireless entries; 1089422: the BlackShark V3 for PlayStation; 5b32f6e: the 1919:1919 mouse, the Maono and the Yealink; b3f42d5: Keychron Link-KM; 00483c3: Genesis
         // a35445b: the Cetra Open right after the Delta II, the G522 right after the G325, as in table.js
         let after = |n: &str| names[names.iter().position(|x| *x == n).unwrap() + 1];
         assert_eq!(after("ASUS ROG Delta II, Pelta, Cetra SpeedNova"), "ASUS ROG Cetra Open Wireless");
@@ -1416,6 +1452,27 @@ mod tests {
         assert_eq!(parse(step, &eq), None);
         let d = test_device(0x1532, 0x101e, "", &[(0x0c, 1), (0xff13, 1), (0xff14, 1)]);
         assert_eq!(crate::drivers::detect(&d).map(|drv| drv.id()), Some("tabled"));
+    }
+
+    // test/check-1217.test.js 'SMX Bonobo V2 RGB 248a:8373 / fb01: 05 24 FA 48, level 100 x (raw - 750) / 235 (#530)'
+    #[test]
+    fn smx_bonobo_v2_rgb_05_24_fa_48_level_from_raw() {
+        let rx = entry(0x248a, 0x8373);
+        let cable = entry(0x248a, 0xfb01);
+        assert!(rx.name == "SMX Bonobo V2 RGB" && cable.wired);
+        let r = request(&rx.steps[0]);
+        assert_eq!((&r[..4], r.len()), (&[0x05, 0x24, 0xfa, 0x48][..], 33));
+        let raw = |raw: u16| pad(&[0x05, 0x00, 0xfa, 0x48, (raw & 0xff) as u8, (raw >> 8) as u8], 33);
+        let p = |e: &Entry, f: &[u8]| (e.steps[0].parse)(f, 0, &Partial::default());
+        assert_eq!(p(rx, &raw(985)), Some(Part::level(100)));
+        assert_eq!(p(rx, &raw(868)), Some(Part::level(50)));
+        assert_eq!(p(rx, &raw(700)), Some(Part::level(0)));
+        assert_eq!(p(rx, &raw(0)), None);
+        assert_eq!(p(rx, &pad(&[0x05, 0x00, 0xfa, 0x49, 1, 2], 33)), None);
+        assert_eq!(p(cable, &raw(868)), Some(Part::new(50, true)));
+        for id in ["248a:8373", "248a:fb01"] {
+            assert!(crate::unconfirmed::IDS.contains(&id), "{id}");
+        }
     }
 
     // test/check-1217.test.js 'HyperX Cloud Stinger Core Wireless dongles use the Cloud Core request (#526)'

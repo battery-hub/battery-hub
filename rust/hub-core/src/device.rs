@@ -192,7 +192,35 @@ pub fn group(raw: impl IntoIterator<Item = RawInfo>) -> Vec<LogicalDevice> {
             });
         }
     }
+    share_serialless(&mut out);
     out
+}
+
+/// catalog.js `shareSerialless` (upgrade-electron 1dde599): Windows sometimes fails to read the
+/// serial number on one collection of a device and not on the others, so that collection lands in
+/// a group of its own, with no serial. Issue #536: a Razer DeathAdder V2 X HyperSpeed's group had
+/// every collection but the mouse one, the only one Razer's request goes to. When exactly one group
+/// of the same device has a serial, it gets the serialless group's collections too. The serialless
+/// group stays, so a card made from it keeps working.
+pub fn share_serialless(groups: &mut [LogicalDevice]) {
+    for bare in 0..groups.len() {
+        if !groups[bare].serial.is_empty() {
+            continue;
+        }
+        let (vendor_id, product_id) = (groups[bare].vendor_id, groups[bare].product_id);
+        let named: Vec<usize> = (0..groups.len())
+            .filter(|&i| i != bare && !groups[i].serial.is_empty() && groups[i].vendor_id == vendor_id && groups[i].product_id == product_id)
+            .collect();
+        let [into] = named[..] else { continue };
+        for c in groups[bare].channels.clone() {
+            let has = groups[into].channels.iter().any(|o| {
+                o.path == c.path || (o.usage_page == c.usage_page && o.usage == c.usage && o.interface == c.interface)
+            });
+            if !has {
+                groups[into].channels.push(c);
+            }
+        }
+    }
 }
 
 /// A logical device for tests: `channels` as (usage_page, usage) pairs, paths "p0", "p1", ...
@@ -305,5 +333,31 @@ mod tests {
         // JS undefined matches the collection with no usage first
         assert_eq!(d.find_channel(0xff00, None).unwrap().path_str(), "p1");
         assert!(d.find_channel(0xff01, None).is_none());
+    }
+
+    // test/check-1217.test.js 'a collection Windows gave no serial joins the one group of that
+    // device that has one (#536)'
+    #[test]
+    fn a_serialless_collection_joins_the_one_group_of_that_device_with_a_serial() {
+        let ch = |path: &str, usage_page: u16, usage: u16, interface: i32| Channel { path: CString::new(path).unwrap(), usage_page, usage, interface };
+        let g = |serial: &str, channels: Vec<Channel>| LogicalDevice {
+            id: format!("1532:156:{serial}"),
+            serial: serial.into(),
+            channels,
+            ..test_device(0x1532, 0x009c, "", &[])
+        };
+        let paths = |d: &LogicalDevice| d.channels.iter().map(|c| c.path.to_str().unwrap().to_string()).collect::<Vec<_>>();
+        let mut groups = vec![g("ABC", vec![ch("i1", 0x01, 0x06, 1), ch("i2", 0x0c, 0x01, 2)]), g("", vec![ch("i0", 0x01, 0x02, 0)])];
+        share_serialless(&mut groups);
+        assert_eq!(paths(&groups[0]), ["i1", "i2", "i0"]);
+        assert_eq!(paths(&groups[1]), ["i0"], "kept for cards made from it");
+        // two dongles of one model, each with a serial: a serialless collection can't tell which, so neither gets it
+        let mut two = vec![g("A", vec![]), g("B", vec![]), g("", vec![ch("x", 1, 2, 0)])];
+        share_serialless(&mut two);
+        assert_eq!(two[0].channels.len() + two[1].channels.len(), 0);
+        // a collection already there (same path, or same page, usage and interface) isn't added twice
+        let mut dup = vec![g("S", vec![ch("a", 1, 2, 0)]), g("", vec![ch("b", 1, 2, 0), ch("a", 9, 9, 9)])];
+        share_serialless(&mut dup);
+        assert_eq!(paths(&dup[0]), ["a"]);
     }
 }
