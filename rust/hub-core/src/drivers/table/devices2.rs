@@ -475,6 +475,17 @@ pub(super) fn entries() -> Vec<Entry> {
             fallback_steps: Some(vec![Step::new(pad(&[0x10], 32), aj179_battery)]),
             ..Entry::new("AJAZZ AJ179 V2", "mouse", 0x249a, &[0x5c2f])
         },
+        // The AJ179 V2 on its cable while it charges (issue #548: the owner saw an "AJAZZ AJ179" appear then).
+        // AJAZZ's config.xml (as Ajazzy lists it) gives the AJ179 V2 (N624) the cable ids 248A:5C2E, 5D2E and
+        // 5E2E (also in thumb2086's PR #353; #105 was one on 5D2E), with the same 0x10 request on MI_02 as the
+        // receiver; Ajazzy reads an AJ179 V2 MAX this way over its cable. Not confirmed on an AJ179 V2 cable.
+        Entry {
+            wired: true,
+            channel: Some(vec![Rule::any().interface(2)]),
+            steps: vec![Step::new(pad(&[0x00, 0x10], 33), aj179_battery)],
+            fallback_steps: Some(vec![Step::new(pad(&[0x10], 32), aj179_battery)]),
+            ..Entry::new("AJAZZ AJ179 V2 (cable)", "mouse", 0x248a, &[0x5c2e, 0x5d2e, 0x5e2e])
+        },
         // Keychron Nape Pro trackball (ZMK) on the Link-KM receiver 3434:d026 or its own cable 0440, from
         // nvalis/nape_pro (docs/protocol-reference.md, checked on a real d026), KeychronNapeBatteryWidget
         // and NapeBar: on the raw HID collection 0xFF60/0x61 (32-byte reports), B2 asks the receiver for
@@ -660,6 +671,7 @@ mod tests {
                 "NuPhy keyboards (NuPhy IO)",
                 "AJAZZ AJ200 (NL AI)",
                 "AJAZZ AJ179 V2",
+                "AJAZZ AJ179 V2 (cable)",
                 "Keychron Nape Pro",
                 "GameSir Nova 2 Lite",
                 "GameSir Super Nova",
@@ -1010,6 +1022,31 @@ mod tests {
             f[13] = b;
             assert_eq!(parse(&f), None);
         }
+    }
+
+    // test/check-1219 'AJAZZ AJ179 V2 cable 248a:5c2e/5d2e/5e2e (#548): same 0x10 request on MI_02, paired with the receiver card'
+    #[test]
+    fn ajazz_aj179_v2_cable_asks_like_the_receiver() {
+        let rx = get(0x249a, 0x5c2f, "");
+        for pid in [0x5c2e, 0x5d2e, 0x5e2e] {
+            let e = get(0x248a, pid, "");
+            assert_eq!(e.name, "AJAZZ AJ179 V2 (cable)");
+            assert!(e.wired);
+            let ch = e.channel.as_ref().unwrap();
+            assert_eq!((ch.len(), ch[0].interface), (1, Some(2)));
+            assert_eq!(req(&e.steps[0]), req(&rx.steps[0]));
+            assert_eq!(req(&e.fallback_steps.as_ref().unwrap()[0]), req(&rx.fallback_steps.as_ref().unwrap()[0]));
+            let mut reply = vec![0u8; 32];
+            reply[0] = 0x10;
+            reply[12] = 1;
+            reply[13] = 58;
+            assert_eq!((e.steps[0].parse)(&reply, pid, &p()), Some(Part::new(58, true)));
+            let id = format!("248a:{pid:04x}");
+            assert!(crate::unconfirmed::IDS.contains(&id.as_str()), "{id}");
+        }
+        let fam = |v: u16, pid: u16| crate::cable::family_of(v, pid, "", Some("tabled")).map(|f| (f.key, f.cable));
+        assert_eq!(fam(0x248a, 0x5d2e), Some(("family:AJAZZ AJ179 V2".to_string(), Some(true))));
+        assert_eq!(fam(0x249a, 0x5c2f), Some(("family:AJAZZ AJ179 V2".to_string(), None)));
     }
 
     // test/ajazz-aj179-v2.test.js 'AJ179 V2: the VALKYRIE VK M3 reply reads 67 %, the status frame is skipped'

@@ -446,7 +446,13 @@ pub(super) fn entries() -> Vec<Entry> {
         Entry {
             channel: Some(vec![LOGITECH_CHANNEL]),
             steps: vec![hidpp_voltage_step([0x06, 0x0d], &GPRO_CURVE)],
-            ..Entry::new("Logitech G PRO", "headset", LOGITECH, &[0x0aa7, 0x0aaa, 0x0aba, 0x0afb, 0x0afc])
+            ..Entry::new("Logitech G PRO", "headset", LOGITECH, &[0x0aa7, 0x0aaa, 0x0afb, 0x0afc])
+        },
+        // The PRO X Wireless (0aba) with its own G HUB curve (#550), out of the G PRO entry.
+        Entry {
+            channel: Some(vec![LOGITECH_CHANNEL]),
+            steps: vec![hidpp_voltage_step([0x06, 0x0d], &PRO_X_WIRELESS_CURVE)],
+            ..Entry::new("Logitech PRO X Wireless", "headset", LOGITECH, &[0x0aba])
         },
         // FIFINE HT6 (HeadsetControl fifine_ht6.hpp, PR #628 on hardware): the MCHOSE X9 protocol.
         Entry {
@@ -1079,7 +1085,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 66);
+        assert_eq!(mine.len(), 67);
         for e in &mine {
             for &p in &e.product_ids {
                 // an entry matched on its name (the MCHOSE V9 PRO) is looked for under that name
@@ -1168,8 +1174,8 @@ mod tests {
             "Keychron Link-KM",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[64], "Lenovo Wireless VoIP Headset");
-        assert_eq!(names[65], "Logitech G321");
+        assert_eq!(names[65], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[66], "Logitech G321");
         let core = names.iter().position(|n| *n == "HyperX Cloud Core Wireless").unwrap();
         assert_eq!(&names[core + 1..core + 3], ["HyperX Cloud Stinger Core Wireless", "HyperX Cloud Stinger Core Wireless (HP)"], "8dec3be");
         let v3 = names.iter().position(|n| *n == "Razer BlackShark V3").unwrap();
@@ -1194,7 +1200,7 @@ mod tests {
         assert_eq!(entry(0x1b1c, 0x0a62).family.as_deref(), Some("Corsair HS80 RGB, Virtuoso XT"));
         assert_eq!(entry(0x35bb, 0xa211).family.as_deref(), Some("HECATE G5 Max"));
         let kinds = |k: &str| mine.iter().filter(|e| e.kind == k).count();
-        assert_eq!((kinds("mouse"), kinds("headset")), (14, 48)); // 830fdfa: the SMX Bonobo V2 RGB and its cable; 8dec3be: the two Stinger Core Wireless entries; 1089422: the BlackShark V3 for PlayStation; 5b32f6e: the 1919:1919 mouse, the Maono and the Yealink; b3f42d5: Keychron Link-KM; 00483c3: Genesis
+        assert_eq!((kinds("mouse"), kinds("headset")), (14, 49)); // d4ed79e: the PRO X Wireless out of the G PRO; 830fdfa: the SMX Bonobo V2 RGB and its cable; 8dec3be: the two Stinger Core Wireless entries; 1089422: the BlackShark V3 for PlayStation; 5b32f6e: the 1919:1919 mouse, the Maono and the Yealink; b3f42d5: Keychron Link-KM; 00483c3: Genesis
         // a35445b: the Cetra Open right after the Delta II, the G522 right after the G325, as in table.js
         let after = |n: &str| names[names.iter().position(|x| *x == n).unwrap() + 1];
         assert_eq!(after("ASUS ROG Delta II, Pelta, Cetra SpeedNova"), "ASUS ROG Cetra Open Wireless");
@@ -1542,6 +1548,22 @@ mod tests {
             assert_eq!(entry(0x046d, id).name, "Logitech G733");
         }
         assert_eq!(entry(0x046d, 0x0a87).name, "Logitech G633, G933");
+    }
+
+    // test/check-1219 'Logitech PRO X Wireless 046d:0aba (#550): its own G HUB curve, 3766 mV is about 53 %'
+    #[test]
+    fn logitech_pro_x_wireless_has_its_own_g_hub_curve() {
+        let e = entry(0x046d, 0x0aba);
+        assert_eq!(e.name, "Logitech PRO X Wireless");
+        let at = |mv: u32| {
+            parse(&e.steps[0], &pad(&[0x11, 0xff, 0x06, 0x0d, (mv >> 8) as u8, (mv & 0xff) as u8, 0x01], 20)).and_then(|p| p.fields().and_then(|f| f.capacity))
+        };
+        assert_eq!(at(3766), Some(53));
+        assert!(at(4102).unwrap() >= 99);
+        assert!((21..35).contains(&at(3700).unwrap()));
+        for id in [0x0aa7, 0x0aaa, 0x0afb, 0x0afc] {
+            assert_eq!(entry(0x046d, id).name, "Logitech G PRO");
+        }
     }
 
     // test/protocols.test.js 'Logitech headsets convert voltage through the model curve'

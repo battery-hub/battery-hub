@@ -195,6 +195,30 @@ fn g_wolves_vuk(product_ids: &[u16], link: u8, wired: bool) -> Entry {
     }
 }
 
+/// G-Wolves' getBatPer reply: A1 .. .. 02 .. 83 <charging> <level %>, with or without a byte before it.
+fn g_wolves_bat_per(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    let i = [0, 1].into_iter().find(|&o| f.get(o) == Some(&0xa1) && f.get(o + 3) == Some(&0x02) && f.get(o + 5) == Some(&0x83))?;
+    if f.len() < i + 8 {
+        return None;
+    }
+    let level = f[i + 7];
+    (1..=100).contains(&level).then(|| Part::new(level, f[i + 6] == 1))
+}
+
+/// A G-Wolves "new protocol" mouse (mouse.fit getBatPer) on its receiver or its cable.
+fn g_wolves_new(name: &str, product_id: u16, wired: bool, family: Option<&str>) -> Entry {
+    Entry {
+        family: family.map(Into::into),
+        wired,
+        channel: Some(vec![Rule::page(0xffff)]),
+        steps: vec![Step::feature(0x00, 65, g_wolves_bat_per)
+            .with_request(pad(&[0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x83], 65))
+            .with_wait(100)
+            .with_tries(4)],
+        ..Entry::new(name, "mouse", 0x33e4, &[product_id])
+    }
+}
+
 pub(super) fn entries() -> Vec<Entry> {
     let mut v = vec![
         // Plantronics / Poly BT600 dongle with a Voyager headset (HeadsetControl plantronics_bt600.hpp,
@@ -723,6 +747,21 @@ pub(super) fn entries() -> Vec<Entry> {
         // its owner (#375); the cable is not confirmed yet.
         g_wolves_vuk(&[0x3917], 1, false),
         g_wolves_vuk(&[0x3908], 0, true),
+        // G-Wolves' "new protocol" mice (issue #546: Fenrir Pro on its 8K Receiver-N 33e4:3617). G-Wolves' web
+        // driver (mouse.fit, 1.0.0.56, read 2026-12-19) lists them with XVI 1 and IsNewProtocol 1 and reads
+        // them with getBatPer: feature report 0 of 64 bytes, 00 00 02 02 00 83 (byte 2 = WiredDeviceID, 2 for
+        // all of them, on the receiver and the cable), 100 ms, then the reply A1 .. .. 02 .. 83 <charging>
+        // <level %> (with or without a byte before it). No match means the mouse is asleep. Same 0xFFFF
+        // collection as the VUK; #546's channels match #375's. 3817 is the shared 8K receiver (HTM Plus's own).
+        // Not confirmed on hardware.
+        g_wolves_new("G-Wolves Fenrir Pro", 0x3617, false, None),
+        g_wolves_new("G-Wolves Fenrir Pro (cable)", 0x3608, true, None),
+        g_wolves_new("G-Wolves HSK Pro 2.0", 0x6817, false, None),
+        g_wolves_new("G-Wolves HSK Pro 2.0 (cable)", 0x6808, true, None),
+        g_wolves_new("G-Wolves HTXU", 0x5617, false, None),
+        g_wolves_new("G-Wolves HTXU (cable)", 0x5608, true, None),
+        g_wolves_new("G-Wolves mouse (8K receiver)", 0x3817, false, Some("G-Wolves HTM Plus")),
+        g_wolves_new("G-Wolves HTM Plus (cable)", 0x3808, true, Some("G-Wolves HTM Plus")),
         // Delux M800 Pro / Kmart wireless mouse receiver and cable (fuyue521 misc_mice.cpp; OpenMouse's
         // kmart, confirmed on 5b2f): feature report 0C 01 20 00 <sequence> (the sequence must change),
         // level at 18, state at 19 (1 charging, 2 full). fuyue521 PollDeluxM800 checks the 0x20 echo.
@@ -861,12 +900,47 @@ mod tests {
         assert_eq!(req(&cable.steps[0])[4], 0x00);
     }
 
+    // test/check-1219 'G-Wolves Fenrir Pro 33e4:3617 (#546): getBatPer feature 0, 00 00 02 02 00 83, reply A1 .. .. 02 .. 83 chg level'
+    #[test]
+    fn g_wolves_new_protocol_reads_get_bat_per() {
+        let dev = test_device(0x33e4, 0x3617, "", &[(0xffff, 1), (0xffa0, 1)]);
+        let e = crate::drivers::table::find(&dev).unwrap();
+        assert_eq!(e.name, "G-Wolves Fenrir Pro");
+        assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
+        let s = &e.steps[0];
+        assert_eq!((s.via, s.report_id, s.length, s.wait_ms, s.tries), (Via::Feature, 0x00, 65, Some(100), Some(4)));
+        let r = req(s);
+        assert_eq!(r.len(), 65);
+        assert_eq!(r[..7], [0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x83]);
+        let parse = |f: &[u8]| (s.parse)(f, 0x3617, &Partial::default());
+        // node-hid on Windows: report id byte first
+        let mut with_byte = vec![0x00, 0xa1, 0x00, 0x02, 0x02, 0x00, 0x83, 0x00, 67];
+        with_byte.resize(65, 0);
+        assert_eq!(parse(&with_byte), Some(Part::new(67, false)));
+        assert_eq!(parse(&[0xa1, 0x00, 0x02, 0x02, 0x00, 0x83, 0x01, 40]), Some(Part::new(40, true)));
+        assert_eq!(parse(&[0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x83, 0, 0]), None, "our own request echoed back");
+        assert_eq!(parse(&[0x00, 0xa1, 0x00, 0x02, 0x02, 0x00, 0x83, 0x00, 0]), None, "level 0");
+        for (pid, wired) in [(0x3608, true), (0x6817, false), (0x6808, true), (0x5617, false), (0x5608, true), (0x3817, false), (0x3808, true)] {
+            let x = crate::drivers::table::find(&test_device(0x33e4, pid, "", &[(0xffff, 1)])).unwrap();
+            assert!(x.name.starts_with("G-Wolves"), "{pid:04x}");
+            assert_eq!(x.wired, wired, "{pid:04x}");
+            assert_eq!(req(&x.steps[0])[..7], r[..7]);
+            let id = format!("33e4:{pid:04x}");
+            assert!(crate::unconfirmed::IDS.contains(&id.as_str()), "{id}");
+        }
+        assert!(crate::unconfirmed::IDS.contains(&"33e4:3617"));
+        let rx = crate::drivers::table::find(&test_device(0x33e4, 0x3817, "", &[(0xffff, 1)])).unwrap();
+        let cable = crate::drivers::table::find(&test_device(0x33e4, 0x3808, "", &[(0xffff, 1)])).unwrap();
+        assert_eq!((rx.family.as_deref(), cable.family.as_deref()), (Some("G-Wolves HTM Plus"), Some("G-Wolves HTM Plus")));
+        assert_eq!(crate::drivers::table::find(&test_device(0x33e4, 0x3917, "", &[(0xffff, 1)])).unwrap().name, "G-Wolves VUK", "old protocol untouched");
+    }
+
     fn frame(bytes: &[u8]) -> Vec<u8> {
         pad(bytes, 64)
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 79] = [
+    const NAMES: [&str; 87] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
@@ -940,6 +1014,14 @@ mod tests {
         "Ninjutso TEN",
         "G-Wolves VUK",
         "G-Wolves VUK (cable)",
+        "G-Wolves Fenrir Pro",
+        "G-Wolves Fenrir Pro (cable)",
+        "G-Wolves HSK Pro 2.0",
+        "G-Wolves HSK Pro 2.0 (cable)",
+        "G-Wolves HTXU",
+        "G-Wolves HTXU (cable)",
+        "G-Wolves mouse (8K receiver)",
+        "G-Wolves HTM Plus (cable)",
         "Delux M800 Pro",
         "Redragon M690 PRO",
         "Redragon M602-KS",

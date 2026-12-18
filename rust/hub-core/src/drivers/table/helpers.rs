@@ -349,6 +349,11 @@ pub const G733_CURVES: [(u16, [(f64, f64); 21]); 3] = [
     (0x0b1f, [(4107.0, 100.0), (4063.0, 95.0), (4024.0, 90.0), (3978.0, 85.0), (3961.0, 80.0), (3934.0, 75.0), (3902.0, 70.0), (3860.0, 65.0), (3837.0, 60.0), (3819.0, 55.0), (3804.0, 50.0), (3791.0, 45.0), (3780.0, 40.0), (3769.0, 35.0), (3752.0, 30.0), (3734.0, 25.0), (3719.0, 20.0), (3693.0, 15.0), (3681.0, 10.0), (3640.0, 5.0), (3309.0, 0.0)]),
 ];
 pub const GPRO_CURVE: [(f64, f64); 6] = [(4150.0, 100.0), (3830.0, 50.0), (3780.0, 30.0), (3740.0, 20.0), (3670.0, 5.0), (3320.0, 0.0)];
+/// table.js `PRO_X_WIRELESS_CURVE`: the PRO X Wireless's own curve, from G HUB's battery model for it
+/// (pro_x_wireless_headset_battery.xml, pid 0x0aba, in the pro_headset depot, read 2026-12-19, issue
+/// #550), sampled like the G733's. GPRO_CURVE (HeadsetControl, "similar hardware to G533") read it
+/// about 20 points low: 3766 mV gave 26 %, G HUB 47 %.
+pub const PRO_X_WIRELESS_CURVE: [(f64, f64); 21] = [(4102.0, 100.0), (4046.0, 95.0), (3993.0, 90.0), (3950.0, 85.0), (3916.0, 80.0), (3877.0, 75.0), (3838.0, 70.0), (3809.0, 65.0), (3789.0, 60.0), (3772.0, 55.0), (3759.0, 50.0), (3747.0, 45.0), (3736.0, 40.0), (3722.0, 35.0), (3707.0, 30.0), (3687.0, 25.0), (3661.0, 20.0), (3644.0, 15.0), (3549.0, 10.0), (3427.0, 5.0), (3293.0, 0.0)];
 
 /// HID++ 11 FF <feature index> <function> asking a Logitech headset for its voltage. HeadsetControl
 /// reads an error answer as the headset being offline. Answers and errors repeat the request's

@@ -7,6 +7,9 @@
 
 /// 'vvvv:pppp' (lowercase hex), as in unconfirmed.js IDS.
 pub const IDS: &[&str] = &[
+    "248a:5c2e", // AJAZZ AJ179 V2 on its cable (#548, AJAZZ config.xml via Ajazzy, table.js)
+    "248a:5d2e", // AJAZZ AJ179 V2 on its cable (#548, AJAZZ config.xml via Ajazzy, table.js)
+    "248a:5e2e", // AJAZZ AJ179 V2 on its cable (#548, AJAZZ config.xml via Ajazzy, table.js)
     "1038:1630", // SteelSeries Apex Pro TKL Wireless (2023) dongle (#523, GG device table, table.js)
     "1038:1632", // SteelSeries Apex Pro TKL Wireless (2023) on its cable (#523, GG device table, table.js)
     "093a:eb01", // Ninjutso TEN / TEN AIR receiver (#445, table.js)
@@ -181,6 +184,14 @@ pub const IDS: &[&str] = &[
     "25a7:fa07", // Redragon M901P-KS receiver/cable (CHANGELOG 2.0.11 'not confirmed yet', ledger; README no longer marks it; unsure)
     "25a7:fa08", // Redragon M901P-KS receiver/cable (CHANGELOG 2.0.11 'not confirmed yet', ledger; README no longer marks it; unsure)
     "33e4:3908", // G-Wolves VUK cable (README, CHANGELOG, table.js)
+    "33e4:3617", // G-Wolves Fenrir Pro 8K Receiver-N (#546) (mouse.fit getBatPer, table.js)
+    "33e4:3608", // G-Wolves Fenrir Pro cable (mouse.fit getBatPer, table.js)
+    "33e4:6817", // G-Wolves HSK Pro 2.0 receiver (mouse.fit getBatPer, table.js)
+    "33e4:6808", // G-Wolves HSK Pro 2.0 cable (mouse.fit getBatPer, table.js)
+    "33e4:5617", // G-Wolves HTXU receiver (mouse.fit getBatPer, table.js)
+    "33e4:5608", // G-Wolves HTXU cable (mouse.fit getBatPer, table.js)
+    "33e4:3817", // G-Wolves shared 8K receiver (mouse.fit getBatPer, table.js)
+    "33e4:3808", // G-Wolves HTM Plus cable (mouse.fit getBatPer, table.js)
     "3554:fc0a", // Zebronics receiver: level only ever seen at 100 % (table.js, TaskbarVitals)
     "3537:100f", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
     "260d:0042", // DAREU 2.4G receiver, TG firmware (#434, table.js, dr.dareu.com)
@@ -327,7 +338,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 225);
+        assert_eq!(IDS.len(), 236);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 
