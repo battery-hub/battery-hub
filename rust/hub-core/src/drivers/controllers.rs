@@ -379,10 +379,15 @@ fn is_empty_gamesir(f: &[u8]) -> bool {
     f.len() >= 37 && f[0] == 0x12 && f[1..=4].iter().all(|&b| b == 0) && f[36] == 0
 }
 
-/// Every 0xFFF0 channel, with the heartbeat; only empty frames everywhere means no pad behind it.
+/// Every 0xFFF0 channel, with the heartbeat, FFF0:0040 first (the one 2.1.1 used for the G7); only
+/// empty frames everywhere means no pad behind it. A channel Windows refuses the heartbeat on is
+/// skipped; the error only stands when it was the only channel. (upgrade-electron 7750c13)
 fn read_gamesir<P: Port>(port: &mut P, d: &LogicalDevice, parse: fn(&[u8]) -> Option<Reading>) -> Res<Option<Answer>> {
     let empty = std::cell::Cell::new(false);
-    for c in d.channels.iter().filter(|c| c.usage_page == 0xfff0) {
+    let mut refused = None;
+    let mut channels: Vec<&Channel> = d.channels.iter().filter(|c| c.usage_page == 0xfff0).collect();
+    channels.sort_by_key(|c| c.usage != 0x40); // stable: 0040 first, the rest in their order
+    for c in &channels {
         let seen = |f: &[u8]| {
             if is_empty_gamesir(f) {
                 empty.set(true);
@@ -390,11 +395,19 @@ fn read_gamesir<P: Port>(port: &mut P, d: &LogicalDevice, parse: fn(&[u8]) -> Op
             parse(f)
         };
         let ask = Ask { next: &mut || GAMESIR_HEARTBEAT.to_vec(), repoke_ms: 700 };
-        if let Some(reading) = listen(port, c, seen, 2000, Some(ask))? {
-            return Ok(Some(Answer::Reading(reading)));
+        match listen(port, c, seen, 2000, Some(ask)) {
+            Ok(Some(reading)) => return Ok(Some(Answer::Reading(reading))),
+            Ok(None) => {}
+            Err(e) => refused = Some(e),
         }
     }
-    Ok(empty.get().then_some(Answer::Offline))
+    if empty.get() {
+        return Ok(Some(Answer::Offline));
+    }
+    match refused {
+        Some(e) if channels.len() == 1 => Err(e),
+        _ => Ok(None),
+    }
 }
 
 /// 0575 is also what an idle G7 Pro 8K receiver shows (ferloom, myfinder): take it only when it
@@ -862,6 +875,37 @@ mod tests {
         writes: Vec<(String, Vec<u8>)>,
     }
 
+    impl ByPath {
+        fn new(live: Vec<&'static str>) -> Self {
+            ByPath { live, writes: Vec::new() }
+        }
+    }
+
+    /// Like ByPath, but Windows refuses every write on the channels in `refuse`.
+    struct Refusing {
+        inner: ByPath,
+        refuse: Vec<&'static str>,
+    }
+
+    impl Port for Refusing {
+        fn acquire(&mut self, path: &CStr) -> Res<()> {
+            self.inner.acquire(path)
+        }
+        fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>> {
+            self.inner.read_queued(path)
+        }
+        fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>> {
+            self.inner.read(path, timeout_ms)
+        }
+        fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
+            self.inner.write(path, bytes)?;
+            if self.refuse.contains(&path.to_str().unwrap()) {
+                return Err("Cannot write to hid device".into());
+            }
+            Ok(bytes.len())
+        }
+    }
+
     impl Port for ByPath {
         fn acquire(&mut self, _path: &CStr) -> Res<()> {
             Ok(())
@@ -895,20 +939,39 @@ mod tests {
         // 100b: the receiver that names itself "Xbox 360 Controller for Windows", one empty channel then the live one
         let c2 = test_device(0x3537, 0x100b, "Xbox 360 Controller for Windows", &[(0xfff0, 0x01), (0xfff0, 0x40)]);
         assert_eq!(detected(&c2), Some("controllers"));
-        let mut port = ByPath { live: vec!["p1"], writes: Vec::new() };
+        let mut port = ByPath::new(vec!["p1"]);
         assert_eq!(read_controller(&mut port, &c2), Ok(Reading::new(57, true)));
+        // FFF0:0040 is tried first (2026-12-19 review), so the live channel answers before the empty one is asked
+        assert_eq!(port.writes[0].0, "p1");
         let first = |p: &str| port.writes.iter().find(|(w, _)| w == p).map(|(_, b)| b.clone());
-        assert_eq!(first("p0"), Some(vec![0x0f, 0xf2, 0x00]));
         assert_eq!(first("p1"), Some(vec![0x0f, 0xf2, 0x00]));
         // 0575 with only all-zero frames (the #495 scan): no pad behind the receiver
         let receiver = test_device(0x3537, 0x0575, "GameSir-Cyclone 2", &[(0xfff0, 0x40)]);
-        let mut port = ByPath { live: Vec::new(), writes: Vec::new() };
+        let mut port = ByPath::new(Vec::new());
         assert_eq!(read_controller(&mut port, &receiver), Err("controller is off".to_string()));
         // G7 Pro 8K: GameSir Connect's wider id list, any FFF0 usage
         for pid in [0x1032u16, 0x1034, 0x10c8, 0x0913] {
             assert_eq!(detected(&test_device(0x3537, pid, "GameSir-G7 Pro 8K", &[(0xfff0, 0x01)])), Some("controllers"), "{pid:04x}");
             assert!(crate::unconfirmed::IDS.contains(&format!("3537:{pid:04x}").as_str()), "{pid:04x}");
         }
+    }
+
+    // test/check-1219 'GameSir: a FFF0 channel that refuses the heartbeat is skipped, FFF0:0040 asked first (review 12-19)'
+    #[test]
+    fn gamesir_skips_a_channel_that_refuses_the_heartbeat() {
+        let g7 = test_device(0x3537, 0x10c6, "GameSir-G7 Pro 8K", &[(0xfff0, 0x01), (0xfff0, 0x40)]);
+        let mut port = Refusing { inner: ByPath::new(vec!["p0", "p1"]), refuse: vec!["p0"] };
+        assert_eq!(read_controller(&mut port, &g7), Ok(Reading::new(57, true)));
+        assert_eq!(port.inner.writes[0].0, "p1", "FFF0:0040 first");
+        let refuses_first = test_device(0x3537, 0x10c6, "GameSir-G7 Pro 8K", &[(0xfff0, 0x01), (0xfff0, 0x02)]);
+        let mut port = Refusing { inner: ByPath::new(vec!["p0", "p1"]), refuse: vec!["p0"] };
+        assert_eq!(read_controller(&mut port, &refuses_first), Ok(Reading::new(57, true)));
+        let order: Vec<&str> = port.inner.writes.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(order[..2], ["p0", "p1"]);
+        // the only channel refuses: the error stands
+        let lone = test_device(0x3537, 0x10c6, "GameSir-G7 Pro 8K", &[(0xfff0, 0x40)]);
+        let mut port = Refusing { inner: ByPath::new(vec!["p0"]), refuse: vec!["p0"] };
+        assert_eq!(read_controller(&mut port, &lone), Err("Cannot write to hid device".to_string()));
     }
 
     #[test]

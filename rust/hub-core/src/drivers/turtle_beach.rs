@@ -13,6 +13,11 @@
 //! sent. The battery is settings block 0, ten bytes: 82 with the header 40 00 <kind 0> 00 00 00 00
 //! <10> 00 00, then 82 with 81 (chunk 1); the chunk's body is 81 <block>, the level at block byte
 //! 5, charging at 7.
+//!
+//! The Pure Air (transmitter 10f5:5012, cable 5010; issue #552) is read the same way: Turtle Beach's own
+//! Swarm II device list (Device_Json 0.0.0.37) puts it on the same Pixart v2 platform with the same
+//! transmitter / cable / BLE id pattern, its Swarm II plugin's changelog matches the Burst II Air's entry
+//! for entry, and its owner's scan shows the same six collections. Not confirmed on hardware.
 
 use std::ffi::CStr;
 
@@ -21,8 +26,16 @@ use super::Driver;
 use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
 const VENDOR: u16 = 0x10f5;
-const RECEIVER: u16 = 0x5004;
-pub const CABLE: u16 = 0x5002;
+const RECEIVERS: [u16; 2] = [0x5004, 0x5012];
+pub const CABLES: [u16; 2] = [0x5002, 0x5010];
+/// turtle-beach.js `NAMES`: the card family of each id.
+pub fn name_of(product_id: u16) -> Option<&'static str> {
+    match product_id {
+        0x5004 | 0x5002 => Some("Turtle Beach Burst II Air"),
+        0x5012 | 0x5010 => Some("Turtle Beach Pure Air"),
+        _ => None,
+    }
+}
 const LENGTH: usize = 64;
 const BUSY: [u8; 2] = [0xc0, 0x02];
 const NOT_ANSWERING: &str = "mouse is not answering";
@@ -116,7 +129,7 @@ fn read_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
     let channel = channel_of(d).ok_or_else(|| "no command channel".to_string())?;
     let path = channel.path.as_c_str();
     io.acquire(path)?;
-    let target = if d.product_id == CABLE { 0 } else { 1 };
+    let target = if CABLES.contains(&d.product_id) { 0 } else { 1 };
     if target == 0 {
         return work(io, path, target);
     }
@@ -134,7 +147,7 @@ impl Driver for TurtleBeach {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        d.vendor_id == VENDOR && (d.product_id == RECEIVER || d.product_id == CABLE) && channel_of(d).is_some()
+        d.vendor_id == VENDOR && (RECEIVERS.contains(&d.product_id) || CABLES.contains(&d.product_id)) && channel_of(d).is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
@@ -148,6 +161,9 @@ mod tests {
 
     use super::*;
     use crate::device::test_device;
+
+    const RECEIVER: u16 = 0x5004;
+    const CABLE: u16 = 0x5002;
 
     /// test/check-1204 `withBurst`: answers each feature request like the Burst II Air.
     struct Fake {
@@ -231,5 +247,27 @@ mod tests {
         assert_eq!(rx.key, "family:Turtle Beach Burst II Air");
         assert_eq!(rx.key, wire.key);
         assert_eq!((rx.cable, wire.cable), (Some(false), Some(true)));
+    }
+
+    // 62505b0 (#552): the Pure Air is read like the Burst II Air, with its own card family
+    #[test]
+    fn pure_air_reads_like_the_burst_ii_air_with_its_own_family() {
+        assert_eq!(crate::drivers::detect(&burst(0x5012)).map(|d| d.id()), Some("turtle-beach"));
+        assert_eq!(crate::drivers::detect(&burst(0x5010)).map(|d| d.id()), Some("turtle-beach"));
+        let mut io = fake(&[0, 0, 0, 0, 0, 64, 0, 0, 0, 0], false);
+        assert_eq!(read_with(&mut io, &burst(0x5012)), Ok(Reading::new(64, false)));
+        assert_eq!(io.sent.iter().map(|p| p[2]).collect::<Vec<_>>(), [0x80, 0x82, 0x82, 0x81]);
+        assert!(io.sent.iter().all(|p| p[5] == 1));
+        let mut io = fake(&[0, 0, 0, 0, 0, 30, 0, 1, 0, 0], false);
+        assert_eq!(read_with(&mut io, &burst(0x5010)), Ok(Reading::new(30, true)));
+        assert_eq!(io.sent.iter().map(|p| p[2]).collect::<Vec<_>>(), [0x82, 0x82]);
+        assert!(io.sent.iter().all(|p| p[5] == 0));
+        let rx = crate::cable::family_of(VENDOR, 0x5012, "", Some("turtle-beach")).unwrap();
+        let wire = crate::cable::family_of(VENDOR, 0x5010, "", Some("turtle-beach")).unwrap();
+        assert_eq!((rx.key.as_str(), wire.key.as_str()), ("family:Turtle Beach Pure Air", "family:Turtle Beach Pure Air"));
+        assert_eq!((rx.cable, wire.cable), (Some(false), Some(true)));
+        for id in ["10f5:5012", "10f5:5010"] {
+            assert!(crate::unconfirmed::IDS.contains(&id), "{id}");
+        }
     }
 }

@@ -125,6 +125,11 @@ const ASK_TRIES: usize = 4;
 const ASK_WAIT: Duration = Duration::from_millis(50);
 /// The Electron app stopped get-input-report.ps1 after this long (SCRIPT_TIMEOUT_MS).
 const SCRIPT_TIMEOUT: Duration = Duration::from_millis(4000);
+/// Each answer can take up to two SCRIPT_TIMEOUTs (both report sizes), so asking gets a budget, checked
+/// before each answer read, and the read as a whole a limit: one slow mouse must not hold the poller
+/// thread (the Electron app keeps it below its worker's 20 s). (upgrade-electron 7750c13)
+const ASK_BUDGET: Duration = Duration::from_millis(5000);
+const READ_LIMIT: Duration = Duration::from_millis(17000);
 /// JS `askSize`: the size that last worked.
 static ASK_SIZE: AtomicUsize = AtomicUsize::new(ASK_SIZES[0]);
 
@@ -157,13 +162,17 @@ fn read_answer(hid: &Hid, path: &CStr) -> Res<Vec<u8>> {
 }
 
 /// JS `ask(d, request)`: only the 3 bytes, as the program's hid_write sends them, then up to 4
-/// reads of input report BA, 50 ms apart.
+/// reads of input report BA, 50 ms apart, while ASK_BUDGET lasts.
 fn ask(hid: &mut Hid, d: &LogicalDevice, request: &[u8]) -> Res<Option<Reading>> {
     let Some(command) = command_channel(d) else { return Ok(None) };
     let path = command.path.as_c_str();
     hid.acquire(path)?;
     hid.write(path, request)?;
+    let stop = Instant::now() + ASK_BUDGET;
     for _ in 0..ASK_TRIES {
+        if Instant::now() >= stop {
+            break;
+        }
         std::thread::sleep(ASK_WAIT);
         if let Some(r) = parse_answer(&read_answer(hid, path)?) {
             return Ok(Some(r));
@@ -226,6 +235,7 @@ impl Driver for Rapoo {
     /// The mouse also reports on its own, so the newest report waiting is a reading too. Otherwise
     /// listen, writing the unlock on the command collection (when there is one) every second.
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
+        let started = Instant::now();
         let status = status_channel(d).ok_or_else(|| "no status channel".to_string())?;
         let status_path = status.path.as_c_str();
         hid.acquire(status_path)?;
@@ -241,7 +251,8 @@ impl Driver for Rapoo {
         if let Some(c) = command {
             hid.acquire(c.path.as_c_str())?;
         }
-        let deadline = Instant::now() + listen_for(d.product_id);
+        // Asking can be slow; the whole read stays within READ_LIMIT.
+        let deadline = (Instant::now() + listen_for(d.product_id)).min(started + READ_LIMIT);
         let mut next_poke = Instant::now();
         while Instant::now() < deadline {
             if let Some(c) = command {
@@ -294,6 +305,16 @@ mod tests {
         assert_eq!(crate::drivers::detect(&test_device(0x24ae, 0x14a1, "", &channels)).map(|d| d.id()), Some("rapoo"));
         assert_eq!(crate::drivers::detect(&test_device(0x24ae, 0x46a1, "", &channels)).map(|d| d.id()), Some("rapoo"));
         assert_eq!(parse_status(&[0x07, 0x20, 1, 0x20, 0x03, 0x20, 0x03, 0x00, 64]), Some(Reading::new(64, false)));
+    }
+
+    // upgrade-electron 7750c13: asking gets 5 s (checked before each answer read, which can take two
+    // SCRIPT_TIMEOUTs), and the whole read stays under 17 s, the longest listen included.
+    #[test]
+    fn asking_has_a_budget_and_the_read_a_limit() {
+        assert_eq!((ASK_BUDGET, READ_LIMIT), (Duration::from_millis(5000), Duration::from_millis(17000)));
+        let worst_ask = ASK_BUDGET + SCRIPT_TIMEOUT * 2 + ASK_WAIT;
+        assert!(worst_ask < READ_LIMIT);
+        assert!(SLOW_TIMEOUT < READ_LIMIT && TIMEOUT < READ_LIMIT);
     }
 
     // test/check-1205.test.js on upgrade-electron (73a4859).

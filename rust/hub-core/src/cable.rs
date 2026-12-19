@@ -93,7 +93,10 @@ pub fn family_of(vendor_id: u16, product_id: u16, product: &str, driver_id: Opti
         Some("darmoshark") => Some(fam("family:Darmoshark", Some(false), false)),
         // the EC-DW on its cable (04a5:800d) and the DW mice's receiver
         Some("zowie") => Some(fam("family:ZOWIE DW", Some(product_id == crate::drivers::zowie::CABLE), false)),
-        Some("turtle-beach") => Some(fam("family:Turtle Beach Burst II Air", Some(product_id == crate::drivers::turtle_beach::CABLE), false)),
+        Some("turtle-beach") => {
+            let name = crate::drivers::turtle_beach::name_of(product_id).unwrap_or("Turtle Beach");
+            Some(Family { key: format!("family:{name}"), cable: Some(crate::drivers::turtle_beach::CABLES.contains(&product_id)), companion: false })
+        }
         Some("razer") => razer_family(product_id),
         Some(d) if SAME_DRIVER_ON_CABLE.contains(&d) => Some(Family { key: format!("{d}:{vendor_id:04x}"), cable: None, companion: false }),
         _ => None,
