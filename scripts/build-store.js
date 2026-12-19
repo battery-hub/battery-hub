@@ -61,6 +61,7 @@ function findSigntool() {
 
 async function main() {
   execFileSync(process.execPath, [path.join(__dirname, 'build-batteries.js')], { stdio: 'inherit' });
+  execFileSync(process.execPath, [path.join(__dirname, 'build-taskbar.js')], { stdio: 'inherit' });
   if (!fs.existsSync(path.join(ROOT, 'src', 'main', 'startup-task.exe'))) {
     throw new Error('src/main/startup-task.exe was not built: "Launch at login" would not work in the Store copy');
   }

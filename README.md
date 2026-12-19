@@ -40,6 +40,7 @@ Battery Hub reads the battery level of your wireless devices straight from their
 
 - **Every device in one place**: mice, keyboards, headsets and controllers, each with a colour-coded charge ring.
 - **Tray icons**: a live battery indicator for each device, next to the clock.
+- Levels on the taskbar (this fork): each device's icon and percentage next to the tray. Turn it on in Settings > System tray.
 - **History and estimates**: 24-hour and 7-day charts, drain rate, time left and when it was last charged.
 - **Low-battery alerts**: a Windows notification at the level you choose, for all devices or one at a time.
 - **Knows when a device is off**: shows *Asleep or off* instead of an old reading.
