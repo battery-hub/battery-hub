@@ -279,7 +279,15 @@ pub fn run_step<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, step: &Step
         return Ok(Part::empty()); // a step the earlier ones made needless
     }
     let request = step.request.build(reading);
-    let mut accept = |frame: &[u8]| (step.parse)(frame, product_id, reading);
+    // What the step's parser noted from earlier frames (Fields::note) is part of what it sees next.
+    let mut seen = reading.clone();
+    let mut accept = |frame: &[u8]| match (step.parse)(frame, product_id, &seen) {
+        Some(Part::Fields(f)) if f.keep_listening => {
+            seen.merge(&f);
+            None
+        }
+        other => other,
+    };
     match step.via {
         Via::Feature => return feature_read(hid, channel, step, request.as_deref(), reading, &mut accept),
         Via::FeatureInput => return feature_then_input(hid, channel, step, request.as_deref(), &mut accept),
@@ -823,6 +831,18 @@ mod tests {
         let mut volt = Fake { reads: VecDeque::from([vec![], vec![0x11, 9]]), ..Default::default() };
         let mv = entry_of(vec![Step::new(vec![0x11], |f, _, _| (f.first() == Some(&0x11)).then(|| Fields::level(f[1]).with_voltage(3700).into()))]);
         assert_eq!(run_steps(&mut volt, &channel("volt", 0xff00, 1, 0), &mv, &mv.steps, 1), Ok(Reading::level(9).with_voltage(3700)));
+    }
+
+    // 98f7766: a parser's note (JS `reading._charging = ...; return null`) is seen by the step's later frames
+    #[test]
+    fn a_noted_frame_keeps_the_step_listening_and_is_seen_by_the_next() {
+        let mut dev = Fake { reads: VecDeque::from([vec![0x25, 1], vec![0x26, 70]]), queued_noop: true, ..Default::default() };
+        let entry = entry_of(vec![Step::new(vec![0x04], |f, _, r| match f.first() {
+            Some(0x25) => Some(Fields::note("_charging", i64::from(f[1])).into()),
+            Some(0x26) => Some(Part::new(f[1], r.scratch_value("_charging") == Some(1))),
+            _ => None,
+        })]);
+        assert_eq!(run_steps(&mut dev, &channel("note", 0xff00, 1, 0), &entry, &entry.steps, 1), Ok(Reading::new(70, true)));
     }
 
     // test/check-1201b 'AK820 Pro: the level-0 answer on FF60 is kept, not overwritten by another

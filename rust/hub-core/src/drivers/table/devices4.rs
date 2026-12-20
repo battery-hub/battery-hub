@@ -3,7 +3,7 @@
 //! of `...asusMice()` sit where the JS spreads them).
 
 use super::helpers::*;
-use super::{re, Entry, Part, Partial, Request, Rule, Step, Via};
+use super::{re, Entry, Fields, Part, Partial, Request, Rule, Step, Via};
 
 /// JBL Quantum's read-only feature report 0x68: 1 = headset on, else off.
 /// EVGA X20 (issue #518), as EVGA Unleash RGB 1.0.28.0 reads it (EDispNetLib.dll
@@ -849,13 +849,84 @@ pub(super) fn entries() -> Vec<Entry> {
                 &[0x183a, 0x187a, 0x1854, 0x185e, 0x1862, 0x185a, 0x1876, 0x1842, 0x184a],
             )
         },
+        // Finalmouse UltralightX dongle 361d:0100 (issue #571), from Finalmouse's own XPANEL web app (WebHID,
+        // read 2026-12-20): output report 4 = <2+len> <80|cmd> <len> <payload>, answers on input report 5 as
+        // <2+len> <cmd> <len> <payload>. XPANEL asks "all" (cmd 60) and takes the battery from the burst:
+        // 26 = state of charge (> 100 = none) + mV, 05 = cell mV (XPANEL's own curve), 25 = charging, 24 = link
+        // (0 = mouse not linked). The owner's scan has the dongle's own 0D frames (signal strength, -22 dBm),
+        // not the battery. Which of 26 / 05 the ULX firmware sends isn't known, so either is taken; the short
+        // request is padded by Windows to the collection's own length. Not confirmed on hardware yet.
+        // (upgrade-electron 98f7766)
+        Entry {
+            channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
+            steps: vec![Step { timeout_ms: Some(3000), ..Step::new(vec![0x04, 0x02, 0xe0, 0x00], finalmouse_battery) }],
+            fallback_steps: Some(vec![Step { timeout_ms: Some(3000), ..Step::new(vec![0x04, 0x02, 0x85, 0x00], finalmouse_battery) }]),
+            ..Entry::new("Finalmouse UltralightX", "mouse", 0x361d, &[0x0100])
+        },
+        // Fractal Design Scape headset on its dongle 36bc:0001 (issue #566), from Fractal's own Adjust Pro web
+        // app (WebHID, classes BTDongle and Headset, read 2026-12-20): output report 2 = <device> <command> on
+        // the FF00/0001 collection, answered on input report 2 as <device> <command> <status 0> <data>.
+        // 11 21 = the dongle's state (data[3] 1 = headset connected); F1 21 = the headset's state through the
+        // dongle, battery % at data[14]. Adjust Pro has no charging flag. Not confirmed on hardware yet.
+        // (upgrade-electron 98f7766)
+        Entry {
+            channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
+            steps: vec![
+                Step::new(vec![0x02, 0x11, 0x21], |f, _, _| {
+                    if f.len() < 5 || f[0] != 0x02 || f[1] != 0x11 || f[2] != 0x21 || f[3] != 0 {
+                        None
+                    } else if f[4] == 1 {
+                        Some(Part::empty())
+                    } else {
+                        Some(OFFLINE)
+                    }
+                }),
+                Step::new(vec![0x02, 0xf1, 0x21], |f, _, _| {
+                    (f.len() >= 16 && f[0] == 0x02 && f[1] == 0xf1 && f[2] == 0x21 && f[3] == 0 && f[15] <= 100).then(|| Part::level(f[15]))
+                }),
+            ],
+            ..Entry::new("Fractal Design Scape", "headset", 0x36bc, &[0x0001])
+        },
     ]);
     v
 }
 
+/// table.js `FINALMOUSE_CURVE`: Finalmouse XPANEL's cell curve (3.00-4.38 V -> 0-100 %, linear between points).
+const FINALMOUSE_CURVE: [(f64, f64); 7] =
+    [(4380.0, 100.0), (4170.0, 75.0), (3880.0, 50.0), (3740.0, 25.0), (3660.0, 10.0), (3620.0, 5.0), (3000.0, 0.0)];
+
+/// table.js `finalmouseBattery`: an input report 5 from the Finalmouse ULX dongle, 05 <2+len> <cmd> <len>
+/// <payload>. 25 (charging) is noted for the burst's later frames; 24 with 0 = the mouse isn't linked.
+fn finalmouse_battery(f: &[u8], _product_id: u16, reading: &Partial) -> Option<Part> {
+    if f.len() < 5 || f[0] != 0x05 || u16::from(f[1]) != u16::from(f[3]) + 2 {
+        return None;
+    }
+    let (cmd, len) = (f[2] & 0x7f, f[3]);
+    let charging = reading.scratch_value("_charging").map(|c| c == 1);
+    let with_charging = |fields: Fields| Fields { charging, ..fields };
+    let from_mv = |mv: u16| {
+        (2500..=4600).contains(&mv).then(|| with_charging(Fields::level(from_voltage(f64::from(mv), &FINALMOUSE_CURVE)).with_voltage(u32::from(mv))).into())
+    };
+    match cmd {
+        0x24 if len >= 1 => (f[4] == 0).then_some(OFFLINE),
+        0x25 if len >= 1 => Some(Fields::note("_charging", i64::from(f[4] == 1)).into()),
+        0x26 if len >= 1 => {
+            if f[4] <= 100 {
+                Some(with_charging(Fields::level(f[4])).into())
+            } else if len >= 3 && f.len() >= 7 {
+                from_mv(u16::from_le_bytes([f[5], f[6]]))
+            } else {
+                None
+            }
+        }
+        0x05 if len >= 2 && f.len() >= 6 => from_mv(u16::from_le_bytes([f[4], f[5]])),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::{find_in, Fields, UsageRule};
+    use super::super::{find_in, UsageRule};
     use super::*;
     use crate::device::test_device;
 
@@ -940,7 +1011,7 @@ mod tests {
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 88] = [
+    const NAMES: [&str; 90] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
@@ -1029,6 +1100,8 @@ mod tests {
         "SteelSeries Rival 3 Wireless",
         "SteelSeries Aerox and Prime Wireless",
         "SteelSeries Aerox and Prime Wireless (cable)",
+        "Finalmouse UltralightX",
+        "Fractal Design Scape",
     ];
 
     #[test]
@@ -1054,8 +1127,9 @@ mod tests {
                 assert_eq!((global.name.as_str(), global.vendor_id), (e.name.as_str(), e.vendor_id), "entry {i}");
                 assert_eq!(global.product_ids, e.product_ids);
             }
-            // the YOGO 75 PRO's 64-byte frames are its only fallback (ATK HUB tries them when 32 gets no answer)
-            assert_eq!(e.fallback_steps.is_some(), e.name == "ATK YOGO 75 PRO (dongle)", "{}", e.name);
+            // the YOGO 75 PRO's 64-byte frames (ATK HUB tries them when 32 gets no answer) and the Finalmouse's
+            // VBAT ask (98f7766) are the only fallbacks here
+            assert_eq!(e.fallback_steps.is_some(), ["ATK YOGO 75 PRO (dongle)", "Finalmouse UltralightX"].contains(&e.name.as_str()), "{}", e.name);
             assert!(!e.fallback_on_refusal && e.wake.is_none());
             assert!(!e.steps.is_empty());
         }
@@ -1292,6 +1366,54 @@ mod tests {
         assert_eq!(find(&all, 0x0b05, 0x1c69).family.as_deref(), Some("ASUS ROG Harpe II Ace"));
         assert_eq!(find(&all, 0x0b05, 0x1b67).family.as_deref(), Some("ASUS ROG OMNI receiver"));
         assert_eq!(find(&all, 0x0b05, 0x1a70).family, None);
+    }
+
+    // test/check-1219 'Finalmouse UltralightX dongle 361d:0100 (#571): ask all on report 4, battery from 26 or 05 on report 5'
+    #[test]
+    fn finalmouse_ultralightx_asks_all_and_reads_26_or_05() {
+        let dev = test_device(0x361d, 0x0100, "", &[(0x0001, 2), (0xff00, 1)]);
+        let e = crate::drivers::table::find(&dev).unwrap();
+        assert_eq!(e.name, "Finalmouse UltralightX");
+        assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
+        let s = &e.steps[0];
+        assert_eq!((req(s), s.timeout_ms), (vec![0x04, 0x02, 0xe0, 0x00], Some(3000)));
+        assert_eq!(req(&e.fallback_steps.as_ref().unwrap()[0]), [0x04, 0x02, 0x85, 0x00]);
+        let parse = |f: &[u8], r: &Partial| (s.parse)(&frame(f), 0x0100, r);
+        let none = Partial::default();
+        assert_eq!(parse(&[0x05, 0x03, 0x0d, 0x01, 0xea], &none), None, "the owner's scan: signal strength, not battery");
+        let noted = parse(&[0x05, 0x03, 0x25, 0x01, 0x01], &none).unwrap();
+        let Part::Fields(f) = &noted else { panic!("{noted:?}") };
+        assert!(f.keep_listening, "25 is noted, the step keeps listening");
+        let mut reading = Partial::default();
+        reading.merge(f);
+        assert_eq!(parse(&[0x05, 0x05, 0x26, 0x03, 60, 0x10, 0x0f], &reading), Some(Part::new(60, true)));
+        assert_eq!(parse(&[0x05, 0x04, 0x05, 0x02, 0x28, 0x0f], &none), Some(Fields::level(50).with_voltage(3880).into()));
+        assert_eq!(parse(&[0x05, 0x05, 0x26, 0x03, 0xff, 0x8c, 0x10], &none), Some(Fields::level(83).with_voltage(4236).into()));
+        assert_eq!(parse(&[0x05, 0x04, 0x05, 0x02, 0xff, 0xff], &none), None, "no reading");
+        assert_eq!(parse(&[0x05, 0x03, 0x24, 0x01, 0x00], &none), Some(OFFLINE));
+        assert!(crate::unconfirmed::IDS.contains(&"361d:0100"));
+    }
+
+    // test/check-1219 'Fractal Design Scape dongle 36bc:0001 (#566): 02 11 21 connected, 02 F1 21 battery at data[14]'
+    #[test]
+    fn fractal_design_scape_asks_the_dongle_then_the_headset() {
+        let dev = test_device(0x36bc, 0x0001, "", &[(0x000c, 1), (0xff13, 1), (0x000b, 5), (0xff00, 1)]);
+        let e = crate::drivers::table::find(&dev).unwrap();
+        assert_eq!((e.name.as_str(), e.kind), ("Fractal Design Scape", "headset"));
+        assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
+        let (s1, s2) = (&e.steps[0], &e.steps[1]);
+        assert_eq!(req(s1), [0x02, 0x11, 0x21]);
+        assert_eq!(p(s1, &[0x02, 0x11, 0x21, 0x00, 0x01, 0, 0, 0]), Some(Part::empty()));
+        assert_eq!(p(s1, &[0x02, 0x11, 0x21, 0x00, 0x00, 0, 0, 0]), Some(OFFLINE));
+        assert_eq!(p(s1, &[0x02, 0x11, 0x21, 0x01, 0x01]), None, "status not OK");
+        assert_eq!(req(s2), [0x02, 0xf1, 0x21]);
+        let mut f = vec![0u8; 64];
+        f[..3].copy_from_slice(&[0x02, 0xf1, 0x21]);
+        f[15] = 100;
+        assert_eq!(p(s2, &f), Some(Part::level(100)));
+        f[15] = 0xff;
+        assert_eq!(p(s2, &f), None);
+        assert!(crate::unconfirmed::IDS.contains(&"36bc:0001"));
     }
 
     // test/check-1219 'ROG Raikiri II 0b05:1c92 (#565): B0 12 04 on FF03/0001, level 5, charging 10, B0 FF AA off'

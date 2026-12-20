@@ -96,9 +96,17 @@ pub struct Fields {
     pub charging: Option<bool>,
     pub voltage_mv: Option<u32>,
     pub scratch: Vec<(&'static str, i64)>,
+    /// Noted, not the answer: the step merges these fields into the reading its parser sees and keeps
+    /// listening (JS: a parser that writes `reading._x` and returns null).
+    pub keep_listening: bool,
 }
 
 impl Fields {
+    /// JS `reading._key = value; return null`: remembered for the step's next frames, which it keeps
+    /// reading.
+    pub fn note(key: &'static str, value: i64) -> Self {
+        Fields { scratch: vec![(key, value)], keep_listening: true, ..Default::default() }
+    }
     pub fn level(capacity: u8) -> Self {
         Fields { capacity: Some(capacity), ..Default::default() }
     }
