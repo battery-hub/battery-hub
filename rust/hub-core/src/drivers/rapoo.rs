@@ -239,13 +239,17 @@ impl Driver for Rapoo {
         let status = status_channel(d).ok_or_else(|| "no status channel".to_string())?;
         let status_path = status.path.as_c_str();
         hid.acquire(status_path)?;
-        if let Some(r) = newest(&hid.read_queued(status_path)?) {
-            return Ok(r);
-        }
+        // A mouse that can be asked is asked first: only the answer carries the charging state, and a
+        // pushed BB frame waiting in the queue could be old (issue #413: a wrong level while it charged
+        // from the PC, where A HUB said charging). (upgrade-electron 20af38c)
+        let queued = newest(&hid.read_queued(status_path)?);
         if let Some(request) = ask_request(d.product_id).filter(|_| cfg!(windows)) {
             if let Ok(Some(r)) = ask(hid, d, request) {
-                return Ok(r); // not taken: listen for the BB frame
+                return Ok(r); // not taken: use the frames
             }
+        }
+        if let Some(r) = queued {
+            return Ok(r);
         }
         let command = if LISTEN_ONLY.contains(&d.product_id) { None } else { command_channel(d) };
         if let Some(c) = command {

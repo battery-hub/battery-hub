@@ -382,23 +382,28 @@ fn is_empty_gamesir(f: &[u8]) -> bool {
 /// Every 0xFFF0 channel, with the heartbeat, FFF0:0040 first (the one 2.1.1 used for the G7); only
 /// empty frames everywhere means no pad behind it. A channel Windows refuses the heartbeat on is
 /// skipped; the error only stands when it was the only channel. (upgrade-electron 7750c13)
-fn read_gamesir<P: Port>(port: &mut P, d: &LogicalDevice, parse: fn(&[u8]) -> Option<Reading>) -> Res<Option<Answer>> {
+fn read_gamesir<P: Port>(port: &mut P, d: &LogicalDevice, parse: fn(&[u8]) -> Option<Reading>, heartbeats: &[[u8; 3]]) -> Res<Option<Answer>> {
     let empty = std::cell::Cell::new(false);
     let mut refused = None;
     let mut channels: Vec<&Channel> = d.channels.iter().filter(|c| c.usage_page == 0xfff0).collect();
     channels.sort_by_key(|c| c.usage != 0x40); // stable: 0040 first, the rest in their order
     for c in &channels {
-        let seen = |f: &[u8]| {
-            if is_empty_gamesir(f) {
-                empty.set(true);
+        for request in heartbeats {
+            let seen = |f: &[u8]| {
+                if is_empty_gamesir(f) {
+                    empty.set(true);
+                }
+                parse(f)
+            };
+            let ask = Ask { next: &mut || request.to_vec(), repoke_ms: 700 };
+            match listen(port, c, seen, 2000, Some(ask)) {
+                Ok(Some(reading)) => return Ok(Some(Answer::Reading(reading))),
+                Ok(None) => {}
+                Err(e) => {
+                    refused = Some(e);
+                    break;
+                }
             }
-            parse(f)
-        };
-        let ask = Ask { next: &mut || GAMESIR_HEARTBEAT.to_vec(), repoke_ms: 700 };
-        match listen(port, c, seen, 2000, Some(ask)) {
-            Ok(Some(reading)) => return Ok(Some(Answer::Reading(reading))),
-            Ok(None) => {}
-            Err(e) => refused = Some(e),
         }
     }
     if empty.get() {
@@ -423,11 +428,21 @@ fn is_cyclone2(d: &LogicalDevice) -> bool {
 /// usb_ids.h. Also agnostos-t/gamesir-battery-tray, broroeror/gamesir-linux-tools. Its Xbox side
 /// (XInput) always says FULL, which is why the old "Xbox controller" card showed 100. Not confirmed
 /// on hardware. (upgrade-electron 22badc5, 25adfe5)
-const GAMESIR_G7: [u16; 29] = [
+const GAMESIR_G7: [u16; 30] = [
     0x10b7, 0x10b9, 0x10cd, 0x10ce, 0x10c5, 0x10c6, 0x10fd, 0x10fe, 0x10c7, 0x10c8, 0x10c9, 0x10ca, 0x10cb, 0x10cc,
     0x1032, 0x1033, 0x1034, 0x1035, 0x1036, 0x1037, 0x0913, 0x0914, 0x0929, 0x092a, 0x0927, 0x0928, 0x10fb, 0x10fc,
-    0x10b8,
+    0x10b8, 0x6701,
 ];
+/// 6701 is the (non-8K) G7 Pro's 2.4G dongle in PC mode (issue #560): the same FFF0:0040, report 0F out and
+/// 0x12 back (s0ng1v/Octans prototable.h). GameSir Connect asks the non-8K G7 Pro editions with 0F 0B
+/// (HaloBattery, from Connect 1.11.9's proxyG7ProCE; ferloom gamesir.rs), so that goes first, then the 8K's
+/// 0F F2. Windows' own reading for it is a fixed 10 %. Not confirmed on hardware. (upgrade-electron 87aa25c)
+fn gamesir_heartbeats(product_id: u16) -> &'static [[u8; 3]] {
+    match product_id {
+        0x6701 => &[[0x0f, 0x0b, 0x00], [0x0f, 0xf2, 0x00]],
+        _ => &[GAMESIR_HEARTBEAT],
+    }
+}
 
 pub fn parse_gamesir_g7(f: &[u8]) -> Option<Reading> {
     if f.len() < 37 || f[0] != 0x12 || !(1..=100).contains(&f[36]) {
@@ -554,8 +569,8 @@ fn read<P: Port>(port: &mut P, d: &LogicalDevice, p: &Plan<'_>) -> Res<Option<An
             listen(port, c, parse_shield, 1500, Some(Ask { next: &mut shield_request, repoke_ms: REPOKE_MS }))?
         }
         Kind::Luna => listen(port, c, parse_luna, 2000, None)?,
-        Kind::GameSirC2 => return read_gamesir(port, d, parse_gamesir_c2),
-        Kind::GameSirG7 => return read_gamesir(port, d, parse_gamesir_g7),
+        Kind::GameSirC2 => return read_gamesir(port, d, parse_gamesir_c2, gamesir_heartbeats(d.product_id)),
+        Kind::GameSirG7 => return read_gamesir(port, d, parse_gamesir_g7, gamesir_heartbeats(d.product_id)),
         Kind::SInput => listen(port, c, parse_sinput, 1500, None)?,
     };
     Ok(reading.map(Answer::Reading))
@@ -972,6 +987,48 @@ mod tests {
         let lone = test_device(0x3537, 0x10c6, "GameSir-G7 Pro 8K", &[(0xfff0, 0x40)]);
         let mut port = Refusing { inner: ByPath::new(vec!["p0"]), refuse: vec!["p0"] };
         assert_eq!(read_controller(&mut port, &lone), Err("Cannot write to hid device".to_string()));
+    }
+
+    /// A dongle that only answers once it has heard the 8K heartbeat (0F F2).
+    struct WantsF2 {
+        writes: Vec<Vec<u8>>,
+    }
+
+    impl Port for WantsF2 {
+        fn acquire(&mut self, _path: &CStr) -> Res<()> {
+            Ok(())
+        }
+        fn read_queued(&mut self, _path: &CStr) -> Res<Vec<Vec<u8>>> {
+            Ok(Vec::new())
+        }
+        fn read(&mut self, _path: &CStr, _timeout_ms: i32) -> Res<Vec<u8>> {
+            std::thread::sleep(Duration::from_millis(5));
+            if !self.writes.iter().any(|w| w[1] == 0xf2) {
+                return Ok(Vec::new());
+            }
+            let mut f = vec![0u8; 64];
+            f[0] = 0x12;
+            f[1..=4].fill(0x80);
+            f[36] = 88;
+            Ok(f)
+        }
+        fn write(&mut self, _path: &CStr, bytes: &[u8]) -> Res<usize> {
+            self.writes.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+    }
+
+    // test/check-1219 'GameSir G7 Pro dongle 3537:6701 (#560): 0F 0B first, then 0F F2, report 0x12 byte 36'
+    #[test]
+    fn gamesir_g7_pro_dongle_6701_asks_0f_0b_then_0f_f2() {
+        let g7 = test_device(0x3537, 0x6701, "GameSir-G7 Pro", &[(0x0001, 5), (0xfff0, 0x40)]);
+        assert_eq!(detected(&g7), Some("controllers"));
+        let mut port = WantsF2 { writes: Vec::new() };
+        assert_eq!(read_controller(&mut port, &g7), Ok(Reading::new(88, false)));
+        assert_eq!(port.writes[0], [0x0f, 0x0b, 0x00]);
+        assert!(port.writes.iter().any(|w| w[1] == 0xf2), "falls back to the 8K heartbeat");
+        assert!(crate::unconfirmed::IDS.contains(&"3537:6701"));
+        assert_eq!(gamesir_heartbeats(0x10c6), &[GAMESIR_HEARTBEAT]);
     }
 
     #[test]

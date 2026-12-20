@@ -401,10 +401,17 @@ pub(super) fn entries() -> Vec<Entry> {
         // 291d:385d is C-Media's generic dongle id, also on the GamePro Skadi (#318) and the Secret Gear
         // SX2 Ultra (#488), which don't answer this; MCHOSE's M HUB itself takes only "V9 PRO" / "G9 PRO"
         // names. (upgrade-electron 509dcb6)
+        // Headset firmware 0024 / dongle 0012 answers 55 65 <level> 00 on battery: an owner's probe on real
+        // hardware (#43) got 55 65 28 00 at 40 %, as M HUB showed. So state 0 counts as on battery here.
+        // (upgrade-electron 778b37d)
         Entry {
             product: Some(re(r"(?i)\b[VG]9\s*PRO\b")),
             channel: Some(vec![Rule::page(0xff90)]),
-            steps: vec![Step::new(pad(&[0x55, 0x65, 0x01], 64), mchose_status)],
+            steps: vec![Step::new(pad(&[0x55, 0x65, 0x01], 64), |f, p, r| {
+                mchose_status(f, p, r).or_else(|| {
+                    (f.len() >= 4 && f[0] == 0x55 && f[1] == 0x65 && f[3] == 0 && (1..=100).contains(&f[2])).then(|| Part::new(f[2], false))
+                })
+            })],
             ..Entry::new("MCHOSE V9 PRO", "headset", 0x291d, &[0x385d])
         },
         // ENDORFY Viro Wireless on its 2.4G receiver 3738:00ee (issue #401), as ENDORFY's own Viro
@@ -1511,6 +1518,19 @@ mod tests {
         assert_eq!(parse(v9, &frame(&[0x55, 0x65, 0x32, 26])), Some(OFFLINE));
         assert_eq!(parse(v9, &frame(&[0x55, 0x0a])), Some(OFFLINE));
         assert_eq!(parse(v9, &frame(&[0x55, 0x65, 0x32, 0x05])), None);
+    }
+
+    // test/check-1219 'MCHOSE V9 PRO firmware 0024 answers state 0 on battery (#43): 55 65 28 00 = 40 %'
+    #[test]
+    fn mchose_v9_pro_firmware_0024_answers_state_0_on_battery() {
+        static MINE: std::sync::LazyLock<Vec<Entry>> = std::sync::LazyLock::new(entries);
+        let v9 = &find_in(&MINE, &test_device(0x291d, 0x385d, "MCHOSE V9 PRO", &[])).unwrap().steps[0];
+        assert_eq!(parse(v9, &frame(&[0x55, 0x65, 0x28, 0x00])), Some(Part::new(40, false)));
+        assert_eq!(parse(v9, &[0x55, 0x65, 0x32, 0x03]), Some(Part::new(50, true)));
+        assert_eq!(parse(v9, &[0x55, 0x65, 0x00, 0x00]), None);
+        // other headsets on the shared parser keep the strict states
+        let x9 = &crate::drivers::table::find(&test_device(0x3837, 0x6045, "", &[(0xff90, 1)])).unwrap().steps[0];
+        assert_eq!(parse(x9, &[0x55, 0x65, 0x28, 0x00]), None);
     }
 
     // test/protocols.test.js 'switched-off devices read as off instead of a made-up level' (G733)

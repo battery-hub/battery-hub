@@ -219,7 +219,40 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     Ok(win)
 }
 
-/// Above the tray icon, at the bottom of the work area of the screen it is on.
+/// (x, y, width, height).
+type Area = (f64, f64, f64, f64);
+
+/// Where the taskbar is: where the work area stops short of the display (flyout.js `taskbarEdge`).
+fn taskbar_edge(bounds: Area, work: Area) -> &'static str {
+    let ((bx, by, bw, _), (wx, wy, ww, _)) = (bounds, work);
+    if wy > by {
+        "top"
+    } else if wx > bx {
+        "left"
+    } else if wx + ww < bx + bw {
+        "right"
+    } else {
+        "bottom"
+    }
+}
+
+/// flyout.js `placement`: the panel sits next to the taskbar, wherever it is (issue #567: with the
+/// taskbar at the top it opened at the bottom of the screen), centred on the tray icon along it.
+/// `tray` is the icon's (x, y, width, height); returns the panel's top-left. (upgrade-electron 778b37d)
+fn placement(tray: Area, width: f64, height: f64, edge: f64, bounds: Area, work: Area) -> (f64, f64) {
+    let (wx, wy, ww, wh) = work;
+    let clamp = |v: f64, lo: f64, hi: f64| v.min(hi).max(lo);
+    let along_x = clamp(tray.0 + tray.2 / 2.0 - width / 2.0, wx + edge, wx + ww - width - edge);
+    let along_y = clamp(tray.1 + tray.3 / 2.0 - height / 2.0, wy + edge, wy + wh - height - edge);
+    match taskbar_edge(bounds, work) {
+        "top" => (along_x, wy + edge),
+        "left" => (wx + edge, along_y),
+        "right" => (wx + ww - width - edge, along_y),
+        _ => (along_x, wy + wh - height - edge),
+    }
+}
+
+/// Next to the tray icon, on the taskbar's side of the work area of the screen it is on.
 fn place(app: &AppHandle, win: &WebviewWindow, tray: Rect, rows: usize) {
     let scale = win.scale_factor().unwrap_or(1.0);
     let pos: PhysicalPosition<f64> = tray.position.to_physical(scale);
@@ -227,15 +260,39 @@ fn place(app: &AppHandle, win: &WebviewWindow, tray: Rect, rows: usize) {
     let width = WIDTH * scale;
     let height = (CHROME + ROW * rows.max(1) as f64) * scale;
     let edge = EDGE * scale;
-    let (wx, wy, ww, wh) = match app.monitor_from_point(pos.x, pos.y).ok().flatten() {
+    let (bounds, work) = match app.monitor_from_point(pos.x, pos.y).ok().flatten() {
         Some(m) => {
             let area = m.work_area();
-            (area.position.x as f64, area.position.y as f64, area.size.width as f64, area.size.height as f64)
+            let work = (area.position.x as f64, area.position.y as f64, area.size.width as f64, area.size.height as f64);
+            let bounds = (m.position().x as f64, m.position().y as f64, m.size().width as f64, m.size().height as f64);
+            (bounds, work)
         }
-        None => (0.0, 0.0, 1920.0 * scale, 1040.0 * scale),
+        None => ((0.0, 0.0, 1920.0 * scale, 1080.0 * scale), (0.0, 0.0, 1920.0 * scale, 1040.0 * scale)),
     };
-    let x = (pos.x + size.width / 2.0 - width / 2.0).min(wx + ww - width - edge).max(wx + edge);
-    let y = wy + wh - height - edge;
+    let (x, y) = placement((pos.x, pos.y, size.width, size.height), width, height, edge, bounds, work);
     let _ = win.set_size(PhysicalSize::new(width.round() as u32, height.round() as u32));
     let _ = win.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    const SCREEN: Area = (0.0, 0.0, 1920.0, 1080.0);
+
+    // test/check-1219: the flyout's placement beside a bottom, top, left or right taskbar (#567)
+    #[test]
+    fn the_panel_sits_beside_the_taskbar_wherever_it_is() {
+        let at = |tray: Area, work: Area| placement(tray, 320.0, 200.0, 12.0, SCREEN, work);
+        // bottom (the usual): above the icon
+        assert_eq!(at((1800.0, 1050.0, 24.0, 24.0), (0.0, 0.0, 1920.0, 1040.0)), (1588.0, 828.0));
+        // top: under the taskbar, not at the bottom of the screen
+        assert_eq!(at((1800.0, 8.0, 24.0, 24.0), (0.0, 40.0, 1920.0, 1040.0)), (1588.0, 52.0));
+        // left and right: beside it, centred on the icon
+        assert_eq!(at((8.0, 900.0, 24.0, 24.0), (48.0, 0.0, 1872.0, 1080.0)), (60.0, 812.0));
+        assert_eq!(at((1888.0, 900.0, 24.0, 24.0), (0.0, 0.0, 1872.0, 1080.0)), (1540.0, 812.0));
+        // a centred icon stays centred
+        assert_eq!(at((948.0, 1050.0, 24.0, 24.0), (0.0, 0.0, 1920.0, 1040.0)).0, 800.0);
+        assert_eq!(taskbar_edge(SCREEN, SCREEN), "bottom", "an auto-hidden taskbar");
+    }
 }

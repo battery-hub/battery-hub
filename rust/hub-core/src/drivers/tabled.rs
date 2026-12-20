@@ -833,7 +833,10 @@ mod tests {
         level_0.resize(33, 0);
         let mut no_bars = vec![0x02, 0x00, 0x00, 0x00];
         no_bars.resize(33, 0);
-        let mut dev = Fake { reads: VecDeque::from([level_0, no_bars]), queued_noop: true, only_path: Some("ff60"), ..Default::default() };
+        // the dongle keeps answering like this (the JS fake alternates both frames without end), so the
+        // Jackrabbit RAW81 step tried first (20f20af) times out and the stock request reads the level 0
+        let answer = Some(level_0.clone());
+        let mut dev = Fake { reads: VecDeque::from([level_0, no_bars]), answer, queued_noop: true, only_path: Some("ff60"), ..Default::default() };
         let d = device(0x0c45, 0xfdfd, "", &[(0xff60, 0x61, 3, "ff60"), (0xff59, 0x61, 3, "other")]);
         let entry = crate::drivers::table::find(&d).expect("the AK820 Pro entry");
         assert_eq!(entry.name, "AJAZZ AK820 Pro (2.4G dongle)");

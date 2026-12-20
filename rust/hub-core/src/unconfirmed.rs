@@ -23,6 +23,7 @@ pub const IDS: &[&str] = &[
     "0b05:18e5", // ASUS ROG Chakram receiver (#437, table.js, quarters)
     "0b05:18e3", // ASUS ROG Chakram cable (#437)
     "0b05:1949", // ASUS ROG Strix Impact II Wireless (README, CHANGELOG, table.js)
+    "0b05:1c92", // ASUS ROG Raikiri II dongle (#565, table.js: B0 12 04 on FF03, HaloBattery #269)
     "0b05:1ad3", // ASUS ROG Cetra SpeedNova (README, CHANGELOG, ledger)
     "0b05:1afa", // ASUS ROG Delta II
     "0b05:1b84", // ASUS ROG Pelta (README, CHANGELOG, ledger)
@@ -172,6 +173,7 @@ pub const IDS: &[&str] = &[
     "3537:10c5", // GameSir G7 Pro 8K (#512, heartbeat 0F F2 00, report 0x12 bytes 35/36)
     "3537:10c6", // GameSir G7 Pro 8K (#512, heartbeat 0F F2 00, report 0x12 bytes 35/36)
     "3537:10b8", // GameSir G7 Pro 8K (#512, heartbeat 0F F2 00, report 0x12 bytes 35/36)
+    "3537:6701", // GameSir G7 Pro 2.4G dongle, PC mode (#560, 0F 0B then 0F F2, report 0x12)
     "20bc:5130", // BEITONG BTP-KP70A XInput dongle (#458, BEITONG iControl 1.0.6 kp70.js)
     "258a:2031", // Glorious Series One PRO Wireless receiver (#472, Glorious CORE 2.1.24)
     "258a:2018", // Glorious Series One PRO Wireless cable (#472, Glorious CORE 2.1.24)
@@ -340,7 +342,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 238);
+        assert_eq!(IDS.len(), 240);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 

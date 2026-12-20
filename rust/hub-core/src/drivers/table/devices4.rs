@@ -940,7 +940,7 @@ mod tests {
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 87] = [
+    const NAMES: [&str; 88] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
@@ -1001,6 +1001,7 @@ mod tests {
         "ASUS TUF Gaming Mini Miku Edition (cable)",
         "ASUS ROG Strix Impact II Wireless",
         "ASUS ROG Harpe II Ace (receiver)",
+        "ASUS ROG Raikiri II",
         "HyperX Pulsefire Haste 2 Wireless",
         "HyperX Pulsefire Dart",
         "MSI VERSA PRO Wireless",
@@ -1291,6 +1292,23 @@ mod tests {
         assert_eq!(find(&all, 0x0b05, 0x1c69).family.as_deref(), Some("ASUS ROG Harpe II Ace"));
         assert_eq!(find(&all, 0x0b05, 0x1b67).family.as_deref(), Some("ASUS ROG OMNI receiver"));
         assert_eq!(find(&all, 0x0b05, 0x1a70).family, None);
+    }
+
+    // test/check-1219 'ROG Raikiri II 0b05:1c92 (#565): B0 12 04 on FF03/0001, level 5, charging 10, B0 FF AA off'
+    #[test]
+    fn asus_rog_raikiri_ii_asks_b0_12_04() {
+        let all = entries();
+        let e = find(&all, 0x0b05, 0x1c92);
+        assert_eq!((e.name.as_str(), e.kind), ("ASUS ROG Raikiri II", "controller"));
+        let ch = e.channel.as_ref().unwrap();
+        assert_eq!((ch.len(), ch[0].usage_page, ch[0].usage), (1, Some(0xff03), UsageRule::Is(0x01)));
+        let r = req(&e.steps[0]);
+        assert_eq!((r.len(), &r[..3]), (64, &[0xb0, 0x12, 0x04][..]));
+        assert_eq!(p(&e.steps[0], &frame(&[0xb0, 0x12, 0x04, 0, 0, 0x60, 0, 0, 0, 0, 0])), Some(Part::new(96, false)));
+        assert_eq!(p(&e.steps[0], &frame(&[0xb0, 0x12, 0x04, 0, 0, 40, 0, 0, 0, 0, 1])), Some(Part::new(40, true)));
+        assert_eq!(p(&e.steps[0], &frame(&[0xb0, 0xff, 0xaa])), Some(OFFLINE));
+        assert_eq!(p(&e.steps[0], &frame(&[0xb0, 0x12, 0x04, 0, 0, 0])), None);
+        assert!(crate::unconfirmed::IDS.contains(&"0b05:1c92"));
     }
 
     // test/mice-2026-11-27.test.js 'HyperX Haste 2 and Dart, MSI VERSA PRO, NZXT Lift Elite, Cooler Master'

@@ -1046,6 +1046,25 @@ pub fn asus_mice() -> Vec<Entry> {
         steps: vec![Step::new(pad(&[0x03, 0x12, 0x07], 64), asus_mouse)],
         ..Entry::new("ASUS ROG Harpe II Ace (receiver)", "mouse", 0x0b05, &[0x1ad0])
     });
+    // ROG Raikiri II Xbox Wireless controller on its dongle (0b05:1c92, issue #565): the same ROG 12 query as
+    // report B0 with 04, on FF03/0001: B0 12 04 00 00 <level> .. <charging at 10>. HaloBattery's Raikiri build
+    // (its issue #269) read 65 % on a real dongle while Armoury Crate showed 65 %; the owner's scan here has
+    // B0 12 04 00 00 60 .. (96 %, near the 99 % they saw) and B0 FF AA, ROG's "nothing answered". The
+    // charging byte is ASUS GearLink's label, not seen changing on hardware. Not confirmed here yet.
+    // (upgrade-electron 87aa25c)
+    entries.push(Entry {
+        channel: Some(vec![Rule::page(0xff03).usage(0x01)]),
+        steps: vec![Step::new(pad(&[0xb0, 0x12, 0x04], 64), |f, _, _| {
+            if f.len() >= 3 && f[0] == 0xb0 && f[1] == 0xff && f[2] == 0xaa {
+                return Some(OFFLINE);
+            }
+            if f.len() < 11 || f[0] != 0xb0 || f[1] != 0x12 || f[2] != 0x04 || !(1..=100).contains(&f[5]) {
+                return None;
+            }
+            Some(Part::new(f[5], f[10] == 1))
+        })],
+        ..Entry::new("ASUS ROG Raikiri II", "controller", 0x0b05, &[0x1c92])
+    });
     entries
 }
 
@@ -1776,8 +1795,9 @@ mod tests {
         let rules = md200.channel.as_ref().unwrap();
         assert_eq!((rules[0].usage_page, rules[0].interface, rules[1].usage_page, rules[1].interface), (Some(0xff01), Some(2), None, Some(2)));
         // one entry per id, wireless before cable per row, the receiver last
-        assert_eq!(entries.len(), 13 + 17 + 2, "the Strix Impact II and the Harpe II Ace receiver");
-        assert_eq!(entries.last().unwrap().product_ids, [0x1ad0]);
+        assert_eq!(entries.len(), 13 + 17 + 3, "the Strix Impact II, the Harpe II Ace receiver and the Raikiri II (87aa25c)");
+        assert_eq!(entries.last().unwrap().product_ids, [0x1c92]);
+        assert_eq!(entries[entries.len() - 2].product_ids, [0x1ad0]);
         assert!(find(0x1a72).is_none(), "the Gladius III AimPoint's own receiver entry is elsewhere");
     }
 

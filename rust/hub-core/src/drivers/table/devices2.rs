@@ -52,6 +52,91 @@ fn ak820_pro_level(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Par
     Some(Part::level(f[3].min(100)))
 }
 
+/// Jackrabbit firmware's RAW81 v2 framing (jdlien/ak820-pro, raw81; as the #307 owner's tested reader
+/// builds it): C6 <session> <sequence hi lo> <CRC-16/CCITT-FALSE of the rest, hi lo> <mask> <25 bytes of
+/// the command after its 07, each XOR mask>. The dongle treats 5A 5B 5C 61 as window bytes, so none of
+/// them may appear in the packet or in the 81 + packet byte sum. (upgrade-electron 20f20af)
+const RAW81_WINDOW: [u8; 4] = [0x5a, 0x5b, 0x5c, 0x61];
+
+fn crc16_ccitt(bytes: &[u8]) -> u16 {
+    let mut crc: u16 = 0xffff;
+    for &b in bytes {
+        crc ^= u16::from(b) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x1021 } else { crc << 1 };
+        }
+    }
+    crc
+}
+
+fn raw81_packet(session: u8, sequence: u16, command: &[u8]) -> Vec<u8> {
+    let mut body = command[1..].to_vec();
+    body.resize(25, 0);
+    let mut mask = 0u8;
+    while RAW81_WINDOW.contains(&mask) || body.iter().any(|b| RAW81_WINDOW.contains(&(b ^ mask))) {
+        mask += 1;
+    }
+    let [seq_hi, seq_lo] = sequence.to_be_bytes();
+    let header = [0xc6, session, seq_hi, seq_lo];
+    let mut tail = vec![mask];
+    tail.extend(body.iter().map(|b| b ^ mask));
+    let crc = crc16_ccitt(&[&header[..], &tail[..]].concat());
+    let mut packet = header.to_vec();
+    packet.extend(crc.to_be_bytes());
+    packet.extend(tail);
+    packet
+}
+
+/// A random-enough number for the RAW81 session and sequence (JS `Math.random`): std's randomly
+/// seeded hasher over a counter.
+fn raw81_random() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    h.finish()
+}
+
+/// HC_CONN 07 13 02 in a RAW81 packet with a fresh session and sequence that keep clear of the
+/// window bytes; `None` if none was found (the step is skipped).
+fn raw81_request() -> Option<Vec<u8>> {
+    let clean = |bytes: &[u8]| !bytes.iter().any(|b| RAW81_WINDOW.contains(b));
+    for _ in 0..4096 {
+        let r = raw81_random();
+        let session = 1 + (r % 255) as u8;
+        let sequence = (r >> 16) as u16;
+        let [hi, lo] = sequence.to_be_bytes();
+        if session == 0x81 || !clean(&[session, hi, lo]) {
+            continue;
+        }
+        let packet = raw81_packet(session, sequence, &[0x07, 0x13, 0x02]);
+        let sum = packet.iter().fold(0x81u32, |a, &b| a + u32::from(b)) as u8;
+        if clean(&packet) && !RAW81_WINDOW.contains(&sum) {
+            return Some(packet);
+        }
+    }
+    None
+}
+
+/// The Jackrabbit answer 07 13 02 ..: byte 6 bit 3 set = no battery, 24-25 the level in permille (LE),
+/// 26-27 mV, 30 the state (2 charging, 3 full, 4 USB), byte 5 the radio module's raw percent.
+fn raw81_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    if f.len() < 31 || f[0] != 0x07 || f[1] != 0x13 || f[2] != 0x02 || f[6] & 0x08 != 0 {
+        return None;
+    }
+    let permille = u16::from_le_bytes([f[24], f[25]]);
+    let capacity = if permille <= 1000 {
+        ((permille + 5) / 10) as u8
+    } else if f[5] <= 100 {
+        f[5]
+    } else {
+        return None;
+    };
+    let mv = u16::from_le_bytes([f[26], f[27]]);
+    let fields = Fields::new(capacity, f[30] == 2);
+    Some(if mv > 0 && mv < 0xffff { fields.with_voltage(u32::from(mv)) } else { fields }.into())
+}
+
 /// VGN V4 / BY Tech getBatteryStatus: report 9, 64 bytes, 87 00 00 01 00 00, the last byte 255
 /// minus the sum of the bytes before it (report id included) = 0x6E.
 fn bytech_87_request() -> Vec<u8> {
@@ -325,9 +410,26 @@ pub(super) fn entries() -> Vec<Entry> {
         // owners then saw 100 % while the keyboard showed 3 and 4 of its 5 bars (#314: Bluetooth said
         // 60 %; #334), so that byte is not the level and the bars were dropped. The card says the
         // dongle gives no level (#314, #333, #334) rather than that the keyboard doesn't answer.
+        // An AK820 Pro running jdlien's Jackrabbit QMK firmware (github.com/jdlien/ak820-pro) does answer, over
+        // the same dongle, a RAW81 v2 packet carrying HC_CONN 07 13 02; its owner tested this on real hardware
+        // (#307: 51 %, 3888 mV). That is tried first, briefly; a stock keyboard doesn't answer it and gets the
+        // stock request below, as before. (upgrade-electron 20f20af)
         Entry {
             channel: Some(vec![Rule::page(0xff60).interface(3), Rule::any().interface(3)]),
-            steps: vec![Step::new(aula_20_01(), ak820_pro_level)],
+            steps: vec![Step {
+                timeout_ms: Some(400),
+                ..Step::skippable(
+                    |_| {
+                        raw81_request().map(|p| {
+                            let mut r = vec![0x00];
+                            r.extend(p);
+                            r
+                        })
+                    },
+                    raw81_battery,
+                )
+            }],
+            fallback_steps: Some(vec![Step::new(aula_20_01(), ak820_pro_level)]),
             ..Entry::new("AJAZZ AK820 Pro (2.4G dongle)", "keyboard", 0x0c45, &[0xfdfd])
         },
         // VGN V98Pro V4 keyboards on their 2.4G dongles 391d:2a03 (8K), 2a04 (issue #331), TIMI 2a0a.
@@ -960,20 +1062,58 @@ mod tests {
         assert_eq!((fb.parse)(&reply, 0xfefe, &p()), Some(Part::new(77, true)));
     }
 
-    // test/scan-1130 'AJAZZ AK820 Pro dongle 0c45:fdfd: 20 01 with its checksum'
+    // test/check-1219 'AK820 Pro with Jackrabbit firmware (#307): RAW81 HC_CONN first, the stock request as fallback'
     #[test]
-    fn ajazz_ak820_pro_dongle() {
+    fn ajazz_ak820_pro_jackrabbit_raw81_first() {
         let e = get(0x0c45, 0xfdfd, "");
         assert_eq!(e.name, "AJAZZ AK820 Pro (2.4G dongle)");
-        let r = req(&e.steps[0]);
+        assert_eq!(req(&e.fallback_steps.as_ref().unwrap()[0])[1], 32, "stock 20 01 request kept as fallback");
+        assert_eq!(e.steps[0].timeout_ms, Some(400));
+        assert_eq!(crc16_ccitt(b"123456789"), 0x29b1); // Python binascii.crc_hqx(b'123456789', 0xFFFF)
+        for _ in 0..50 {
+            let r = req(&e.steps[0]);
+            assert_eq!((r.len(), r[0]), (33, 0x00));
+            let p = &r[1..];
+            assert_eq!(p[0], 0xc6);
+            assert!(!p.iter().any(|b| RAW81_WINDOW.contains(b)), "no window byte");
+            assert!(!RAW81_WINDOW.contains(&(p.iter().fold(0x81u32, |a, &b| a + u32::from(b)) as u8)));
+            assert_eq!(u16::from_be_bytes([p[4], p[5]]), crc16_ccitt(&[&p[..4], &p[6..]].concat()));
+            let body: Vec<u8> = p[7..].iter().map(|b| b ^ p[6]).collect();
+            assert_eq!(body.len(), 25);
+            assert_eq!(body[..3], [0x13, 0x02, 0x00]);
+            assert!(body[2..].iter().all(|&b| b == 0));
+        }
+        let parse = &e.steps[0].parse;
+        let mut reply = vec![0u8; 32];
+        reply[..3].copy_from_slice(&[0x07, 0x13, 0x02]);
+        reply[5] = 83;
+        reply[24..26].copy_from_slice(&514u16.to_le_bytes());
+        reply[26..28].copy_from_slice(&3888u16.to_le_bytes());
+        reply[30] = 1;
+        assert_eq!(parse(&reply, 0xfdfd, &p()), Some(Fields::new(51, false).with_voltage(3888).into())); // the owner's 51.4 %
+        reply[30] = 2;
+        assert_eq!(parse(&reply, 0xfdfd, &p()).unwrap().fields().unwrap().charging, Some(true));
+        reply[6] = 0x08;
+        assert_eq!(parse(&reply, 0xfdfd, &p()), None, "no battery");
+        assert_eq!(parse(&[0x20, 0x01, 0x00, 0x00], 0xfdfd, &p()), None);
+    }
+
+    // test/scan-1130 'AJAZZ AK820 Pro dongle 0c45:fdfd: 20 01 with its checksum' (the stock request is the
+    // fallback since #307's Jackrabbit read)
+    #[test]
+    fn ajazz_ak820_pro_dongle() {
+        let e0 = get(0x0c45, 0xfdfd, "");
+        assert_eq!(e0.name, "AJAZZ AK820 Pro (2.4G dongle)");
+        let e = &e0.fallback_steps.as_ref().unwrap()[..];
+        let r = req(&e[0]);
         assert_eq!(r.len(), 33);
         assert_eq!(r[..3], [0x00, 0x20, 0x01]);
         assert_eq!(r[32], 0x21, "the sum of the bytes at byte 32");
-        let ch = e.channel.as_ref().unwrap();
+        let ch = e0.channel.as_ref().unwrap();
         assert_eq!(ch.len(), 2);
         assert_eq!((ch[0].interface, ch[0].usage_page, ch[0].usage), (Some(3), Some(0xff60), UsageRule::Any));
         assert_eq!((ch[1].interface, ch[1].usage_page, ch[1].usage), (Some(3), None, UsageRule::Any));
-        let parse = &e.steps[0].parse;
+        let parse = &e[0].parse;
         assert_eq!(parse(&[0x20, 0x01, 0x00, 55], 0xfdfd, &p()), Some(Part::level(55)));
         assert_eq!(parse(&[0x20, 0x00, 0x05, 55], 0xfdfd, &p()), None, "the answer must start 20 01 00");
         assert_eq!(parse(&[0x20, 0x01, 0x00, 180], 0xfdfd, &p()), Some(Part::level(100)));
@@ -982,7 +1122,7 @@ mod tests {
             Some(Part::fail("keyboard gives no battery level over its 2.4 GHz dongle")),
             "level 0, also to AJAZZ's app"
         );
-        assert_eq!(e.steps.len(), 1, "the 02 answer is not read as bars: it said 100 % at 3 and 4 of 5 bars (#314, #334)");
+        assert_eq!(e.len(), 1, "the 02 answer is not read as bars: it said 100 % at 3 and 4 of 5 bars (#314, #334)");
         assert_eq!(parse(&[0, 0, 0, 0], 0xfdfd, &p()), None);
         assert_eq!(req(&get(0x0c45, 0xfefe, "").steps[0]).last(), Some(&33), "the AULA receiver keeps its checksum");
     }
