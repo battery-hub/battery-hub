@@ -79,6 +79,19 @@ pub(super) fn ids(class: &str) -> Vec<DeviceId> {
         .collect()
 }
 
+/// The container id of a present device, by its instance id: 32 lowercase hex digits, as in the
+/// registry's `ContainerID` without its dashes and braces.
+pub(super) fn container_of(instance: &str) -> Option<String> {
+    let node = locate(&DeviceId { wide: wide(instance), text: instance.to_string() })?;
+    guid_digits(&property(node, &CONTAINER)?)
+}
+
+/// A GUID property's 16 bytes: the first three fields are little-endian, the last eight bytes are not.
+fn guid_digits(bytes: &[u8]) -> Option<String> {
+    let b: [u8; 16] = bytes.try_into().ok()?;
+    Some([3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15].iter().map(|&i| format!("{:02x}", b[i])).collect())
+}
+
 /// CM_Locate_DevNodeW: the device node of a present device.
 pub(super) fn locate(id: &DeviceId) -> Option<u32> {
     let mut node = 0u32;
@@ -138,6 +151,15 @@ mod tests {
         // a lone last byte and a broken surrogate decode as U+FFFD, as .NET's GetString does
         assert_eq!(text(Some(vec![0x41, 0x00, 0x42])), Some("A\u{fffd}".into()));
         assert_eq!(text(Some(vec![0x00, 0xd8, 0x41, 0x00])), Some("\u{fffd}A".into()));
+    }
+
+    #[test]
+    fn container_ids_read_as_in_the_registry() {
+        let bytes = [0x33, 0x22, 0x11, 0xaa, 0x55, 0x44, 0xef, 0x11, 0x90, 0xb2, 0xe8, 0x48, 0xb8, 0xc8, 0x20, 0x00];
+        assert_eq!(guid_digits(&bytes).as_deref(), Some("aa112233445511ef90b2e848b8c82000")); // {aa112233-4455-11ef-90b2-e848b8c82000}
+        assert_eq!(guid_digits(&bytes[..15]), None);
+        assert_eq!(guid_digits(&[]), None);
+        assert_eq!(container_of(r"HID\VID_FFFF&PID_FFFF\NOT_THERE"), None);
     }
 
     #[test]

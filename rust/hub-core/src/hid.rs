@@ -75,13 +75,16 @@ pub struct Hid {
     api: HidApi,
     sessions: Sessions<HidDevice>,
     deadline: Option<Instant>,
+    /// The Windows container id of each path without a serial number seen so far. Kept, so a
+    /// device's id can't change because Windows once didn't say.
+    containers: HashMap<CString, String>,
 }
 
 impl Hid {
     pub fn new() -> Res<Self> {
         let _turn = list_or_open();
         let api = HidApi::new().map_err(|e| format!("HID unavailable: {e}"))?;
-        Ok(Hid { api, sessions: Sessions::default(), deadline: None })
+        Ok(Hid { api, sessions: Sessions::default(), deadline: None, containers: HashMap::new() })
     }
 
     /// The time by which the work in progress has to be done. After it every call that needs the
@@ -124,7 +127,15 @@ impl Hid {
                 interface: i.interface_number(),
             })
             .collect();
-        Ok(device::group(raw))
+        let containers = &mut self.containers;
+        Ok(device::group(raw, |path| {
+            if let Some(known) = containers.get(path) {
+                return Some(known.clone());
+            }
+            let id = crate::system::container_of_path(&path.to_string_lossy())?;
+            containers.insert(path.to_owned(), id.clone());
+            Some(id)
+        }))
     }
 
     /// Open the collection if it isn't open yet (session.js acquire).
@@ -586,6 +597,23 @@ mod tests {
     /// On this PC's DualSense (054c:0ce6), the first question of the inspector's sweep: feature
     /// report 1 in an 8-byte buffer, which its gamepad collection refuses. The keeping variant
     /// leaves the handle open; session.js's drops it.
+    /// `cargo test -p hub-core -- --ignored --nocapture lists_the_connected`: the ids of what is
+    /// connected, to compare with the Electron app's, and what the container ids cost.
+    #[test]
+    #[ignore = "lists this PC's devices"]
+    fn lists_the_connected_devices() {
+        let mut hid = Hid::new().unwrap();
+        let first = hid.list().unwrap();
+        for d in &first {
+            println!("ID {}|{}", d.id, d.channels.len());
+        }
+        let bare: Vec<String> = first.iter().filter(|d| d.serial.is_empty()).flat_map(|d| &d.channels).map(|c| c.path_str()).collect();
+        let started = Instant::now();
+        let found = bare.iter().filter(|p| crate::system::container_of_path(p).is_some()).count();
+        println!("{found} of {} paths without a serial have a container id, asked in {:?}", bare.len(), started.elapsed());
+        assert_eq!(hid.list().unwrap().iter().map(|d| &d.id).collect::<Vec<_>>(), first.iter().map(|d| &d.id).collect::<Vec<_>>());
+    }
+
     #[test]
     #[ignore = "needs the DualSense connected"]
     fn a_refused_feature_report_keeps_or_drops_the_handle() {

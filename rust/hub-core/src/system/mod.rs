@@ -33,6 +33,16 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// The container id Windows gave the physical device with this HID path (32 hex digits).
+#[cfg(windows)]
+pub(crate) fn container_of_path(path: &str) -> Option<String> {
+    devnode::container_of(&crate::device::instance_of_path(path)?)
+}
+#[cfg(not(windows))]
+pub(crate) fn container_of_path(_path: &str) -> Option<String> {
+    None
+}
+
 pub use ble::read_ble;
 pub use scan::read_windows;
 pub use usb_watch::{UsbWatch, MAX_RESTARTS, RESTART_MS, SETTLE_MS};

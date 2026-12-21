@@ -173,6 +173,10 @@ static USB_CARD_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+:\d+:[^:
 /// to the connected device when it is the only one of that vendor and product, no card has it, and
 /// no other card of that model is missing too (then which is which can't be told). Devices told
 /// apart by an identity (a Bluetooth address, a receiver slot) never move this way.
+///
+/// A receiver without a serial is told apart by its Windows container id (~..., device.rs), which it
+/// didn't have before and which changes with the USB port. Its devices' ids start with the
+/// receiver's, so their cards follow it by the same rules, for the same wireless PID (23b50ad).
 /// Returns (card id, live device).
 pub fn plan_serial_moves<'a>(cards: &[Card], live: &'a [LogicalDevice]) -> Vec<(String, &'a LogicalDevice)> {
     let mut claimed: Vec<String> = cards.iter().flat_map(|c| routes_of(c).into_iter().map(|r| r.id)).collect();
@@ -199,7 +203,32 @@ pub fn plan_serial_moves<'a>(cards: &[Card], live: &'a [LogicalDevice]) -> Vec<(
         moves.push((card.id.clone(), to));
         claimed.push(to.id.clone());
     }
+    let children: Vec<(&Card, String)> = cards
+        .iter()
+        .filter(|c| !c.hidden && !live.iter().any(|d| d.id == c.id) && identity_of_card(c).is_none())
+        .filter_map(|c| Some((c, serialless_child(&c.id)?)))
+        .collect();
+    for (card, key) in &children {
+        if children.iter().any(|(c, k)| c.id != card.id && k == key) {
+            continue;
+        }
+        let same: Vec<&LogicalDevice> =
+            live.iter().filter(|d| d.receiver.is_some() && serialless_child(&d.id).as_ref() == Some(key)).collect();
+        let [to] = same[..] else { continue };
+        if claimed.contains(&to.id) {
+            continue;
+        }
+        moves.push((card.id.clone(), to));
+        claimed.push(to.id.clone());
+    }
     moves
+}
+
+/// identity.js `childKey`: "vendor:product:wpid" of a device on a receiver without a serial, whose id
+/// is "vendor:product::wpid" or "vendor:product:~container:wpid".
+fn serialless_child(id: &str) -> Option<String> {
+    static CHILD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([0-9]+:[0-9]+):(?:~[0-9a-f]+)?:([0-9a-f]{4})$").unwrap());
+    CHILD.captures(id).map(|m| format!("{}:{}", &m[1], &m[2]))
 }
 
 #[cfg(test)]
@@ -308,6 +337,60 @@ mod tests {
         assert_eq!(targets(plan_serial_moves(&[c.clone()], &[omni("BBB")])), vec![("2821:6862:AAA".to_string(), "2821:6862:BBB".to_string())]);
         // and an empty serial (Windows failed to read it) the same way
         assert_eq!(plan_serial_moves(&[c], &[omni("")]).len(), 1);
+    }
+
+    // test/catalog.test.js 'a card saved under the old serial-less id moves to the one connected
+    // device of that model'
+    #[test]
+    fn a_card_from_before_the_container_id_moves_to_the_one_device_of_that_model() {
+        let mut live = omni("");
+        live.id = "2821:6862:~aaaaaaaa0000".into();
+        assert_eq!(targets(plan_serial_moves(&[card("2821:6862:")], &[live.clone()])), vec![("2821:6862:".to_string(), live.id.clone())]);
+        let mut second = live.clone();
+        second.id = "2821:6862:~bbbbbbbb0000".into();
+        assert!(plan_serial_moves(&[card("2821:6862:")], &[live, second]).is_empty(), "two of them: which one can't be told");
+    }
+
+    // test/receiver-moves.test.js (23b50ad). Logitech receiver 046d:c547 in decimal: 1133:50503.
+    #[test]
+    fn cards_on_a_receiver_without_a_serial_follow_its_container_id() {
+        let child = |receiver: &str, wpid: &str| {
+            let mut d = usb(1133, 50503, "");
+            d.id = format!("1133:50503:{receiver}:{wpid}");
+            d.receiver = Some(crate::device::Receiver { slot: 1, wpid: 0, kind: 0 });
+            d
+        };
+        let on = |receiver: &str, wpid: &str| {
+            let mut c = Card::new(&format!("1133:50503:{receiver}:{wpid}"));
+            c.driver_id = Some("hidpp".into());
+            c
+        };
+        let (a, b) = ("~3e68e8561842", "~82ec72f8cda6");
+        let moved = |from: String, to: &str| (from, to.to_string());
+        // from before the container id
+        assert_eq!(
+            targets(plan_serial_moves(&[on("", "40a9"), on("", "4099")], &[child(a, "40a9"), child(a, "4099")])),
+            vec![moved("1133:50503::40a9".into(), "1133:50503:~3e68e8561842:40a9"), moved("1133:50503::4099".into(), "1133:50503:~3e68e8561842:4099")]
+        );
+        // to another USB port
+        assert_eq!(
+            targets(plan_serial_moves(&[on(a, "40a9")], &[child(b, "40a9")])),
+            vec![moved("1133:50503:~3e68e8561842:40a9".into(), "1133:50503:~82ec72f8cda6:40a9")]
+        );
+        // which is which can't be told, or something else tells them apart
+        let none = |cards: &[Card], live: &[LogicalDevice]| assert!(plan_serial_moves(cards, live).is_empty(), "{:?}", cards[0].id);
+        let live = child(a, "40a9");
+        none(&[on("", "40a9")], &[live.clone(), child(b, "40a9")]); // two of one model
+        none(&[on("", "40a9"), on("~111111111111", "40a9")], &[live.clone()]); // two cards missing
+        none(&[on("", "40a9"), on(a, "40a9")], &[live.clone()]); // it has a card
+        none(&[on("", "40a9")], &[child(a, "4099")]); // another model
+        none(&[on("XYZ", "40a9")], &[live.clone()]); // a real serial
+        let mut joined = on("", "40a9");
+        joined.identity = Some("logi:1:2".into());
+        none(&[joined], &[live.clone()]); // joined by its own id instead
+        let mut hidden = on("", "40a9");
+        hidden.hidden = true;
+        none(&[hidden], &[live]);
     }
 
     #[test]
