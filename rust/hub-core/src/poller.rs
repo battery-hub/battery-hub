@@ -20,6 +20,7 @@ use crate::card::{Card, Link};
 use crate::diagnostics::is_expected_failure;
 use crate::drivers::{self, Driver};
 use crate::history::push_history;
+use crate::system::usb_watch;
 use crate::identity::{self, identity_of, identity_of_card, identity_of_live, plan_merges, plan_receiver_moves, plan_serial_moves, routes_of};
 use crate::notifier::now_ms;
 use crate::reader::Reader;
@@ -293,6 +294,8 @@ pub struct Poller {
     /// The list before that one: what is shown as connected when Windows doesn't give a new one.
     last_live: Vec<LogicalDevice>,
     want_fresh: bool,
+    /// [`usb_watch::changes`] just before `live_cache` was asked for.
+    listed_at_change: Option<u64>,
     /// "<device id>|<first path>" -> the identity it reported (None = refused).
     identities: HashMap<String, Option<String>>,
     identify_failed_at: HashMap<String, Instant>,
@@ -336,6 +339,7 @@ impl Poller {
             live_cache: None,
             last_live: Vec::new(),
             want_fresh: false,
+            listed_at_change: None,
             identities: HashMap::new(),
             identify_failed_at: HashMap::new(),
             resting: HashMap::new(),
@@ -545,8 +549,15 @@ impl Poller {
             }
         }
         let fresh = std::mem::take(&mut self.want_fresh);
+        self.listed_at_change = usb_watch::changes();
         let listed = self.reader.run("list", LIST_LIMIT, |hid| hid.list()).and_then(|l| l);
         self.take_list(listed, fresh)
+    }
+
+    /// Whether a new list could show a device the last one doesn't. A saved device that is unplugged
+    /// made Windows list every USB device again at every poll.
+    fn list_may_differ(&self) -> bool {
+        self.live_cache.is_none() || may_differ(self.listed_at_change, usb_watch::changes())
     }
 
     /// The new device list with its receivers split. One failed listing says nothing about the
@@ -1036,7 +1047,7 @@ impl Poller {
                     let mut a = self.attempt_read(&route.id, driver, route.profile.as_ref(), &live);
                     // Only re-scan when the device is missing from the cache or its cached path no
                     // longer works; a read error means it's there but didn't answer (asleep).
-                    if (a.status == "no-candidates" || a.status == "stale") && !rescanned {
+                    if (a.status == "stale" || a.status == "no-candidates" && self.list_may_differ()) && !rescanned {
                         live = self.live_devices(true);
                         live_drivers = with_drivers(&live);
                         rescanned = true;
@@ -1165,6 +1176,11 @@ fn name_unknown_cards(store: &mut Store, live: &[LogicalDevice]) {
     }
 }
 
+/// Between two of Windows' change counts; without them ([`usb_watch::changes`] is `None`) nobody knows.
+fn may_differ(listed: Option<u64>, now: Option<u64>) -> bool {
+    listed.is_none() || listed != now
+}
+
 /// poller.js `/ no battery level /`: the device answers but its receiver passes no level on.
 fn gives_no_level(message: &str) -> bool {
     message.contains(" no battery level ")
@@ -1196,6 +1212,13 @@ pub fn is_claimed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unplugged_card_asks_for_a_new_list_only_after_a_change() {
+        assert!(!may_differ(Some(3), Some(3)));
+        assert!(may_differ(Some(3), Some(4)));
+        assert!(may_differ(None, None) && may_differ(None, Some(1)) && may_differ(Some(1), None));
+    }
 
     #[test]
     fn away_and_napping_like_poller_js() {

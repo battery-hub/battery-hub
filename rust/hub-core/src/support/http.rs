@@ -106,6 +106,8 @@ mod imp {
     use super::{Owned, Response, TIMED_OUT};
 
     const ERROR_WINHTTP_TIMEOUT: u32 = 12002;
+    /// Far above any answer asked for here (lists and texts; updates don't come this way).
+    const MAX_BODY: usize = 16 * 1024 * 1024;
     const AGENT: &str = "Battery-Hub";
 
     /// A WinHTTP handle, closed when dropped (request, then connection, then session, as they
@@ -251,6 +253,9 @@ mod imp {
             unsafe { WinHttpReadData(request.0, chunk.as_mut_ptr().cast(), chunk.len() as u32, &mut read) }.map_err(&unreachable)?;
             if read == 0 {
                 break;
+            }
+            if body.len() + read as usize > MAX_BODY {
+                return Err(format!("the answer from {} is too long", req.url));
             }
             body.extend_from_slice(&chunk[..read as usize]);
         }

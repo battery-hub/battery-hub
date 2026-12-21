@@ -527,7 +527,8 @@ impl Store {
 
     /// store.js getPollIntervalSec.
     pub fn poll_interval_sec(&self) -> f64 {
-        self.setting_f64("pollIntervalSec").unwrap_or(60.0)
+        // Anything else than 10 s to a day is a damaged file (1e300 stopped the start).
+        self.setting_f64("pollIntervalSec").filter(|s| s.is_finite()).unwrap_or(60.0).clamp(10.0, 86_400.0)
     }
 }
 
@@ -710,6 +711,10 @@ mod tests {
         assert_eq!(s.setting_str("trayMode"), "list"); // uiV2 migration
         assert!(s.settings().get("accent").is_none());
         assert_eq!(s.poll_interval_sec(), 60.0);
+        for (saved, used) in [(1e300, 86_400.0), (-5.0, 10.0), (0.0, 10.0), (3600.0, 3600.0)] {
+            s.set_settings(json!({ "pollIntervalSec": saved }).as_object().unwrap());
+            assert_eq!(s.poll_interval_sec(), used);
+        }
         let c = s.upsert("1:2:", |c| c.product = Some("Mouse".into()));
         assert_eq!(c.id, "1:2:");
         assert_eq!(s.devices().len(), 1);

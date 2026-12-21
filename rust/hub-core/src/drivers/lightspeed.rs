@@ -11,7 +11,7 @@
 //! everything runs one call at a time on the thread that owns the [`Hid`], so no lock is needed.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -258,6 +258,45 @@ fn scan_receiver(ask: &mut dyn FnMut(u8, u8) -> Res<Vec<u8>>, layout: &Layout) -
 /// JS `cache`: receiver id (| interface when split) -> devices found on it, while it stays plugged in.
 static CACHE: LazyLock<Mutex<HashMap<String, Vec<Found>>>> = LazyLock::new(Default::default);
 
+/// How long a receiver that answered none of the questions isn't asked again: each one takes 0.4 s to
+/// give up on, 2.4 s for its six places, at every new device list. A USB change or a manual Refresh
+/// asks at once.
+const SILENT_FOR: Duration = Duration::from_secs(10 * 60);
+
+static SILENT: LazyLock<Mutex<Silent>> = LazyLock::new(Default::default);
+
+/// Receivers (by their first collection's path) that said nothing the last time.
+#[derive(Default, Clone)]
+struct Silent {
+    until: HashMap<CString, Instant>,
+    /// Asked in this round, and whether anything came back.
+    asked: HashMap<CString, bool>,
+}
+
+impl Silent {
+    fn ask(&mut self, receiver: &LogicalDevice, fresh: bool, now: Instant, ask: impl FnOnce() -> Res<Vec<u8>>) -> Res<Vec<u8>> {
+        let key = receiver.channels.first().map(|c| c.path.clone()).unwrap_or_default();
+        if !fresh && self.until.get(&key).is_some_and(|until| now < *until) {
+            return Err("timeout waiting for register reply".into());
+        }
+        let answer = ask();
+        let heard = !matches!(&answer, Err(e) if e.starts_with("timeout"));
+        *self.asked.entry(key).or_default() |= heard;
+        answer
+    }
+
+    /// The round is over: who said nothing is left alone for a while.
+    fn settle(&mut self, now: Instant) {
+        for (key, heard) in self.asked.drain() {
+            if heard {
+                self.until.remove(&key);
+            } else {
+                self.until.insert(key, now + SILENT_FOR);
+            }
+        }
+    }
+}
+
 // HID++ 1.0 long register read of 0xB5: sent as a short report, answered as a long one. The
 // receiver's error answer is short, and Windows hands short and long reports to separate
 // collections, so both are read.
@@ -326,8 +365,11 @@ fn real_ask(hid: &mut Hid, parent: &LogicalDevice, sub: u8, p1: u8) -> Res<Vec<u
 pub fn expand_receivers(hid: &mut Hid, devices: Vec<LogicalDevice>, fresh: bool) -> Vec<LogicalDevice> {
     // Not locked while the receivers are asked: one that never answers would keep it (reader.rs).
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let out = expand(&mut cache, devices, fresh, &mut |parent, sub, p1| real_ask(hid, parent, sub, p1));
+    let mut silent = SILENT.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let out = expand(&mut cache, devices, fresh, &mut |parent, sub, p1| silent.ask(parent, fresh, Instant::now(), || real_ask(hid, parent, sub, p1)));
+    silent.settle(Instant::now());
     *CACHE.lock().unwrap_or_else(PoisonError::into_inner) = cache;
+    *SILENT.lock().unwrap_or_else(PoisonError::into_inner) = silent;
     out
 }
 
