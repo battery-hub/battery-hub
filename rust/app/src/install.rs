@@ -142,8 +142,8 @@ fn copy_settings(data_root: &Path, replacing: bool, dry_run: bool) {
             return;
         }
     }
-    match std::fs::copy(&from, &to) {
-        Ok(_) => say(&format!("copied the Electron app's settings{}", if newer { " (newer than the Rust app's, which are kept beside them)" } else { "" })),
+    match hub_core::store::import_file(&from, &to) {
+        Ok(()) => say(&format!("copied the Electron app's settings{}", if newer { " (newer than the Rust app's, which are kept beside them)" } else { "" })),
         Err(e) => say(&format!("couldn't copy the Electron app's settings: {e}")),
     }
 }

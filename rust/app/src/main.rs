@@ -29,7 +29,7 @@ use hub_core::notifier::{now_ms, stale_days_of, Alert, Notifier};
 use hub_core::poller::{self, Command, WindowsSource};
 use hub_core::sources::{MchoseHeadsets, SystemWindows};
 use hub_core::system::UsbWatch;
-use hub_core::store::Store;
+use hub_core::store::{self, Recovered, Store};
 use hub_core::{drivers, LogicalDevice};
 use serde_json::{json, Map, Value};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
@@ -848,23 +848,46 @@ fn window_toggle_maximize(window: tauri::WebviewWindow) {
 
 // ---- start ----
 
-fn data_dir(app: &AppHandle) -> PathBuf {
-    let roaming = app.path().data_dir().unwrap_or_else(|_| std::env::temp_dir());
-    let dir = roaming.join(DATA_DIR);
+fn roaming(app: &AppHandle) -> PathBuf {
+    app.path().data_dir().unwrap_or_else(|_| std::env::temp_dir())
+}
+
+/// battery-hub.log, in the settings folder (made here if it is new).
+fn log_file(app: &AppHandle) -> PathBuf {
+    let dir = roaming(app).join(DATA_DIR);
     let _ = std::fs::create_dir_all(&dir);
+    dir.join("battery-hub.log")
+}
+
+fn data_dir(app: &AppHandle) -> PathBuf {
+    let roaming = roaming(app);
+    let dir = roaming.join(DATA_DIR);
     // First start: take over the Electron app's devices, names, alert levels and history.
     let file = dir.join("battery-hub.json");
     let electron = roaming.join(ELECTRON_DIR).join("battery-hub.json");
     if !file.exists() && electron.exists() {
-        let _ = std::fs::copy(&electron, &file);
+        if let Err(e) = store::import_file(&electron, &file) {
+            applog::error(&format!("the Electron app's settings weren't taken over: {e}"));
+        }
     }
     dir
 }
 
+/// Says that the settings file couldn't be used, and what is used instead.
+fn tell_recovered(app: &AppHandle, what: Recovered) {
+    let (title, body) = match what {
+        Recovered::FromBackup => ("Settings restored", "The settings file was damaged, so Battery Hub went back to its last good copy."),
+        Recovered::Empty => ("Settings start over", "The settings file was damaged and there was no good copy. Your devices need to be added again."),
+    };
+    applog::error(&format!("settings file not used: {what:?}"));
+    post(app, &Alert { title: title.into(), body: body.into(), icon: "app" });
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
+    hub_core::log::set_sink(applog::line);
+    applog::init(log_file(&handle));
     let dir = data_dir(&handle);
-    applog::init(dir.join("battery-hub.log"));
     if let Err(e) = toast::init(&dir) {
         applog::error(&format!("toast setup failed: {e}"));
     }
@@ -877,7 +900,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     applog::info(&format!("app ready (v{}, Rust)", env!("CARGO_PKG_VERSION")));
 
-    let store = Arc::new(Mutex::new(Store::open(&dir.join("battery-hub.json"))));
+    let store = Store::open(&dir.join("battery-hub.json"));
+    let recovered = store.recovered();
+    let store = Arc::new(Mutex::new(store));
     let (tray_mode, show_type, sort_mode, language, tray_enabled, start_minimized, login) = {
         let s = store.lock().unwrap();
         (
@@ -905,6 +930,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         free_window_at: Mutex::new(None),
         usb_watch: Mutex::new(None),
     });
+    if let Some(what) = recovered {
+        tell_recovered(&handle, what);
+    }
     // tray.js watchTaskbarTheme: dark-ink pictures on a light taskbar (#377).
     app.state::<Shared>().tray.lock().unwrap().set_light_taskbar(&handle, taskbar::light());
     // main.js seedTray (upgrade-electron 4b74364): the tray starts on the readings the last run saved,

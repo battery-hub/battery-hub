@@ -22,6 +22,7 @@ pub mod hid;
 pub mod history;
 pub mod icons;
 pub mod identity;
+pub mod log;
 pub mod monitor;
 pub mod notifier;
 pub mod poller;

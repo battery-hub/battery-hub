@@ -2,11 +2,18 @@
 //! file (`{ devices: { id: card }, settings: {...}, uiV2: true }`), so the Rust app can take over a
 //! user's devices, names, alert levels and history. Port of src/main/store.js.
 //!
-//! Kept in memory and written only when something changed (atomically: a temp file, then a
-//! rename). Callers get copies, so changing what they got never changes the store behind its back.
+//! Kept in memory and written only when something changed (atomically: a temp file, flushed to the
+//! disk, then a rename). Callers get copies, so changing what they got never changes the store
+//! behind its back.
+//!
+//! Only a missing file starts empty. One that is there but can't be read or parsed is never written
+//! over: it is set aside as `<name>.corrupt-<ms>`, and the last good copy (`<name>.bak`, refreshed at
+//! each start and once a day) is used instead. [`Store::recovered`] says so, for the app to tell.
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
@@ -43,8 +50,101 @@ pub fn default_settings() -> Map<String, Value> {
     }
 }
 
+/// How many times, and how far apart, a file that is there but can't be read is tried again (a virus
+/// scanner or a backup program can hold it for a moment).
+const READ_TRIES: u32 = 6;
+const READ_GAP: Duration = Duration::from_millis(250);
+/// How old the last good copy may get while the app runs.
+const BACKUP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// What [`Store::open`] did about a settings file it couldn't use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovered {
+    /// The last good copy is in use.
+    FromBackup,
+    /// There was no good copy: everything starts over.
+    Empty,
+}
+
+/// A settings file that couldn't be used.
+enum Unusable {
+    Missing,
+    /// It is there, but reading it kept failing.
+    Unreadable(io::Error),
+    /// It was read, but it isn't a settings file (cut off, zeros after a power loss, ...).
+    Damaged(String),
+}
+
+/// The settings object in `path`.
+fn read_root(path: &Path, tries: u32) -> Result<Map<String, Value>, Unusable> {
+    let mut tried = 0;
+    let bytes = loop {
+        match fs::read(path) {
+            Ok(b) => break b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Unusable::Missing),
+            Err(e) => {
+                tried += 1;
+                if tried >= tries {
+                    return Err(Unusable::Unreadable(e));
+                }
+                std::thread::sleep(READ_GAP);
+            }
+        }
+    };
+    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    match serde_json::from_slice(text) {
+        Ok(Value::Object(m)) => Ok(m),
+        Ok(_) => Err(Unusable::Damaged("not a settings object".into())),
+        Err(e) => Err(Unusable::Damaged(e.to_string())),
+    }
+}
+
+/// `path` with `suffix` after its whole name ("battery-hub.json" -> "battery-hub.json.bak").
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// Write `bytes` to `path` so that it holds either the old contents or all of the new, also after a
+/// power loss: a temp file, flushed to the disk, then a rename over it.
+fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = beside(path, ".tmp");
+    let written = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// Copy the settings file `from` to `to` (the Electron app's into the Rust app's folder): only a
+/// whole, readable one, and never half of it.
+pub fn import_file(from: &Path, to: &Path) -> Result<(), String> {
+    match read_root(from, READ_TRIES) {
+        Ok(_) => fs::read(from).and_then(|bytes| write_whole(to, &bytes)).map_err(|e| e.to_string()),
+        Err(Unusable::Missing) => Err("it isn't there".into()),
+        Err(Unusable::Unreadable(e)) => Err(format!("it can't be read: {e}")),
+        Err(Unusable::Damaged(e)) => Err(format!("it is damaged: {e}")),
+    }
+}
+
 pub struct Store {
     path: Option<PathBuf>,
+    /// The file in `path` couldn't be used and is still there: it is set aside before anything is
+    /// written, and nothing is written until that worked.
+    set_aside_first: bool,
+    recovered: Option<Recovered>,
+    /// When the last good copy was made (or tried) by this run.
+    backed_up_at: Option<Instant>,
     /// In the file's order (JS object insertion order).
     devices: Vec<Card>,
     settings: Map<String, Value>,
@@ -53,17 +153,51 @@ pub struct Store {
 }
 
 impl Store {
-    /// Open the store file at `path` (created on the first change). A missing or unreadable
-    /// file starts empty, as electron-store does.
+    /// Open the store file at `path` (created on the first change). A missing file starts empty;
+    /// one that can't be used is kept aside and the last good copy taken (see the module docs).
     pub fn open(path: &Path) -> Self {
-        let text = fs::read_to_string(path).unwrap_or_default();
-        let root: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        let mut store = Store::from_value(root);
+        let name = path.display();
+        let (root, unusable) = match read_root(path, READ_TRIES) {
+            Ok(root) => (Some(root), false),
+            Err(Unusable::Missing) => (None, false),
+            Err(Unusable::Unreadable(e)) => {
+                crate::log::error(&format!("settings: {name} can't be read: {e}"));
+                (None, true)
+            }
+            Err(Unusable::Damaged(e)) => {
+                crate::log::error(&format!("settings: {name} is damaged: {e}"));
+                (None, true)
+            }
+        };
+        let good = root.is_some();
+        let backup = if unusable { read_root(&beside(path, ".bak"), READ_TRIES).ok() } else { None };
+        let recovered = unusable.then_some(if backup.is_some() { Recovered::FromBackup } else { Recovered::Empty });
+        let mut store = Store::from_value(root.or(backup).map(Value::Object).unwrap_or(Value::Null));
         store.path = Some(path.to_path_buf());
-        if store.migrate_ui_v2() {
+        store.recovered = recovered;
+        store.set_aside_first = unusable;
+        if good {
+            store.back_up();
+        }
+        if store.migrate_ui_v2() || unusable {
             store.save();
         }
         store
+    }
+
+    /// Whether [`Store::open`] couldn't use the settings file, and what it used instead.
+    pub fn recovered(&self) -> Option<Recovered> {
+        self.recovered
+    }
+
+    /// Keep the file as it is now as the last good copy.
+    fn back_up(&mut self) {
+        let Some(path) = &self.path else { return };
+        self.backed_up_at = Some(Instant::now());
+        let copied = read_root(path, 1).is_ok().then(|| fs::read(path).and_then(|bytes| write_whole(&beside(path, ".bak"), &bytes)));
+        if let Some(Err(e)) = copied {
+            crate::log::error(&format!("settings: no backup copy: {e}"));
+        }
     }
 
     /// A store that never touches the disk (tests).
@@ -95,7 +229,7 @@ impl Store {
             Some(Value::Object(m)) => m,
             _ => default_settings(),
         };
-        Store { path: None, devices, settings, rest }
+        Store { path: None, set_aside_first: false, recovered: None, backed_up_at: None, devices, settings, rest }
     }
 
     /// Settings written before the redesign hold the old defaults; move those to the new ones
@@ -121,19 +255,28 @@ impl Store {
         Value::Object(root)
     }
 
-    fn save(&self) {
-        let Some(path) = &self.path else { return };
+    fn save(&mut self) {
+        let Some(path) = self.path.clone() else { return };
         let text = match serde_json::to_string_pretty(&self.to_value()) {
             Ok(t) => t,
-            Err(_) => return,
+            Err(e) => return crate::log::error(&format!("settings: not saved: {e}")),
         };
-        if let Some(dir) = path.parent() {
-            let _ = fs::create_dir_all(dir);
+        if self.set_aside_first {
+            let kept = beside(&path, &format!(".corrupt-{}", crate::notifier::now_ms()));
+            match fs::rename(&path, &kept) {
+                Ok(()) => crate::log::info(&format!("settings: the file that couldn't be used is kept as {}", kept.display())),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                // Still held by another program: try again at the next change, and write nothing now.
+                Err(e) => return crate::log::error(&format!("settings: not saved, the old file can't be set aside: {e}")),
+            }
+            self.set_aside_first = false;
+        } else if self.backed_up_at.is_some_and(|at| at.elapsed() >= BACKUP_EVERY) {
+            self.back_up();
         }
-        let tmp = path.with_extension("json.tmp");
-        if fs::write(&tmp, text).is_ok() && fs::rename(&tmp, path).is_err() {
-            let _ = fs::remove_file(&tmp);
+        if let Err(e) = write_whole(&path, text.as_bytes()) {
+            crate::log::error(&format!("settings: not saved: {e}"));
         }
+        self.backed_up_at.get_or_insert_with(Instant::now);
     }
 
     // ---- devices ----
@@ -296,6 +439,108 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder of its own under the temp folder, removed at the end.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("battery-hub-store-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+        fn file(&self) -> PathBuf {
+            self.0.join("battery-hub.json")
+        }
+        /// The files set aside, by content.
+        fn set_aside(&self) -> Vec<Vec<u8>> {
+            let mut found: Vec<PathBuf> = fs::read_dir(&self.0).unwrap().map(|e| e.unwrap().path()).collect();
+            found.retain(|p| p.file_name().unwrap().to_string_lossy().starts_with("battery-hub.json.corrupt-"));
+            found.iter().map(|p| fs::read(p).unwrap()).collect()
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const GOOD: &str = r#"{"devices":{"1:2:":{"id":"1:2:","customName":"Mine"}},"settings":{"notifyThreshold":35},"uiV2":true}"#;
+
+    #[test]
+    fn a_missing_file_starts_empty_and_a_good_one_gets_a_backup() {
+        let dir = TempDir::new("missing");
+        let mut s = Store::open(&dir.file());
+        assert_eq!(s.recovered(), None);
+        assert!(s.devices().is_empty());
+        s.upsert("1:2:", |c| c.custom_name = Some("Mine".into()));
+        let s = Store::open(&dir.file());
+        assert_eq!(s.get("1:2:").unwrap().custom_name.as_deref(), Some("Mine"));
+        assert_eq!(fs::read(beside(&dir.file(), ".bak")).unwrap(), fs::read(dir.file()).unwrap());
+        assert!(dir.set_aside().is_empty());
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_and_the_backup_is_used() {
+        // cut off, zeros after a power loss, empty, and not an object
+        for (i, bad) in [&GOOD.as_bytes()[..60], &[0u8; 200], b"", b"[]"].into_iter().enumerate() {
+            let dir = TempDir::new(&format!("damaged-{i}"));
+            fs::write(dir.file(), GOOD).unwrap();
+            drop(Store::open(&dir.file()));
+            fs::write(dir.file(), bad).unwrap();
+            let s = Store::open(&dir.file());
+            assert_eq!(s.recovered(), Some(Recovered::FromBackup));
+            assert_eq!(s.get("1:2:").unwrap().custom_name.as_deref(), Some("Mine"));
+            assert_eq!(s.setting_f64("notifyThreshold"), Some(35.0));
+            assert_eq!(dir.set_aside(), [bad.to_vec()], "the damaged file is kept as it was");
+            // and the next start is an ordinary one
+            assert_eq!(Store::open(&dir.file()).recovered(), None);
+            assert_eq!(Store::open(&dir.file()).get("1:2:").unwrap().custom_name.as_deref(), Some("Mine"));
+        }
+    }
+
+    #[test]
+    fn with_no_backup_a_damaged_file_starts_empty_but_is_still_kept() {
+        let dir = TempDir::new("no-backup");
+        fs::write(dir.file(), "{oops").unwrap();
+        let s = Store::open(&dir.file());
+        assert_eq!(s.recovered(), Some(Recovered::Empty));
+        assert!(s.devices().is_empty());
+        assert_eq!(dir.set_aside(), [b"{oops".to_vec()]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_holds_is_never_written_over() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new("held");
+        fs::write(dir.file(), GOOD).unwrap();
+        drop(Store::open(&dir.file()));
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(dir.file()).unwrap();
+        let mut s = Store::open(&dir.file());
+        assert_eq!(s.recovered(), Some(Recovered::FromBackup));
+        s.upsert("3:4:", |_| {}); // can't be saved yet
+        drop(held);
+        assert_eq!(fs::read_to_string(dir.file()).unwrap(), GOOD, "left alone while it was held");
+        s.upsert("5:6:", |_| {});
+        assert_eq!(dir.set_aside(), [GOOD.as_bytes().to_vec()]);
+        assert_eq!(Store::open(&dir.file()).devices().len(), 3);
+    }
+
+    #[test]
+    fn an_import_takes_only_a_whole_file() {
+        let dir = TempDir::new("import");
+        let (from, to) = (dir.0.join("electron.json"), dir.0.join("new").join("battery-hub.json"));
+        assert!(import_file(&from, &to).is_err());
+        fs::write(&from, &GOOD[..50]).unwrap();
+        assert!(import_file(&from, &to).unwrap_err().contains("damaged"));
+        assert!(!to.exists());
+        fs::write(&from, GOOD).unwrap();
+        import_file(&from, &to).unwrap();
+        assert_eq!(fs::read_to_string(&to).unwrap(), GOOD);
+    }
 
     #[test]
     fn defaults_migration_and_upsert() {
