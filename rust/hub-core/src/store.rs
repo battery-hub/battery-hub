@@ -586,7 +586,7 @@ mod tests {
             s.upsert("1:2:", |c| {
                 c.last_reading = Some(crate::Reading::new(level, false).with_voltage(3700 + at as u32));
                 c.last_reading_at = Some(at as f64);
-                c.history.push(crate::card::HistPoint { t: at, c: level.into(), ch: 0 });
+                c.history.push(crate::card::HistPoint { t: at, c: level.into(), ch: 0, off: 0 });
             });
         };
         let saved_at = || Store::from_value(Value::Object(read_root(&dir.file(), 1).ok().unwrap())).get("1:2:").unwrap().last_reading_at;

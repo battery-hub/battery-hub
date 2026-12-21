@@ -105,6 +105,13 @@ impl<S: Session> Reader<S> {
         self.holds.get(key).is_some_and(|h| !h.ended.load(Ordering::SeqCst) || Instant::now() < h.until)
     }
 
+    /// As if `key` had got a worker stuck.
+    #[cfg(test)]
+    pub fn hold_for_test(&mut self, key: &str) {
+        let hold = Hold { ended: Arc::default(), until: Instant::now() + HOLD_MAX, times: 1 };
+        self.holds.insert(key.to_string(), hold);
+    }
+
     /// Ask every device again whose stuck call has come back (a manual Refresh, a USB change).
     pub fn release_holds(&mut self) {
         for h in self.holds.values_mut() {

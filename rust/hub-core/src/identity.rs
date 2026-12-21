@@ -277,7 +277,7 @@ mod tests {
         let mut b = Card::new("1356:3302:");
         b.identity = Some("mac:143a9ae2ea5c".into());
         b.custom_name = Some("Pad".into());
-        a.history = vec![crate::card::HistPoint { t: 1, c: 1, ch: 0 }];
+        a.history = vec![crate::card::HistPoint { t: 1, c: 1, ch: 0, off: 0 }];
         let plans = plan_merges(&[a, b]);
         assert_eq!(plans, vec![("1356:3302:".to_string(), vec!["1356:3302:143a9ae2ea5c".to_string()])]);
     }

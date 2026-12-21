@@ -40,7 +40,7 @@ pub fn alert_stale(name: &str, days: i64) -> Alert {
     Alert {
         title: "Old reading".into(),
         body: format!(
-            "{name}: last reading {days} {} ago. Connect it in a way Battery Hub can read, like Bluetooth, to update it.",
+            "{name}: last reading {days} {} ago. The next one comes when Battery Hub can read it again.",
             if days == 1 { "day" } else { "days" }
         ),
         icon: "app",
@@ -140,16 +140,13 @@ impl Notifier {
             out.push(alert_charging(&name, cap));
         }
         // Full while still on its charger, or taken off it nearly full: once, until it has been used.
-        // One that is already full when the app starts stays quiet.
-        let full = cap == 100 && charging;
+        // One that is already full when the app starts, or when it is put on its charger, stays quiet.
         if cap < CHARGED_FROM {
             self.told_full.remove(&card.id);
-        } else if was == Some(true) && (full || !charging) {
-            if self.told_full.insert(card.id.clone()) && s_bool("notifyCharged") {
-                out.push(alert_charged(&name, cap));
-            }
-        } else if was.is_none() && full {
-            self.told_full.insert(card.id.clone());
+        }
+        let full = if charging { cap >= 100 } else { was == Some(true) && cap >= CHARGED_FROM };
+        if full && self.told_full.insert(card.id.clone()) && was == Some(true) && s_bool("notifyCharged") {
+            out.push(alert_charged(&name, cap));
         }
         self.was_charging.insert(card.id.clone(), charging);
         out
@@ -232,6 +229,10 @@ mod tests {
         n = Notifier::since(0);
         let mut told = |cap, charging| !n.check(&card(cap, charging), &s, 0).is_empty();
         assert!(!told(100, true) && !told(100, true) && !told(100, false));
+        // or when it is put on its charger
+        n = Notifier::since(0);
+        let mut told = |cap, charging| !n.check(&card(cap, charging), &s, 0).is_empty();
+        assert!(!told(100, false) && !told(100, true) && !told(100, true) && !told(100, false));
     }
 
     #[test]

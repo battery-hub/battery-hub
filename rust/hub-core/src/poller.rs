@@ -49,6 +49,9 @@ const IDENTIFY_LIMIT: Duration = Duration::from_secs(4);
 const LIST_LIMIT: Duration = Duration::from_secs(20);
 /// hid-client.js `capture`: more than the 30 s scan and its setup.
 const JOB_LIMIT: Duration = Duration::from_secs(45);
+/// poller.js UNKNOWN_GAP_MS: a first reading this long after the last history point says the device may
+/// have been off meanwhile.
+const UNKNOWN_GAP_MS: i64 = 30 * 60 * 1000;
 /// A device that doesn't answer is waited for in vain on every poll, and the other cards wait with
 /// it. One that took this long not to answer is asked again only after [`REST_FACTOR`] times as
 /// long, [`REST_MAX`] at most (under the usual minute between polls, so only shorter intervals skip
@@ -301,6 +304,12 @@ pub struct Poller {
     identify_failed_at: HashMap<String, Instant>,
     /// Card id -> when a device that took long not to answer is asked again ([`rest_after`]).
     resting: HashMap<String, Instant>,
+    /// Whether Windows gave the last device list it was asked for.
+    usb_listed: bool,
+    /// Cards read since the app started, and cards that were off or gone and are back without a
+    /// reading yet (a headset says it is on before it says its level): their next history point says so.
+    read_this_run: HashSet<String>,
+    was_away: HashSet<String>,
     /// Headsets on their USB cable (the MCHOSE V9 Turbo+ says so).
     headset_on_cable: HashSet<String>,
     /// The cards updated by the poll in progress, for its reply.
@@ -343,6 +352,9 @@ impl Poller {
             identities: HashMap::new(),
             identify_failed_at: HashMap::new(),
             resting: HashMap::new(),
+            usb_listed: true,
+            read_this_run: HashSet::new(),
+            was_away: HashSet::new(),
             headset_on_cable: HashSet::new(),
             collected: None,
             saw_pending: false,
@@ -360,8 +372,16 @@ impl Poller {
     }
 
     /// Changes a card that is still there; `None` when the user removed it while it was read.
-    fn update(&self, id: &str, patch: impl FnOnce(&mut Card)) -> Option<Card> {
-        self.store.lock().unwrap().update(id, patch)
+    fn update(&mut self, id: &str, patch: impl FnOnce(&mut Card)) -> Option<Card> {
+        let mut was = None;
+        let card = self.store.lock().unwrap().update(id, |c| {
+            was = c.online;
+            patch(c);
+        });
+        if was == Some(false) && card.as_ref().is_some_and(|c| c.online == Some(true)) {
+            self.was_away.insert(id.to_string());
+        }
+        card
     }
 
     fn update_and_emit(&mut self, id: &str, patch: impl FnOnce(&mut Card)) {
@@ -563,6 +583,7 @@ impl Poller {
     /// The new device list with its receivers split. One failed listing says nothing about the
     /// devices: the last list stands, and the next poll asks again.
     fn take_list(&mut self, listed: Res<Vec<LogicalDevice>>, fresh: bool) -> Vec<LogicalDevice> {
+        self.usb_listed = listed.is_ok();
         let list = match listed {
             Ok(l) => l,
             Err(e) => {
@@ -638,7 +659,13 @@ impl Poller {
             Some(c) => c,
             None => self.infer_charging(id, reading.capacity, now),
         };
-        let history = self.card(id).map(|c| c.history).unwrap_or_default();
+        let Some(before) = self.card(id) else { return };
+        // Off or gone since the last point. While Battery Hub itself wasn't running nobody knows, so a
+        // long gap before the first reading of a run counts the same.
+        let first = self.read_this_run.insert(id.to_string());
+        let gap = before.history.last().is_some_and(|last| now - last.t > UNKNOWN_GAP_MS);
+        let away = before.online == Some(false) || self.was_away.contains(id) || first && gap;
+        let history = push_history(&before.history, reading.capacity, charging, now, away);
         let card = self.update(id, |c| {
             c.last_reading = Some(Reading { charging: Some(charging), ..reading });
             c.last_reading_at = Some(now as f64);
@@ -646,8 +673,9 @@ impl Poller {
             c.last_error = None;
             c.failed_reads = 0;
             c.online = Some(true);
-            c.history = push_history(&history, reading.capacity, charging, now);
+            c.history = history;
         });
+        self.was_away.remove(id);
         if let Some(card) = card.filter(|_| notify) {
             self.emit(&card);
         }
@@ -943,7 +971,9 @@ impl Poller {
 
     fn poll_all_devices(&mut self, only: Option<&[String]>, system_scan: &mut Option<JoinHandle<()>>) {
         let mut live = self.live_devices(false);
-        self.reconcile(&live);
+        if self.usb_listed {
+            self.reconcile(&live);
+        }
         name_unknown_cards(&mut self.store.lock().unwrap(), &live);
         let saved = self.cards();
         let system_ids = |c: &Card| routes_of(c).iter().any(|r| identity::is_windows_route(&r.id));
@@ -1028,6 +1058,8 @@ impl Poller {
 
             // Try each connection, best first, until one answers.
             let mut result: Option<Attempt> = None;
+            // Windows not listing USB devices says nothing about where this one is.
+            let mut unknown = false;
             for route in &routes {
                 let attempt = if identity::is_windows_route(&route.id) {
                     if let Some(t) = system_scan.take() {
@@ -1053,6 +1085,10 @@ impl Poller {
                         rescanned = true;
                         a = self.attempt_read(&route.id, driver, route.profile.as_ref(), &live);
                     }
+                    if !self.usb_listed && matches!(a.status, "stale" | "no-candidates") {
+                        unknown = true;
+                        continue;
+                    }
                     // A card the table reader reads gets the type its entry knows (issue #499: a
                     // keyboard on a "2.4G" dongle showed the plug icon); a type already set, or an
                     // icon picked by hand, still wins.
@@ -1077,6 +1113,9 @@ impl Poller {
                 };
             }
             let Some(result) = result else { continue };
+            if unknown && !matches!(result.status, "ok" | "pending") {
+                continue; // it keeps what it shows
+            }
 
             if result.status == "pending" {
                 self.saw_pending = true;
@@ -1291,6 +1330,46 @@ mod tests {
             assert!(p.live_cache.is_none(), "asked again on the next poll");
             assert!(std::mem::take(&mut p.want_fresh), "and still a fresh one");
         }
+    }
+
+    /// A poller over these cards, without devices of its own.
+    fn poller_with(cards: serde_json::Value, windows: Arc<dyn WindowsSource>) -> Poller {
+        let (tx, _rx) = mpsc::channel();
+        let store = Arc::new(Mutex::new(Store::in_memory(serde_json::json!({ "uiV2": true, "devices": cards }))));
+        Poller::new(store, windows, Box::new(NoHeadsets), Box::new(|_| {}), Box::new(|_| {}), tx)
+    }
+
+    #[test]
+    fn history_says_when_the_device_was_off_since_the_last_point() {
+        let (min, now) = (60_000, now_ms());
+        let card = |id: &str, ago: i64| serde_json::json!({ "id": id, "online": true, "lastReadingAt": now - ago, "history": [{ "t": now - ago, "c": 90, "ch": 0 }] });
+        let mut p = poller_with(serde_json::json!({ "a": card("a", 40 * min), "b": card("b", 25 * min), "new": { "id": "new", "online": false } }), Arc::new(NoWindows));
+        let read = |p: &mut Poller, id: &str, level: u8| {
+            p.commit_reading(id, Reading::new(level, false), true, false);
+            p.card(id).unwrap().history.iter().map(|h| h.off).collect::<Vec<_>>()
+        };
+        assert_eq!(read(&mut p, "new", 80), [0], "never the first point");
+        assert_eq!(read(&mut p, "a", 80), [0, 1], "nobody knows about the time before this start");
+        assert_eq!(read(&mut p, "b", 80), [0, 0], "too short a gap");
+        // The headset says it is on before it says its level.
+        p.on_headset_status("b", "off");
+        p.on_headset_status("b", "connected");
+        assert_eq!(p.card("b").unwrap().online, Some(true));
+        assert_eq!(read(&mut p, "b", 70), [0, 0, 1]);
+        assert_eq!(read(&mut p, "b", 60), [0, 0, 1, 0], "only once");
+    }
+
+    #[test]
+    fn without_a_usb_list_windows_cards_are_read_and_usb_cards_keep_what_they_show() {
+        let pad = WinDevice { id: "bt:A".into(), name: "Pad".into(), kind: "bluetooth".into(), capacity: Some(60), connected: true, device_type: None, charging: None };
+        let mouse = serde_json::json!({ "id": "1:2:", "driverId": "hidpp", "online": true, "lastReading": { "capacity": 50, "charging": false }, "lastReadingAt": 5 });
+        let mut p = poller_with(serde_json::json!({ "1:2:": mouse, "bt:A": { "id": "bt:A" } }), Arc::new(SomeWindows(vec![pad])));
+        p.reader.hold_for_test("list");
+        let before = p.card("1:2:").unwrap();
+        p.poll_all_devices(None, &mut None);
+        assert!(!p.usb_listed);
+        assert_eq!(p.card("1:2:").unwrap(), before);
+        assert_eq!(p.card("bt:A").unwrap().last_reading.unwrap().capacity, 60);
     }
 
     #[test]
