@@ -393,6 +393,7 @@ pub(crate) fn shutdown(app: &AppHandle) {
     }
     shared.tray.lock().unwrap().destroy_all(app);
     shared.send(Command::Stop);
+    shared.store.lock().unwrap().flush();
 }
 
 fn quit_app(app: &AppHandle) {
@@ -1000,6 +1001,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             if shared.quitting.load(Ordering::SeqCst) {
                 return;
             }
+            shared.store.lock().unwrap().save_if_due();
             if last_stale.elapsed() >= STALE_CHECK_EVERY {
                 last_stale = Instant::now();
                 check_stale_readings(&h);

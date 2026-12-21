@@ -56,6 +56,22 @@ const READ_TRIES: u32 = 6;
 const READ_GAP: Duration = Duration::from_millis(250);
 /// How old the last good copy may get while the app runs.
 const BACKUP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// A reading that says the same as the one before is written at most this often: the whole file is
+/// written each time, and with the shortest poll interval that was every 10 s, all day.
+const ROUTINE_SAVE_EVERY: Duration = Duration::from_secs(60);
+
+/// Whether two states of a card differ only in what every reading changes: when it was, the
+/// history that goes with it, the exact voltage and the count of failed reads.
+fn routine_change(before: &Card, after: &Card) -> bool {
+    let mut same = after.clone();
+    same.last_reading_at = before.last_reading_at;
+    same.history.clone_from(&before.history);
+    same.failed_reads = before.failed_reads;
+    if let (Some(now), Some(was)) = (&mut same.last_reading, &before.last_reading) {
+        now.voltage_mv = was.voltage_mv;
+    }
+    before.last_reading_at.is_some() && same == *before
+}
 
 /// What [`Store::open`] did about a settings file it couldn't use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +161,11 @@ pub struct Store {
     recovered: Option<Recovered>,
     /// When the last good copy was made (or tried) by this run.
     backed_up_at: Option<Instant>,
+    /// Something changed that isn't in the file yet: readings that said nothing new, or a write that
+    /// failed.
+    unsaved: bool,
+    /// When the file was last written (or tried).
+    saved_at: Option<Instant>,
     /// In the file's order (JS object insertion order).
     devices: Vec<Card>,
     settings: Map<String, Value>,
@@ -229,7 +250,7 @@ impl Store {
             Some(Value::Object(m)) => m,
             _ => default_settings(),
         };
-        Store { path: None, set_aside_first: false, recovered: None, backed_up_at: None, devices, settings, rest }
+        Store { path: None, set_aside_first: false, recovered: None, backed_up_at: None, unsaved: false, saved_at: None, devices, settings, rest }
     }
 
     /// Settings written before the redesign hold the old defaults; move those to the new ones
@@ -255,8 +276,25 @@ impl Store {
         Value::Object(root)
     }
 
+    /// Write what routine readings changed, if the last write was long enough ago. The app also
+    /// calls it on a clock, for the last reading of a device that then stays silent.
+    pub fn save_if_due(&mut self) {
+        if self.unsaved && self.saved_at.is_none_or(|at| at.elapsed() >= ROUTINE_SAVE_EVERY) {
+            self.save();
+        }
+    }
+
+    /// Write anything not written yet (the app is quitting).
+    pub fn flush(&mut self) {
+        if self.unsaved {
+            self.save();
+        }
+    }
+
     fn save(&mut self) {
         let Some(path) = self.path.clone() else { return };
+        self.saved_at = Some(Instant::now());
+        self.unsaved = true; // until it worked
         let text = match serde_json::to_string_pretty(&self.to_value()) {
             Ok(t) => t,
             Err(e) => return crate::log::error(&format!("settings: not saved: {e}")),
@@ -273,8 +311,9 @@ impl Store {
         } else if self.backed_up_at.is_some_and(|at| at.elapsed() >= BACKUP_EVERY) {
             self.back_up();
         }
-        if let Err(e) = write_whole(&path, text.as_bytes()) {
-            crate::log::error(&format!("settings: not saved: {e}"));
+        match write_whole(&path, text.as_bytes()) {
+            Ok(()) => self.unsaved = false,
+            Err(e) => crate::log::error(&format!("settings: not saved: {e}")),
         }
         self.backed_up_at.get_or_insert_with(Instant::now);
     }
@@ -291,7 +330,8 @@ impl Store {
     }
 
     /// store.js upsertDevice: change one card (created if missing) with `patch`; written only
-    /// if something changed. Returns the card after the change.
+    /// if something changed, and later when it is only another reading that says the same. Returns
+    /// the card after the change.
     pub fn upsert(&mut self, id: &str, patch: impl FnOnce(&mut Card)) -> Card {
         let index = self.devices.iter().position(|c| c.id == id);
         let mut next = index.map(|i| self.devices[i].clone()).unwrap_or_else(|| Card::new(id));
@@ -300,8 +340,14 @@ impl Store {
         match index {
             Some(i) if self.devices[i] == next => {}
             Some(i) => {
+                let routine = routine_change(&self.devices[i], &next);
                 self.devices[i] = next.clone();
-                self.save();
+                if routine {
+                    self.unsaved = true;
+                    self.save_if_due();
+                } else {
+                    self.save();
+                }
             }
             None => {
                 self.devices.push(next.clone());
@@ -480,6 +526,43 @@ mod tests {
         assert_eq!(s.get("1:2:").unwrap().custom_name.as_deref(), Some("Mine"));
         assert_eq!(fs::read(beside(&dir.file(), ".bak")).unwrap(), fs::read(dir.file()).unwrap());
         assert!(dir.set_aside().is_empty());
+    }
+
+    #[test]
+    fn readings_that_say_the_same_are_written_once_a_minute_and_at_the_end() {
+        let dir = TempDir::new("routine");
+        let mut s = Store::open(&dir.file());
+        let read = |s: &mut Store, at: i64, level: u8| {
+            s.upsert("1:2:", |c| {
+                c.last_reading = Some(crate::Reading::new(level, false).with_voltage(3700 + at as u32));
+                c.last_reading_at = Some(at as f64);
+                c.history.push(crate::card::HistPoint { t: at, c: level.into(), ch: 0 });
+            });
+        };
+        let saved_at = || Store::from_value(Value::Object(read_root(&dir.file(), 1).ok().unwrap())).get("1:2:").unwrap().last_reading_at;
+        read(&mut s, 1, 50);
+        assert_eq!(saved_at(), Some(1.0), "a new card is written at once");
+        read(&mut s, 2, 50);
+        s.save_if_due();
+        assert_eq!(saved_at(), Some(1.0), "nothing new: not yet");
+        assert_eq!(s.get("1:2:").unwrap().last_reading_at, Some(2.0), "but known");
+        read(&mut s, 3, 49);
+        assert_eq!(saved_at(), Some(3.0), "another level is written at once");
+        read(&mut s, 4, 49);
+        s.saved_at = Instant::now().checked_sub(ROUTINE_SAVE_EVERY);
+        s.save_if_due();
+        assert_eq!(saved_at(), Some(4.0), "a minute later");
+        read(&mut s, 5, 49);
+        s.set_settings(json!({ "notifyThreshold": 30 }).as_object().unwrap());
+        assert_eq!(saved_at(), Some(5.0), "any other save has it too");
+        read(&mut s, 6, 49);
+        s.flush();
+        assert_eq!(saved_at(), Some(6.0), "nothing is lost when the app quits");
+        // away, back, renamed: at once
+        s.upsert("1:2:", |c| c.last_error = Some("mouse is off".into()));
+        assert!(!s.unsaved);
+        s.upsert("1:2:", |c| c.custom_name = Some("Mine".into()));
+        assert!(!s.unsaved);
     }
 
     #[test]
