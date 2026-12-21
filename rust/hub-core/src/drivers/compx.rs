@@ -197,7 +197,7 @@ fn listen(
     while more() {
         if poke && Instant::now() >= next_poke {
             for request in &REQUESTS {
-                if let Err(e) = io.write(path, request) {
+                if let Err(e) = io.write_keeping_handle(path, request) {
                     heard.write_error = Some(e);
                 }
             }

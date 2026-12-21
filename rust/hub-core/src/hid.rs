@@ -195,7 +195,8 @@ impl Hid {
     }
 
     /// session.js write: an output report, `bytes[0]` the report id (0 for unnumbered); a failed
-    /// one drops the handle, since it usually means the device was unplugged. hidapi pads a short
+    /// one drops the handle, since it usually means the device was unplugged; one Windows refused
+    /// for its form ([`refused_form`]) doesn't. hidapi pads a short
     /// write to the collection's report length; a longer one is refused by Windows.
     ///
     /// hidapi waits 1 s for the device to take the report and then gives up without cancelling
@@ -218,7 +219,7 @@ impl Hid {
             if write_left_running(&e) {
                 self.sessions.write_left_running(path);
             }
-            if !keep {
+            if !keep && !refused_form(&e) {
                 self.sessions.drop_handle(path);
             }
             ERR_WRITE.to_string()
@@ -247,8 +248,8 @@ impl Hid {
                 buf.truncate(n);
                 Ok(buf)
             }
-            Err(_) => {
-                if !keep {
+            Err(e) => {
+                if !keep && !refused_form(&e) {
                     self.sessions.drop_handle(path);
                 }
                 Err(ERR_GET_FEATURE.to_string())
@@ -259,8 +260,10 @@ impl Hid {
     /// Send a feature report; `bytes[0]` is the report id. A failure drops the handle.
     pub fn send_feature_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()> {
         let result = self.handle(path)?.send_feature_report(bytes);
-        result.map_err(|_| {
-            self.sessions.drop_handle(path);
+        result.map_err(|e| {
+            if !refused_form(&e) {
+                self.sessions.drop_handle(path);
+            }
             ERR_SEND_FEATURE.to_string()
         })
     }
@@ -320,6 +323,14 @@ fn cannot_open(path: &CStr) -> String {
 /// cancelling it. Any other failure is WriteFile refusing it outright.
 fn write_left_running(e: &HidError) -> bool {
     matches!(e, HidError::HidApiError { message } if message.starts_with("hid_write/WaitForSingleObject"))
+}
+
+/// Whether Windows refused a report for its form: a length or report id this collection doesn't
+/// have (ERROR_INVALID_PARAMETER, ERROR_INVALID_FUNCTION). The device is there and the handle is
+/// good. Dropping it then lost the reports queued on it, and with a read pending it could only be
+/// parked: one more handle open for ever at every poll of a device that takes the second form.
+fn refused_form(e: &HidError) -> bool {
+    matches!(e, HidError::HidApiError { message } if message.contains("(0x00000057)") || message.contains("(0x00000001)"))
 }
 
 /// One open handle, and the I/O that may still be running on it.
@@ -515,6 +526,21 @@ mod tests {
         let refused = HidError::HidApiError { message: "WriteFile: (0x00000057) The parameter is incorrect.".into() };
         assert!(!write_left_running(&refused));
         assert!(!write_left_running(&HidError::HidApiErrorEmpty));
+    }
+
+    #[test]
+    fn only_a_report_refused_for_its_form_keeps_the_handle() {
+        let e = |m: &str| HidError::HidApiError { message: m.into() };
+        assert!(refused_form(&e("WriteFile: (0x00000057) The parameter is incorrect.")));
+        assert!(refused_form(&e("HidD_SetFeature: (0x00000001) Incorrect function.")));
+        for gone in [
+            "WriteFile: (0x0000048F) The device is not connected.",
+            "WriteFile: (0x0000001F) A device attached to the system is not functioning.",
+            "hid_write/WaitForSingleObject: (0x000003E5) Overlapped I/O operation is in progress.",
+        ] {
+            assert!(!refused_form(&e(gone)), "{gone}");
+        }
+        assert!(!refused_form(&HidError::HidApiErrorEmpty));
     }
 
     #[test]

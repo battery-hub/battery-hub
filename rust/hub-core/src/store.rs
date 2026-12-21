@@ -357,6 +357,12 @@ impl Store {
         next
     }
 
+    /// [`upsert`](Self::upsert) for a card that must exist already: one removed meanwhile stays
+    /// removed (`None`) instead of coming back empty.
+    pub fn update(&mut self, id: &str, patch: impl FnOnce(&mut Card)) -> Option<Card> {
+        self.devices.iter().any(|c| c.id == id).then(|| self.upsert(id, patch))
+    }
+
     /// store.js removeDevice.
     pub fn remove(&mut self, id: &str) {
         let before = self.devices.len();
@@ -623,6 +629,17 @@ mod tests {
         fs::write(&from, GOOD).unwrap();
         import_file(&from, &to).unwrap();
         assert_eq!(fs::read_to_string(&to).unwrap(), GOOD);
+    }
+
+    #[test]
+    fn an_update_never_brings_a_removed_card_back() {
+        let dir = TempDir::new("update");
+        let mut s = Store::open(&dir.file());
+        s.upsert("1:2:", |c| c.product = Some("Mouse".into()));
+        assert_eq!(s.update("1:2:", |c| c.failed_reads = 2).unwrap().failed_reads, 2);
+        s.remove("1:2:");
+        assert!(s.update("1:2:", |c| c.online = Some(false)).is_none());
+        assert!(s.devices().is_empty());
     }
 
     #[test]

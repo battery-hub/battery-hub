@@ -91,7 +91,7 @@ fn listen(
     while more(heard) {
         if let Some(request) = request {
             if Instant::now() >= next_poke {
-                if let Err(e) = io.write(path, request) {
+                if let Err(e) = io.write_keeping_handle(path, request) {
                     heard.write_error = Some(e);
                 }
                 next_poke = Instant::now() + Duration::from_millis(REPOKE_MS);

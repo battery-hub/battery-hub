@@ -355,8 +355,15 @@ impl Poller {
         self.store.lock().unwrap().get(id)
     }
 
-    fn upsert(&self, id: &str, patch: impl FnOnce(&mut Card)) -> Card {
-        self.store.lock().unwrap().upsert(id, patch)
+    /// Changes a card that is still there; `None` when the user removed it while it was read.
+    fn update(&self, id: &str, patch: impl FnOnce(&mut Card)) -> Option<Card> {
+        self.store.lock().unwrap().update(id, patch)
+    }
+
+    fn update_and_emit(&mut self, id: &str, patch: impl FnOnce(&mut Card)) {
+        if let Some(card) = self.update(id, patch) {
+            self.emit(&card);
+        }
     }
 
     /// poller.js `isTracked`: a read can take seconds, and the user may remove or hide a device
@@ -603,7 +610,7 @@ impl Poller {
             if let Some(mut r) = card.last_reading {
                 if r.charging == Some(true) {
                     r.charging = Some(false);
-                    self.upsert(id, |c| c.last_reading = Some(r));
+                    self.update(id, |c| c.last_reading = Some(r));
                 }
             }
         }
@@ -621,7 +628,7 @@ impl Poller {
             None => self.infer_charging(id, reading.capacity, now),
         };
         let history = self.card(id).map(|c| c.history).unwrap_or_default();
-        let card = self.upsert(id, |c| {
+        let card = self.update(id, |c| {
             c.last_reading = Some(Reading { charging: Some(charging), ..reading });
             c.last_reading_at = Some(now as f64);
             c.bluetooth = bluetooth;
@@ -630,7 +637,7 @@ impl Poller {
             c.online = Some(true);
             c.history = push_history(&history, reading.capacity, charging, now);
         });
-        if notify {
+        if let Some(card) = card.filter(|_| notify) {
             self.emit(&card);
         }
     }
@@ -641,7 +648,7 @@ impl Poller {
             return;
         }
         self.trend.remove(id);
-        let card = self.upsert(id, |c| {
+        self.update_and_emit(id, |c| {
             match c.last_reading {
                 Some(mut last) => {
                     last.charging = Some(last.capacity < 100);
@@ -654,7 +661,6 @@ impl Poller {
             c.online = Some(true);
             c.failed_reads = 0;
         });
-        self.emit(&card);
     }
 
     /// poller.js `onHeadsetStatus`.
@@ -677,7 +683,7 @@ impl Poller {
             self.clear_guessed_charging(id);
         }
         let was_not_connected = self.card(id).and_then(|c| c.last_error).as_deref() == Some("not connected");
-        let card = self.upsert(id, |c| match state {
+        self.update_and_emit(id, |c| match state {
             "connected" => {
                 c.online = Some(true);
                 if was_not_connected {
@@ -694,7 +700,6 @@ impl Poller {
             }
             _ => c.online = Some(true),
         });
-        self.emit(&card);
     }
 
     /// poller.js `onHeadsetReading`: a level from a headset on its cable is charging unless full.
@@ -846,7 +851,7 @@ impl Poller {
             if let Some(identity) = identity {
                 if self.card(&route.id).is_some() {
                     let identity = identity.clone();
-                    self.upsert(&route.id, |c| c.identity = Some(identity));
+                    self.update(&route.id, |c| c.identity = Some(identity));
                 }
             }
         }
@@ -864,9 +869,10 @@ impl Poller {
             if claimed.contains(&route.id) {
                 continue;
             }
-            let Some(card) = self.cards().into_iter().find(|c| identity_of_card(c).as_deref() == Some(identity.as_str())) else { continue };
+            let same = |c: &Card| identity_of_card(c).as_deref() == Some(identity.as_str()) && identity::same_maker(&c.id, &route.id);
+            let Some(card) = self.cards().into_iter().find(same) else { continue };
             let link = route.clone();
-            self.upsert(&card.id, |c| c.links.push(link));
+            self.update(&card.id, |c| c.links.push(link));
             claimed.insert(route.id);
             changed = true;
         }
@@ -981,11 +987,10 @@ impl Poller {
                 }
                 let dev = self.card(&id).unwrap_or(cfg.clone());
                 if dev.last_reading.is_none() && dev.last_error.is_none() {
-                    let card = self.upsert(&id, |c| {
+                    self.update_and_emit(&id, |c| {
                         c.online = Some(true);
                         c.last_error = Some("waiting for headset update".into());
                     });
-                    self.emit(&card);
                 } else {
                     self.emit(&dev);
                 }
@@ -1022,7 +1027,7 @@ impl Poller {
                     // type the owner picked by hand (customIcon) still wins in the icon.
                     let found_type = self.windows.get(&route.id).and_then(|f| f.device_type);
                     if let Some(t) = found_type.filter(|_| attempt.status == "ok" && cfg.device_type.as_deref().is_none_or(str::is_empty)) {
-                        self.upsert(&id, |c| c.device_type = Some(t.clone()));
+                        self.update(&id, |c| c.device_type = Some(t.clone()));
                         cfg.device_type = Some(t);
                     }
                     attempt
@@ -1043,7 +1048,7 @@ impl Poller {
                     if a.status == "ok" && route.driver_id.as_deref() == Some("tabled") && cfg.device_type.as_deref().is_none_or(str::is_empty) {
                         let kind = live.iter().find(|d| d.id == route.id).and_then(drivers::table::icon_kind);
                         if let Some(kind) = kind {
-                            self.upsert(&id, |c| c.device_type = Some(kind.to_string()));
+                            self.update(&id, |c| c.device_type = Some(kind.to_string()));
                             cfg.device_type = Some(kind.to_string());
                         }
                     }
@@ -1101,23 +1106,21 @@ impl Poller {
                         self.commit_reading(&id, Reading::new(remembered, false), false, bluetooth);
                     }
                 }
-                let card = self.upsert(&id, |c| {
+                self.update_and_emit(&id, |c| {
                     c.last_error = Some("not connected".into());
                     c.online = Some(false);
                 });
-                self.emit(&card);
             } else {
                 let message = result.error.clone().unwrap_or_default();
                 let current = self.card(&id).unwrap_or(cfg.clone());
                 if is_away(&message, current.last_reading_at, now) {
                     // Its receiver or dongle is there but the device isn't: off, or asleep a long while.
                     self.trend.remove(&id);
-                    let card = self.upsert(&id, |c| {
+                    self.update_and_emit(&id, |c| {
                         c.last_error = Some(message.clone());
                         c.online = Some(false);
                         c.failed_reads = 0;
                     });
-                    self.emit(&card);
                 } else if still_away(&current, &message) {
                     self.emit(&current);
                 } else {
@@ -1129,7 +1132,7 @@ impl Poller {
                     if forget {
                         self.trend.remove(&id);
                     }
-                    let card = self.upsert(&id, |c| {
+                    self.update_and_emit(&id, |c| {
                         c.last_error = Some(message.clone());
                         c.online = Some(true);
                         c.failed_reads = failed;
@@ -1138,7 +1141,6 @@ impl Poller {
                             c.last_reading_at = None;
                         }
                     });
-                    self.emit(&card);
                     if is_napping(&message, current.last_reading_at, now) {
                         napping.push(id.clone());
                     }
@@ -1188,7 +1190,7 @@ pub fn is_claimed(
         }
     }
     let identity = identity_of(None, id, serial);
-    identity.is_some_and(|i| cards.iter().any(|c| identity_of_card(c).as_deref() == Some(i.as_str())))
+    identity.is_some_and(|i| cards.iter().any(|c| identity_of_card(c).as_deref() == Some(i.as_str()) && identity::same_maker(&c.id, id)))
 }
 
 #[cfg(test)]

@@ -139,6 +139,8 @@ pub(crate) trait HidIo {
     fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>>;
     fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>>;
     fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize>;
+    /// node-hid's own `dev.write`: a failed one leaves the handle being listened on open.
+    fn write_keeping_handle(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize>;
     fn get_feature_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>>;
     fn send_feature_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()>;
     /// HidD_SetOutputReport (the Electron app ran output-report.ps1 for it).
@@ -157,6 +159,9 @@ impl HidIo for Hid {
     }
     fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
         Hid::write(self, path, bytes)
+    }
+    fn write_keeping_handle(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
+        Hid::write_keeping_handle(self, path, bytes)
     }
     fn get_feature_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>> {
         Hid::get_feature_report(self, path, report_id, length)
@@ -544,9 +549,9 @@ fn read_by_input(io: &mut impl HidIo, channel: &Channel, tenths: bool, two_charg
     let mut off_in_a_row = 0;
     while Instant::now() < deadline {
         if Instant::now() >= next_poke {
-            io.write(path, &STATUS_REQUEST)?;
+            io.write_keeping_handle(path, &STATUS_REQUEST)?;
             if connected == Some(true) || (connected.is_none() && pokes > 0) {
-                io.write(path, &BATTERY_REQUEST)?;
+                io.write_keeping_handle(path, &BATTERY_REQUEST)?;
             }
             pokes += 1;
             next_poke = Instant::now() + REPOKE;
@@ -728,6 +733,10 @@ pub(crate) mod fake {
                 dev.reads.extend(answer(bytes).into_iter().map(Ok));
             }
             Ok(bytes.len())
+        }
+
+        fn write_keeping_handle(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
+            self.write(path, bytes)
         }
 
         fn get_feature_report(&mut self, path: &CStr, _report_id: u8, _length: usize) -> Res<Vec<u8>> {

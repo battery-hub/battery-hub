@@ -189,6 +189,10 @@ impl Source for Windows {
     }
 }
 
+/// SCAN_STALE_MS: a scan older than this says nothing about now. Its levels aren't passed on, and
+/// the watcher that should have made a newer one is replaced. Well above a slow scan.
+const SCAN_STALE: Duration = Duration::from_secs(90);
+
 /// The module's timings; shorter in the tests.
 #[derive(Debug, Clone, Copy)]
 struct Timing {
@@ -197,6 +201,7 @@ struct Timing {
     ble_every: Duration,
     ble_timeout: Duration,
     ble_scan_wait: Duration,
+    scan_stale: Duration,
 }
 
 impl Default for Timing {
@@ -207,6 +212,7 @@ impl Default for Timing {
             ble_every: Duration::from_millis(BLE_EVERY_MS),
             ble_timeout: Duration::from_millis(BLE_TIMEOUT_MS),
             ble_scan_wait: Duration::from_millis(BLE_SCAN_WAIT_MS),
+            scan_stale: SCAN_STALE,
         }
     }
 }
@@ -242,6 +248,8 @@ struct State {
     ble: Vec<(Found, Instant)>,
     /// `watcher`: the thread scanning every 10 s.
     watcher: Option<Worker>,
+    /// `watchingSince`: when it was started.
+    watching_since: Option<Instant>,
     /// `bleTimer`: the thread starting an LE read every 5 minutes.
     ble_timer: Option<Worker>,
     /// `bleOnly`: the MACs the timer reads (`None`: every LE device without a Windows level).
@@ -376,15 +384,24 @@ impl Inner {
 
     fn get_at(&self, id: &str, now: Instant) -> Option<Found> {
         let st = self.lock();
-        if let Some(d) = st.latest.iter().find(|d| d.id == id) {
-            return Some(d.clone());
+        if self.recent(&st, now) {
+            if let Some(d) = st.latest.iter().find(|d| d.id == id) {
+                return Some(d.clone());
+            }
         }
         st.ble.iter().find(|(d, _)| d.id == id).map(|entry| self.ble_now(entry, now))
     }
 
     fn list_at(&self, now: Instant) -> Vec<Found> {
         let st = self.lock();
-        st.latest.iter().cloned().chain(st.ble.iter().map(|entry| self.ble_now(entry, now))).collect()
+        let latest: &[Found] = if self.recent(&st, now) { &st.latest } else { &[] };
+        latest.iter().cloned().chain(st.ble.iter().map(|entry| self.ble_now(entry, now))).collect()
+    }
+
+    /// `recent()`: Windows' own list, only while it is recent (after sleep, or when a scan hangs,
+    /// it isn't). The Bluetooth LE readings have their own age limit ([`ble_now`](Self::ble_now)).
+    fn recent(&self, st: &State, now: Instant) -> bool {
+        st.seen_at.is_some_and(|at| now.saturating_duration_since(at) <= self.timing.scan_stale)
     }
 
     /// `runScript()`: one Windows scan on a thread of its own, given up after 20 s (execFile's
@@ -555,10 +572,10 @@ impl SystemBatteries {
         self.inner.get_at(id, Instant::now())
     }
 
-    /// `hasScanned()`: a Windows scan has come in. Until then the poller shows cards read through
-    /// Windows as pending rather than off.
+    /// `hasScanned()`: a Windows scan has come in lately. Until then the poller leaves cards read
+    /// through Windows as they are, with their last level and its age, rather than off.
     pub fn has_scanned(&self) -> bool {
-        self.inner.lock().seen_at.is_some()
+        self.inner.recent(&self.inner.lock(), Instant::now())
     }
 
     /// `scan()`: one fresh look, for the Add device list. One Windows scan (given up after 20 s),
@@ -630,13 +647,16 @@ impl SystemBatteries {
                 }
             }
         }
-        if st.watcher.as_ref().is_some_and(Worker::alive) {
+        // One that is still there but gave nothing for too long hangs in Windows: replaced too.
+        let silent = st.seen_at.max(st.watching_since).is_some_and(|at| at.elapsed() > inner.timing.scan_stale);
+        if st.watcher.as_ref().is_some_and(Worker::alive) && !silent {
             return;
         }
         if let Some(ended) = st.watcher.take() {
             ended.stop();
         }
         st.watcher = spawn_watcher(inner);
+        st.watching_since = Some(Instant::now());
     }
 
     /// `stopWatching()`: no more Windows scans or LE timer. An LE read already running still
@@ -668,6 +688,20 @@ mod tests {
 
     fn macs(list: &[&str]) -> Vec<String> {
         list.iter().map(|m| m.to_string()).collect()
+    }
+
+    // test/review-1221 'R18: an old Windows scan is not passed on as a reading'
+    #[test]
+    fn an_old_windows_scan_is_not_passed_on_as_a_reading() {
+        let sys = SystemBatteries::with_source(Arc::new(Windows), Timing::default());
+        let now = Instant::now();
+        sys.inner.lock().remember(vec![found("bt:x", 80)]);
+        assert_eq!(sys.inner.get_at("bt:x", now).unwrap().capacity, 80);
+        assert!(sys.has_scanned());
+        let later = now + SCAN_STALE + Duration::from_secs(1);
+        assert!(sys.inner.get_at("bt:x", later).is_none());
+        assert!(sys.inner.list_at(later).is_empty());
+        assert!(!sys.inner.recent(&sys.inner.lock(), later), "the card waits and keeps its last level");
     }
 
     fn wait_until(what: impl Fn() -> bool) -> bool {

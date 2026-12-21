@@ -16,7 +16,29 @@ use crate::LogicalDevice;
 /// address, otherwise `None`.
 pub fn address(text: &str) -> Option<String> {
     let ok = text.len() == 12 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    ok.then(|| format!("mac:{text}"))
+    (ok && !is_placeholder(text)).then(|| format!("mac:{text}"))
+}
+
+/// A serial some makers put on every unit instead of a real one: one digit twelve times over. It
+/// has an address's shape but says nothing about which device it is.
+fn is_placeholder(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.len() == 12 && b.iter().all(|c| *c == b[0])
+}
+
+/// The USB vendor in a card's or device's id, or `None` (Windows' own entries have none).
+fn vendor_of(id: &str) -> Option<&str> {
+    static USB_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+):\d+:").unwrap());
+    USB_ID.captures(id).map(|m| m.get(1).unwrap().as_str())
+}
+
+/// identity.js `sameMaker(a, b)`, by id. False when both name their maker and it isn't the same
+/// one: two such devices are never one, whatever their serials say.
+pub fn same_maker(a: &str, b: &str) -> bool {
+    match (vendor_of(a), vendor_of(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => true,
+    }
 }
 
 /// Receiver id + wireless PID.
@@ -29,7 +51,8 @@ static WINDOWS_ROUTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(bt|ble|x
 /// identity.js `identityOf(device)`. `serial` is the live device's HID serial (JS `serialNumber`),
 /// or `None` for a card, whose serial is the third part of its id.
 pub fn identity_of(identity: Option<&str>, id: &str, serial: Option<&str>) -> Option<String> {
-    if let Some(i) = identity.filter(|s| !s.is_empty()) {
+    // One saved before placeholders were left out counts as none.
+    if let Some(i) = identity.filter(|s| !s.is_empty() && !is_placeholder(s.strip_prefix("mac:").unwrap_or(s))) {
         return Some(i.to_string());
     }
     let id = id.to_lowercase();
@@ -94,8 +117,22 @@ pub fn plan_merges(cards: &[Card]) -> Vec<(String, Vec<String>)> {
     }
     groups
         .into_iter()
-        .filter(|(_, g)| g.len() >= 2)
-        .map(|(_, g)| {
+        .flat_map(|(_, g)| {
+            // Two makers on one address: that address isn't proof of anything, so only cards of
+            // one maker join.
+            let mut makers: Vec<String> = Vec::new();
+            for v in g.iter().filter_map(|c| vendor_of(&c.id)) {
+                if !makers.iter().any(|m| m == v) {
+                    makers.push(v.to_string());
+                }
+            }
+            if makers.len() < 2 {
+                return vec![g];
+            }
+            makers.iter().map(|m| g.iter().filter(|c| vendor_of(&c.id) == Some(m)).cloned().collect()).collect()
+        })
+        .filter(|g: &Vec<Card>| g.len() >= 2)
+        .map(|g| {
             let keep = keeper_of(&g).id.clone();
             let drop = g.iter().filter(|c| c.id != keep).map(|c| c.id.clone()).collect();
             (keep, drop)
@@ -178,6 +215,38 @@ mod tests {
         for id in ["1:2:abc", "audio", "AUDIO:39a5:3ff1", "usb:1"] {
             assert!(!is_windows_route(id), "{id}");
         }
+    }
+
+    fn card_with(id: &str, identity: Option<&str>) -> Card {
+        let mut c = Card::new(id);
+        c.identity = identity.map(str::to_string);
+        c
+    }
+
+    // test/review-1221 'R17: a placeholder serial never makes two devices one'
+    #[test]
+    fn a_placeholder_serial_never_makes_two_devices_one() {
+        for serial in ["000000000000", "ffffffffffff", "111111111111"] {
+            assert_eq!(identity_of(None, &format!("1133:1:{serial}"), None), None, "{serial}");
+            assert_eq!(identity_of(None, "1133:1:x", Some(serial)), None, "{serial}");
+        }
+        // saved by an older version
+        let a = card_with("1133:1:000000000000", Some("mac:000000000000"));
+        let b = card_with("5426:2:000000000000", Some("mac:000000000000"));
+        assert!(plan_merges(&[a, b]).is_empty());
+        assert_eq!(identity_of(None, "1356:3302:d228599c0140", None), Some("mac:d228599c0140".into()));
+    }
+
+    // test/review-1221 'R17: one address on two makers' devices joins neither, one maker's cards still join'
+    #[test]
+    fn one_address_on_two_makers_devices_joins_neither() {
+        let one = card_with("1133:1:d228599c0140", None);
+        let two = card_with("5426:2:d228599c0140", None);
+        let bt = card_with(r"bt:BTHLE\Dev_d228599c0140\8&1", None);
+        assert!(plan_merges(&[one.clone(), two, bt.clone()]).is_empty());
+        assert_eq!(plan_merges(&[one.clone(), bt]).len(), 1, "USB and Bluetooth of one device");
+        assert_eq!(plan_merges(&[one, card_with("1133:9:d228599c0140", None)]).len(), 1);
+        assert!(!same_maker("1133:1:a", "5426:2:a") && same_maker("1133:1:a", "1133:2:b") && same_maker("bt:x", "5426:2:a"));
     }
 
     #[test]
