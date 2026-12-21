@@ -19,7 +19,7 @@ pub fn icon_for(product: &str, driver_id: &str) -> &'static str {
     if driver_id == "playstation" || p.contains("xbox") {
         return "controller";
     }
-    if driver_id == "kysona" || driver_id == "hs6209" || driver_id == "cosmic-byte" || p.contains("mouse") || is_mx_mouse(&p) {
+    if driver_id == "kysona" || driver_id == "hs6209" || driver_id == "cosmic-byte" || driver_id == "beken" || p.contains("mouse") || is_mx_mouse(&p) {
         return "mouse";
     }
     if p.contains("keyboard") {
@@ -95,6 +95,7 @@ mod tests {
     fn icons() {
         assert_eq!(icon_for("DualSense Wireless Controller", "playstation"), "controller");
         assert_eq!(icon_for("VXE NordicMouse 1K Dongle", "kysona"), "mouse");
+        assert_eq!(icon_for("2.4G Wireless Device", "beken"), "mouse");
         assert_eq!(icon_for("MCHOSE V9 Turbo+", "mchose"), "headset");
         // test/tray-kinds 'Razer Barracuda X Chroma' (tabled): a headset by its name
         assert_eq!(icon_for("Razer Barracuda X Chroma", "tabled"), "headset");

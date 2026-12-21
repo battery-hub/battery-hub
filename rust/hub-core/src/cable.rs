@@ -43,8 +43,9 @@ fn explicit(id: &str) -> Option<Family> {
         "373b:11ca" => fam("family:ATK N9 PRO", Some(true), false),
         "373b:1204" => fam("family:ATK N9 Ultra", Some(false), false),
         "373b:1203" => fam("family:ATK N9 Ultra", Some(true), false),
-        // IO Nova SE on its cable (beken.js); its receiver is one of the Xenta ones
-        "1d57:2015" => fam("beken:1d57", Some(true), false),
+        // Xenta/Beken 2.4G receivers, and the IO Nova SE and Attack Shark G3 Pro on their cables (beken.rs)
+        "1d57:fa60" | "1d57:fa61" | "1d57:fa65" => fam("beken:1d57", Some(false), false),
+        "1d57:2015" | "1d57:212c" => fam("beken:1d57", Some(true), false),
         // Cosmic Byte Aether: dongle and cable (cosmic_byte.rs) (upgrade-electron a06eff3)
         "248a:5b4a" => fam("family:Cosmic Byte Aether", Some(false), false),
         "248a:5b49" => fam("family:Cosmic Byte Aether", Some(true), false),
@@ -132,9 +133,10 @@ pub struct CableMember<'a> {
 
 /// cable.js `cableMembers(card, cards, live)`: the connected ids that are this card's device on its
 /// cable: same family, not a route of any card, and this card the only one of its family, so two
-/// devices of one kind are never mixed up. Known cable ids come first.
+/// devices of one kind are never mixed up. Known cable ids come first. A card made from the cable id
+/// itself has none.
 pub fn cable_members<'a>(card: &Card, cards: &[Card], live: &'a [(LogicalDevice, Option<&'static str>)]) -> Vec<CableMember<'a>> {
-    let Some(family) = family_of_card(card) else { return Vec::new() };
+    let Some(family) = family_of_card(card).filter(|f| f.cable != Some(true)) else { return Vec::new() };
     let same_family = cards.iter().filter(|c| !c.hidden && family_of_card(c).is_some_and(|f| f.key == family.key)).count();
     if same_family != 1 {
         return Vec::new();
@@ -210,5 +212,40 @@ mod tests {
         assert!(belongs_to_card(0x3837, 0x6008, "V9 Turbo", None, std::slice::from_ref(&card)));
         let two = vec![card.clone(), { let mut c = card.clone(); c.id = "14391:24586:x".into(); c }];
         assert!(cable_members(&card, &two, &live).is_empty());
+    }
+
+    // test/cable.test.js 'Attack Shark G3 Pro cable 1d57:212c pairs with the Xenta receiver 1d57:fa60'
+    #[test]
+    fn attack_shark_g3_pro_cable_pairs_with_the_xenta_receiver() {
+        let card = |pid: u16| {
+            let mut c = Card::new(&format!("{}:{pid}:", 0x1d57));
+            c.driver_id = Some("beken".into());
+            c
+        };
+        let live_of = |pids: &[u16]| -> Vec<(LogicalDevice, Option<&'static str>)> {
+            pids.iter().map(|&pid| (crate::device::test_device(0x1d57, pid, "", &[]), Some("beken"))).collect()
+        };
+        let members = |of: &Card, cards: &[Card], live: &[(LogicalDevice, Option<&'static str>)]| {
+            cable_members(of, cards, live).iter().map(|m| m.device.product_id).collect::<Vec<_>>()
+        };
+        let belongs = |cards: &[Card]| belongs_to_card(0x1d57, 0x212c, "", Some("beken"), cards);
+        let (receiver, other, wired) = (card(0xfa60), card(0xfa61), card(0x212c));
+        assert_eq!(family_of_card(&receiver), Some(fam("beken:1d57", Some(false), false)));
+        assert_eq!(family_of_card(&wired), Some(fam("beken:1d57", Some(true), false)));
+        let live = live_of(&[0xfa60, 0x212c]);
+        assert_eq!(members(&receiver, &[receiver.clone()], &live), [0x212c]);
+        assert!(belongs(&[receiver.clone()]));
+        assert!(!belongs(&[]));
+        // two receivers: which one's mouse is on the cable can't be told; a hidden one doesn't count
+        assert!(members(&receiver, &[receiver.clone(), other.clone()], &live).is_empty());
+        assert!(!belongs(&[receiver.clone(), other.clone()]));
+        let mut hidden = other;
+        hidden.hidden = true;
+        assert_eq!(members(&receiver, &[receiver.clone(), hidden], &live), [0x212c]);
+        // a card of the cable itself keeps it, and never reads the receiver as its cable
+        assert!(members(&receiver, &[receiver.clone(), wired.clone()], &live).is_empty());
+        assert!(members(&wired, &[wired.clone()], &live).is_empty());
+        // a second receiver is no cable
+        assert!(members(&receiver, &[receiver.clone()], &live_of(&[0xfa60, 0xfa65])).is_empty());
     }
 }
