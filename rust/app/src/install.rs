@@ -118,7 +118,8 @@ pub fn run_command(exe: &Path, old: &[&str]) -> String {
 /// Electron uninstaller keeping them). With `replacing` (an Electron app is being replaced) also
 /// when the Electron app's file is the newer one: a beta tried once, long ago, left its copy
 /// behind while the Electron app went on being used. The copy it replaces stays beside it, as
-/// battery-hub.json.before-<version>.
+/// battery-hub.json.before-<version>. Settings this app itself has used (3.0, then back to 2.x, then
+/// updated to 3.0 again) are never replaced: they only get the devices added meanwhile.
 fn copy_settings(data_root: &Path, replacing: bool, dry_run: bool) {
     let from = data_root.join(crate::ELECTRON_DIR).join("battery-hub.json");
     let to = data_root.join(crate::DATA_DIR).join("battery-hub.json");
@@ -132,10 +133,21 @@ fn copy_settings(data_root: &Path, replacing: bool, dry_run: bool) {
     }
     let keep = to.with_file_name(format!("battery-hub.json.before-{}", env!("CARGO_PKG_VERSION")));
     if dry_run {
+        if newer && hub_core::store::is_owned(&to) {
+            say("would keep this app's own settings and add the devices only the Electron app has");
+            return;
+        }
         say(&format!("would copy {} to {}{}", from.display(), to.display(), if newer { format!(" (newer; the old copy to {})", keep.display()) } else { String::new() }));
         return;
     }
     let _ = std::fs::create_dir_all(to.parent().unwrap());
+    if newer && hub_core::store::is_owned(&to) {
+        match hub_core::store::add_missing_devices(&from, &to) {
+            Ok(n) => say(&format!("kept this app's own settings; {n} devices added from the Electron app's")),
+            Err(e) => say(&format!("kept this app's own settings; the Electron app's devices weren't added: {e}")),
+        }
+        return;
+    }
     if newer {
         if let Err(e) = std::fs::copy(&to, &keep) {
             say(&format!("couldn't keep the Rust app's settings ({e}), so they stay as they are"));
@@ -353,6 +365,31 @@ mod tests {
         assert_eq!(run_command(exe, &[r#""C:\x\Battery Hub.exe" --hidden"#]), r#""C:\Users\a\AppData\Local\Battery Hub\Battery Hub.exe" --hidden"#);
         assert_eq!(run_command(exe, &[r#""C:\x\Battery Hub.exe""#]), r#""C:\Users\a\AppData\Local\Battery Hub\Battery Hub.exe""#);
         assert_eq!(run_command(exe, &[r#""C:\x\Battery Hub.exe""#, r#""C:\y\b.exe" --hidden"#]), r#""C:\Users\a\AppData\Local\Battery Hub\Battery Hub.exe" --hidden"#);
+    }
+
+    #[test]
+    fn going_back_and_forth_never_loses_this_apps_settings() {
+        let root = std::env::temp_dir().join(format!("bh-copy-settings-{}", std::process::id()));
+        let (theirs, ours) = (root.join(crate::ELECTRON_DIR).join("battery-hub.json"), root.join(crate::DATA_DIR).join("battery-hub.json"));
+        for f in [&theirs, &ours] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        }
+        let write = |f: &Path, name: &str, extra: &str| std::fs::write(f, format!(r#"{{"devices":{{"{name}":{{"id":"{name}"}}}},"settings":{{}}{extra}}}"#)).unwrap();
+        let has = |name: &str| std::fs::read_to_string(&ours).unwrap().contains(name);
+        // Used by this app, then 2.x again: its file is the newer one.
+        write(&ours, "1:1:", r#","rustApp":"3.0.0""#);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write(&theirs, "2:2:", "");
+        copy_settings(&root, true, false);
+        assert!(has("1:1:") && has("2:2:"));
+        // A beta's leftover is replaced, and kept beside it.
+        write(&ours, "3:3:", "");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write(&theirs, "2:2:", "");
+        copy_settings(&root, true, false);
+        assert!(!has("3:3:") && has("2:2:"));
+        assert!(ours.with_file_name(format!("battery-hub.json.before-{}", env!("CARGO_PKG_VERSION"))).is_file());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

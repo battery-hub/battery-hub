@@ -228,9 +228,15 @@ pub fn close(_list: &[Process]) -> usize {
 
 const WATCH_EVERY: Duration = Duration::from_secs(60);
 
-/// While this app runs, looks for the Electron app once a minute; the first time it is found,
-/// asks whether to close it (once per run: "No" is respected until the next start).
-pub fn watch(name: String, preview: bool) {
+pub const TITLE: &str = "Two Battery Hub apps are running";
+pub const BODY: &str = "Both read the same devices, which can make them stop answering. The other one stays installed if you close it.";
+pub const CLOSE: &str = "Close the other one";
+pub const KEEP: &str = "Keep both";
+
+/// While this app runs, looks for the Electron app once a minute; the first time it is found, a
+/// notification offers to close it (once per run). Not a message box: that came up over a game and
+/// took the keyboard.
+pub fn watch(app: tauri::AppHandle) {
     // For automated tests on a PC that runs the Electron app: no question on its screen.
     if std::env::var_os("BATTERY_HUB_NO_ELECTRON_CHECK").is_some() {
         return;
@@ -239,38 +245,27 @@ pub fn watch(name: String, preview: bool) {
         let found = running();
         if !found.is_empty() {
             crate::applog::info(&format!("the Electron app is running too ({} processes)", found.len()));
-            if ask(&name, preview) {
-                // Asked and answered: what runs now, not what ran when the question went up.
-                let ended = close(&running());
-                crate::applog::info(&format!("closed the Electron app ({ended} processes)"));
-            } else {
-                crate::applog::info("kept the Electron app running (asked)");
-            }
+            offer_to_close(&app);
             return;
         }
         std::thread::sleep(WATCH_EVERY);
     });
 }
 
-#[cfg(windows)]
-fn ask(name: &str, preview: bool) -> bool {
-    use windows::core::HSTRING;
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO};
-
-    let text = if preview {
-        "The other Battery Hub app is running too. When two apps read the same devices at once, \
-         the devices can stop answering.\n\nClose the other app now? It stays installed, so you can \
-         go back to it at any time."
-    } else {
-        "An older Battery Hub app is running too. When two apps read the same devices at once, \
-         the devices can stop answering.\n\nClose the older app now?"
-    };
-    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(name), MB_YESNO | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND) == IDYES }
-}
-
-#[cfg(not(windows))]
-fn ask(_name: &str, _preview: bool) -> bool {
-    false
+fn offer_to_close(app: &tauri::AppHandle) {
+    let buttons = [(CLOSE, "close"), (KEEP, "keep")];
+    let on_click = Box::new(|action: Option<String>| match action.as_deref() {
+        // On a thread of its own: closing waits for the processes to end.
+        Some("close") => {
+            std::thread::spawn(|| {
+                // What runs now, not what ran when the question went up.
+                let ended = close(&running());
+                crate::applog::info(&format!("closed the Electron app ({ended} processes)"));
+            });
+        }
+        _ => crate::applog::info("kept the Electron app running (asked)"),
+    });
+    crate::tell(app, TITLE, BODY, "app", &buttons, on_click);
 }
 
 #[cfg(test)]

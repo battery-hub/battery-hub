@@ -42,6 +42,20 @@ const RATE_LIMIT_WAIT: Duration = Duration::from_secs(60 * 60);
 /// While another look is running, the scheduled one waits for it in steps of this.
 const BUSY_POLL: Duration = Duration::from_secs(5);
 const RELEASES: &str = "https://api.github.com/repos/battery-hub/battery-hub/releases?per_page=30";
+/// The public feed of the same releases (the last ten), which GitHub doesn't count against the
+/// address: used when its API says the hour's requests are used up. Many share one address, and the
+/// API then refused most days.
+const RELEASES_FEED: &str = "https://github.com/battery-hub/battery-hub/releases.atom";
+const DOWNLOADS: &str = "https://github.com/battery-hub/battery-hub/releases/download";
+/// A look without an answer after this long has failed (it said "Checking..." for ever).
+const CHECK_LIMIT: Duration = Duration::from_secs(30);
+/// And a download, on a slow line.
+const DOWNLOAD_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// A downloaded update is told again after this long, while it waits and no window is open.
+const REMIND_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+pub const READY_TITLE: &str = "Update ready";
+pub const READY_BODY: &str = "A new version of Battery Hub is downloaded. It is installed when you quit the app, or now.";
+pub const INSTALL: &str = "Restart and install";
 pub const TEST_URL_VAR: &str = "BATTERY_HUB_UPDATE_URL";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -54,6 +68,8 @@ pub struct Updates {
     limited_until: Mutex<Option<Instant>>,
     /// A downloaded (and signature-checked) update, ready to install.
     ready: Mutex<Option<(Update, Vec<u8>)>>,
+    /// When a notification last told about it.
+    told_at: Mutex<Option<Instant>>,
 }
 
 /// An installed copy: the installer wrote package-manifest.json beside the .exe.
@@ -137,6 +153,7 @@ pub fn schedule(app: &AppHandle) {
                     std::thread::sleep(BUSY_POLL);
                 }
             }
+            remind(&app);
             let wait = state.scheduled_wait(Instant::now());
             if state.failures.load(Ordering::SeqCst) > 0 {
                 applog::info(&format!("updater: looking again in {} min", wait.as_secs().div_ceil(60)));
@@ -144,6 +161,33 @@ pub fn schedule(app: &AppHandle) {
             std::thread::sleep(wait);
         }
     });
+}
+
+/// An update is downloaded: the tray menus offer it, and a notification tells those who only use the
+/// tray (the window says it itself), again after a day.
+fn remind(app: &AppHandle) {
+    let state = app.state::<Updates>();
+    if state.ready.lock().unwrap().is_none() {
+        return;
+    }
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || h.state::<crate::Shared>().tray.lock().unwrap().set_update_ready(&h));
+    let window_open = app.get_webview_window(crate::MAIN).is_some_and(|w| w.is_visible().unwrap_or(false));
+    let mut told = state.told_at.lock().unwrap();
+    if window_open || told.is_some_and(|at| at.elapsed() < REMIND_EVERY) {
+        return;
+    }
+    *told = Some(Instant::now());
+    let h = app.clone();
+    let on_click = Box::new(move |action: Option<String>| match action.as_deref() {
+        Some("install") => {
+            // On the main thread, as from the tray menu: it takes the tray icons away.
+            let h2 = h.clone();
+            let _ = h.run_on_main_thread(move || install_now(&h2));
+        }
+        _ => crate::show_window(&h),
+    });
+    crate::tell(app, READY_TITLE, READY_BODY, "app", &[(INSTALL, "install")], on_click);
 }
 
 /// app:check-updates. The answer comes through "update-event", as with electron-updater.
@@ -187,6 +231,7 @@ async fn check(app: &AppHandle) -> bool {
         Ok(Some(version)) => {
             applog::info(&format!("updater: {version} downloaded"));
             send(app, json!({ "status": "downloaded", "version": version }));
+            remind(app);
         }
         Ok(None) => send(app, json!({ "status": "not-available", "version": VERSION })),
         Err(e) => {
@@ -216,12 +261,40 @@ fn source() -> Result<Source, String> {
     let headers = [("User-Agent", "Battery-Hub"), ("Accept", "application/vnd.github+json")];
     let response = http::fetch(&Request::get(RELEASES, &headers, 20_000))?;
     if !response.ok() {
-        return Err(github_error(response.status));
+        let refused = github_error(response.status);
+        if is_rate_limited(&refused) {
+            if let Some(url) = from_feed() {
+                return Url::parse(&url).map(Source::Url).map_err(|e| e.to_string());
+            }
+        }
+        return Err(refused);
     }
     Ok(match newest_manifest(&response.json()?) {
         Some((_, url)) => Source::Url(Url::parse(&url).map_err(|e| e.to_string())?),
         None => Source::Nothing,
     })
+}
+
+/// The latest.json of the newest 3.x release in the public feed that has one.
+fn from_feed() -> Option<String> {
+    let headers = [("User-Agent", "Battery-Hub")];
+    let feed = http::fetch(&Request::get(RELEASES_FEED, &headers, 20_000)).ok().filter(|r| r.ok())?;
+    versions_in_feed(&String::from_utf8_lossy(&feed.body)).into_iter().take(3).map(|v| format!("{DOWNLOADS}/v{v}/latest.json")).find(|url| {
+        http::fetch(&Request::get(url, &headers, 20_000)).is_ok_and(|r| r.ok() && r.json().is_ok())
+    })
+}
+
+/// The 3.x (or later) versions in the feed of releases, newest first. Drafts aren't in it.
+pub fn versions_in_feed(feed: &str) -> Vec<semver::Version> {
+    let mut found: Vec<semver::Version> = feed
+        .split("/releases/tag/v")
+        .skip(1)
+        .filter_map(|rest| semver::Version::parse(rest.split(['"', '<', '&', '\'']).next()?).ok())
+        .filter(|v| v.major >= 3)
+        .collect();
+    found.sort_by(|a, b| b.cmp(a));
+    found.dedup();
+    found
 }
 
 /// From GitHub's release list: the latest.json of the highest 3.x (or later) version, pre-releases
@@ -256,13 +329,15 @@ async fn find_and_download(app: &AppHandle) -> Result<Option<String>, String> {
     // installer's /ARGS, which hands the app's own start arguments back to it); quitting doesn't
     // restart it, so there this is ignored.
     let updater = builder
+        .timeout(CHECK_LIMIT)
         .installer_arg("--show")
         .on_before_exit(move || crate::shutdown(&handle))
         .build()
         .map_err(|e| e.to_string())?;
-    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+    let Some(mut update) = updater.check().await.map_err(|e| e.to_string())? else {
         return Ok(None);
     };
+    update.timeout = Some(DOWNLOAD_LIMIT);
     let version = update.version.clone();
     applog::info(&format!("updater: {version} available"));
     send(app, json!({ "status": "available", "version": version }));
@@ -389,6 +464,15 @@ mod tests {
         let (version, url) = newest_manifest(&list).unwrap();
         assert_eq!(version.to_string(), "3.0.0-beta.10");
         assert_eq!(url, "https://x/b10");
+    }
+
+    #[test]
+    fn the_public_feed_names_the_same_releases() {
+        let link = |v: &str| format!(r#"<link rel="alternate" type="text/html" href="https://github.com/battery-hub/battery-hub/releases/tag/{v}"/>"#);
+        let feed = ["v2.1.2", "v3.0.0-beta.2", "v3.0.0-beta.10", "v2.0.13", "v3.0.0-beta.2", "vnext"].map(link).join("\n");
+        let found: Vec<String> = versions_in_feed(&feed).iter().map(|v| v.to_string()).collect();
+        assert_eq!(found, ["3.0.0-beta.10", "3.0.0-beta.2"]);
+        assert!(versions_in_feed("<html>something else</html>").is_empty());
     }
 
     #[test]

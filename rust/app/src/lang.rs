@@ -33,11 +33,20 @@ pub fn resolve_language(setting: &str, locale: &str) -> &'static str {
     }
 }
 
-/// The Windows display language, like Electron's app.getLocale() (e.g. "en-US").
+/// The Windows display language, like Electron's app.getLocale() and the window's page (e.g.
+/// "en-US"). Not the region format (dates and numbers), which many set to another country's; that
+/// one only when Windows can't say.
 pub fn system_locale() -> String {
     #[cfg(windows)]
     {
-        use windows::Win32::Globalization::{GetUserDefaultLocaleName, MAX_LOCALE_NAME};
+        use windows::Win32::Globalization::{GetUserDefaultLocaleName, GetUserPreferredUILanguages, MAX_LOCALE_NAME, MUI_LANGUAGE_NAME};
+        let (mut count, mut list, mut len) = (0u32, [0u16; 1024], 1024u32);
+        let told = unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, Some(windows::core::PWSTR(list.as_mut_ptr())), &mut len) };
+        if told.is_ok() && count > 0 {
+            if let Some(first) = first_language(&list) {
+                return first;
+            }
+        }
         let mut buf = [0u16; MAX_LOCALE_NAME as usize];
         let n = unsafe { GetUserDefaultLocaleName(&mut buf) };
         if n > 1 {
@@ -45,6 +54,12 @@ pub fn system_locale() -> String {
         }
     }
     String::new()
+}
+
+/// The first of Windows' list of languages, each ended by a zero.
+fn first_language(list: &[u16]) -> Option<String> {
+    let first: Vec<u16> = list.iter().copied().take_while(|c| *c != 0).collect();
+    (!first.is_empty()).then(|| String::from_utf16_lossy(&first))
 }
 
 fn ru_plural<'a>(n: &str, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
@@ -80,6 +95,33 @@ const OWN: &[(&str, [&str; 5])] = &[
             "קובץ ההגדרות נפגם, ולכן Battery Hub חזר לעותק התקין האחרון.",
             "O arquivo de configurações estava danificado, então o Battery Hub voltou à última cópia boa.",
             "Файл настроек был повреждён, поэтому Battery Hub вернулся к последней исправной копии.",
+        ],
+    ),
+    (
+        "Two Battery Hub apps are running",
+        ["Hay dos apps de Battery Hub abiertas", "有两个 Battery Hub 应用正在运行", "שתי אפליקציות Battery Hub פועלות", "Há dois apps Battery Hub abertos", "Запущены два приложения Battery Hub"],
+    ),
+    (
+        "Both read the same devices, which can make them stop answering. The other one stays installed if you close it.",
+        [
+            "Las dos leen los mismos dispositivos y eso puede hacer que dejen de responder. Si cierras la otra, seguirá instalada.",
+            "它们会读取相同的设备，可能导致设备停止响应。关闭另一个应用后，它仍会保留在电脑上。",
+            "שתיהן קוראות את אותם מכשירים, וזה עלול לגרום להם להפסיק להגיב. אם תסגרו את השנייה, היא תישאר מותקנת.",
+            "Os dois leem os mesmos dispositivos, o que pode fazer com que parem de responder. Se você fechar o outro, ele continua instalado.",
+            "Оба читают одни и те же устройства, и те могут перестать отвечать. Если закрыть второе, оно останется установленным.",
+        ],
+    ),
+    ("Close the other one", ["Cerrar la otra", "关闭另一个", "סגירת השנייה", "Fechar o outro", "Закрыть второе"]),
+    ("Keep both", ["Mantener las dos", "两个都保留", "להשאיר את שתיהן", "Manter os dois", "Оставить оба"]),
+    ("Update ready", ["Actualización lista", "更新已就绪", "העדכון מוכן", "Atualização pronta", "Обновление готово"]),
+    (
+        "A new version of Battery Hub is downloaded. It is installed when you quit the app, or now.",
+        [
+            "Hay una nueva versión de Battery Hub descargada. Se instala al salir de la app, o ahora.",
+            "新版本的 Battery Hub 已下载。退出应用时会自动安装，也可以立即安装。",
+            "גרסה חדשה של Battery Hub הורדה. היא תותקן כשיוצאים מהאפליקציה, או עכשיו.",
+            "Uma nova versão do Battery Hub foi baixada. Ela é instalada ao sair do app, ou agora.",
+            "Новая версия Battery Hub загружена. Она установится при выходе из приложения или сейчас.",
         ],
     ),
     ("Settings start over", ["Los ajustes empiezan de cero", "设置已重新开始", "ההגדרות מתחילות מחדש", "As configurações recomeçam", "Настройки начаты заново"]),
@@ -204,5 +246,26 @@ mod tests {
         assert_eq!(translate("Charging, 45%", "en"), "Charging, 45%");
         assert_ne!(translate("Open Battery Hub", "es"), "Open Battery Hub");
         assert_eq!(translate("Settings restored", "he"), "ההגדרות שוחזרו");
+    }
+
+    #[test]
+    fn the_first_display_language_counts() {
+        let list: Vec<u16> = "he-IL\0en-US\0\0".encode_utf16().collect();
+        assert_eq!(first_language(&list).as_deref(), Some("he-IL"));
+        assert_eq!(first_language(&[0, 0]), None);
+        assert!(!system_locale().is_empty());
+    }
+
+    /// What the Rust app itself says is translated, buttons included.
+    #[test]
+    fn the_rust_apps_own_words_are_translated() {
+        for text in [
+            crate::electron::TITLE, crate::electron::BODY, crate::electron::CLOSE, crate::electron::KEEP,
+            crate::updater::READY_TITLE, crate::updater::READY_BODY, crate::updater::INSTALL,
+        ] {
+            for lang in ["es", "zh", "he", "pt", "ru"] {
+                assert_ne!(translate(text, lang), text, "{lang}: {text}");
+            }
+        }
     }
 }

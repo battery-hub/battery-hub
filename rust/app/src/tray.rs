@@ -34,6 +34,12 @@ mod images {
 
 pub const MENU_OPEN: &str = "open";
 pub const MENU_QUIT: &str = "quit";
+pub const MENU_UPDATE: &str = "update";
+
+/// A tray change Windows didn't take (the taskbar was busy or starting again: "os error 1460") is
+/// made again after this long, this many times in a row.
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+const RETRIES: u32 = 10;
 
 /// What the tray (and the flyout) know about one device: tray.js `info`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -106,6 +112,11 @@ pub struct Tray {
     pub lang: &'static str,
     /// The taskbar is light: the battery and device pictures are drawn in dark ink (#377).
     light: bool,
+    /// An update is downloaded: the menus offer it.
+    update_ready: bool,
+    /// Tries in a row that failed, and whether the next one is on its way.
+    failed: u32,
+    retrying: bool,
 }
 
 impl Tray {
@@ -119,6 +130,18 @@ impl Tray {
             slots: Vec::new(),
             lang,
             light: false,
+            update_ready: false,
+            failed: 0,
+            retrying: false,
+        }
+    }
+
+    /// An update waits to be installed: every menu gets a line for it, for those who never open the
+    /// window.
+    pub fn set_update_ready(&mut self, app: &AppHandle) {
+        if !self.update_ready {
+            self.update_ready = true;
+            self.render(app);
         }
     }
 
@@ -315,9 +338,37 @@ impl Tray {
             return;
         }
         let result = if self.mode == "list" { self.render_list(app) } else { self.render_per_device(app) };
-        if let Err(e) = result {
-            crate::applog::error(&format!("tray update failed: {e}"));
+        match result {
+            Ok(()) => self.failed = 0,
+            Err(e) => {
+                if self.failed == 0 {
+                    crate::applog::error(&format!("tray update failed, trying again: {e}"));
+                }
+                self.retry(app);
+            }
         }
+    }
+
+    /// Paints once more in a moment. An icon that failed kept its old `key`, so only what is
+    /// missing is done again.
+    fn retry(&mut self, app: &AppHandle) {
+        if self.retrying || self.failed >= RETRIES {
+            return;
+        }
+        self.failed += 1;
+        self.retrying = true;
+        let h = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(RETRY_AFTER);
+            let h2 = h.clone();
+            let _ = h.run_on_main_thread(move || {
+                use tauri::Manager;
+                let shared = h2.state::<crate::Shared>();
+                let mut tray = shared.tray.lock().unwrap();
+                tray.retrying = false;
+                tray.render(&h2);
+            });
+        });
     }
 
     fn menu(&self, app: &AppHandle, header: &[String], lines: &[String]) -> tauri::Result<Menu<Wry>> {
@@ -331,6 +382,9 @@ impl Tray {
                 menu.append(&MenuItem::with_id(app, format!("line-{i}"), line, false, None::<&str>)?)?;
             }
             menu.append(&PredefinedMenuItem::separator(app)?)?;
+        }
+        if self.update_ready {
+            menu.append(&MenuItem::with_id(app, MENU_UPDATE, self.tr(crate::updater::INSTALL), true, None::<&str>)?)?;
         }
         menu.append(&MenuItem::with_id(app, MENU_OPEN, self.tr("Open Battery Hub"), true, None::<&str>)?)?;
         menu.append(&MenuItem::with_id(app, MENU_QUIT, self.tr("Quit Battery Hub"), true, None::<&str>)?)?;
@@ -351,14 +405,16 @@ impl Tray {
         // The newest icons hide first; the others keep their places.
         self.ensure_slots(app, want)?;
         self.show_first(app, want);
-        // The first card gets the leftmost icon.
+        // The first card gets the leftmost icon. One icon Windows didn't take doesn't stop the others.
+        let mut result = Ok(());
         for (i, slot_index) in self.left_to_right(app, want).into_iter().enumerate() {
-            match shown.get(i) {
-                Some(info) => self.paint_device(app, slot_index, info)?,
-                None => self.paint_app(app, slot_index)?,
-            }
+            let painted = match shown.get(i) {
+                Some(info) => self.paint_device(app, slot_index, info),
+                None => self.paint_app(app, slot_index),
+            };
+            result = result.and(painted);
         }
-        Ok(())
+        result
     }
 
     /// The first `n` icons, left to right as they are on the taskbar. Windows puts a new icon left
@@ -395,7 +451,7 @@ impl Tray {
         // The tooltip and menu show the exact level, which changes within one 5% picture.
         let status = self.status_text(info);
         // The language too: the menu's Open and Quit words.
-        let key = format!("{file}|{}|{status}|{}", info.name, self.lang);
+        let key = format!("{file}|{}|{status}|{}|{}", info.name, self.lang, self.update_ready);
         if self.slots[slot_index].key.as_deref() == Some(key.as_str()) {
             return Ok(());
         }
@@ -415,7 +471,7 @@ impl Tray {
 
     /// With no device connected, one Battery Hub icon stays, so the app can always be opened.
     fn paint_app(&mut self, app: &AppHandle, slot_index: usize) -> tauri::Result<()> {
-        let key = format!("app|{}|{}", self.tr("Open Battery Hub"), self.tr("Quit Battery Hub"));
+        let key = format!("app|{}|{}|{}", self.tr("Open Battery Hub"), self.tr("Quit Battery Hub"), self.update_ready);
         if self.slots[slot_index].key.as_deref() == Some(key.as_str()) {
             return Ok(());
         }
@@ -441,7 +497,7 @@ impl Tray {
         let mood = mood_for(&list.iter().map(|i| TrayInfo { capacity: i.capacity, charging: i.charging, offline: i.offline }).collect::<Vec<_>>());
         let lines: Vec<String> = list.iter().map(|d| format!("{}: {}", d.name, self.status_text(d))).collect();
         let key = format!("{mood}|{}|{}|{}", lines.join("\u{1}"), self.tr("Open Battery Hub"), self.tr("Quit Battery Hub"));
-        let key = format!("list|{key}");
+        let key = format!("list|{}|{key}", self.update_ready);
         self.ensure_slots(app, 1)?;
         if self.slots[0].key.as_deref() != Some(key.as_str()) {
             let file = format!("mood-{mood}@2x.png");

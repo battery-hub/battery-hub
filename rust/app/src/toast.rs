@@ -48,18 +48,41 @@ pub fn picture(icon: &str) -> Option<PathBuf> {
     DIR.get().map(|d| d.join(file))
 }
 
+/// What a click on a toast does: `None` for the toast itself, else the button's action.
+pub type OnClick = Box<dyn Fn(Option<String>) + Send>;
+
 #[cfg(windows)]
 pub fn show(title: &str, body: &str, icon: &str) -> Result<(), String> {
+    show_with(title, body, icon, &[], None)
+}
+
+/// A toast with `buttons` (label, action). Never takes the focus, unlike a message box.
+#[cfg(windows)]
+pub fn show_with(title: &str, body: &str, icon: &str, buttons: &[(String, &str)], on_click: Option<OnClick>) -> Result<(), String> {
     use tauri_winrt_notification::{IconCrop, Toast};
     let mut toast = Toast::new(app_id()).title(title).text1(body);
     if let Some(path) = picture(icon) {
         toast = toast.icon(&path, IconCrop::Square, "");
+    }
+    for (label, action) in buttons {
+        toast = toast.add_button(label, action);
+    }
+    if let Some(on_click) = on_click {
+        toast = toast.on_activated(move |action| {
+            on_click(action);
+            Ok(())
+        });
     }
     toast.show().map_err(|e| format!("{e:?}"))
 }
 
 #[cfg(not(windows))]
 pub fn show(_title: &str, _body: &str, _icon: &str) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn show_with(_title: &str, _body: &str, _icon: &str, _buttons: &[(String, &str)], _on_click: Option<OnClick>) -> Result<(), String> {
     Ok(())
 }
 

@@ -153,6 +153,41 @@ pub fn import_file(from: &Path, to: &Path) -> Result<(), String> {
     }
 }
 
+/// Top-level key: the app that replaces the Electron one (not the beta beside it) has used this file.
+const OWNED: &str = "rustApp";
+
+/// Whether the file at `path` is the settings of the app that replaced the Electron one, and not
+/// just what a beta tried once left behind.
+pub fn is_owned(path: &Path) -> bool {
+    read_root(path, READ_TRIES).is_ok_and(|root| root.contains_key(OWNED))
+}
+
+/// Adds the devices the settings file `from` has and `to` hasn't; everything in `to` stays as it
+/// is. Returns how many.
+pub fn add_missing_devices(from: &Path, to: &Path) -> Result<usize, String> {
+    let read = |p: &Path| read_root(p, READ_TRIES).map_err(|_| format!("{} can't be used", p.display()));
+    let (from, mut root) = (read(from)?, read(to)?);
+    let theirs = from.get("devices").and_then(Value::as_object).cloned().unwrap_or_default();
+    let ours = root.entry("devices").or_insert_with(|| json!({})).as_object_mut().ok_or("no device list")?;
+    let mut linked: Vec<String> = Vec::new();
+    for card in ours.values() {
+        let links = card.get("links").and_then(Value::as_array).into_iter().flatten();
+        linked.extend(links.filter_map(|l| l.get("id")?.as_str()).map(str::to_string));
+    }
+    let mut added = 0;
+    for (id, card) in theirs {
+        if !ours.contains_key(&id) && !linked.contains(&id) {
+            ours.insert(id, card);
+            added += 1;
+        }
+    }
+    if added > 0 {
+        let text = serde_json::to_string_pretty(&Value::Object(root)).map_err(|e| e.to_string())?;
+        write_whole(to, text.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    Ok(added)
+}
+
 pub struct Store {
     path: Option<PathBuf>,
     /// The file in `path` couldn't be used and is still there: it is set aside before anything is
@@ -263,6 +298,14 @@ impl Store {
         self.settings.insert("trayMode".into(), json!("list"));
         self.rest.insert("uiV2".into(), json!(true));
         true
+    }
+
+    /// This is the file of the app that replaces the Electron one now ([`is_owned`]).
+    pub fn own(&mut self, version: &str) {
+        if self.rest.get(OWNED).and_then(Value::as_str) != Some(version) {
+            self.rest.insert(OWNED.into(), json!(version));
+            self.save();
+        }
     }
 
     fn to_value(&self) -> Value {
@@ -629,6 +672,25 @@ mod tests {
         fs::write(&from, GOOD).unwrap();
         import_file(&from, &to).unwrap();
         assert_eq!(fs::read_to_string(&to).unwrap(), GOOD);
+    }
+
+    #[test]
+    fn an_owned_file_keeps_everything_and_gets_only_the_devices_it_lacks() {
+        let dir = TempDir::new("owned");
+        let theirs = dir.0.join("electron.json");
+        std::fs::write(&theirs, r#"{"devices":{"1:2:":{"id":"1:2:","customName":"Old"},"3:4:":{"id":"3:4:"},"5:6:":{"id":"5:6:"}},"settings":{"notifyThreshold":10}}"#).unwrap();
+        std::fs::write(dir.file(), r#"{"devices":{"1:2:":{"id":"1:2:","customName":"Mine","links":[{"id":"5:6:"}]}},"settings":{"notifyThreshold":35},"uiV2":true}"#).unwrap();
+        assert!(!is_owned(&dir.file()));
+        Store::open(&dir.file()).own("3.0.0");
+        assert!(is_owned(&dir.file()));
+        assert_eq!(add_missing_devices(&theirs, &dir.file()), Ok(1), "3:4: is new, 5:6: is a link of a card already");
+        let s = Store::open(&dir.file());
+        assert_eq!(s.get("1:2:").unwrap().custom_name.as_deref(), Some("Mine"));
+        assert!(s.get("3:4:").is_some() && s.get("5:6:").is_none());
+        assert_eq!(s.setting_f64("notifyThreshold"), Some(35.0));
+        assert!(is_owned(&dir.file()));
+        assert_eq!(add_missing_devices(&theirs, &dir.file()), Ok(0));
+        assert!(add_missing_devices(&dir.0.join("none.json"), &dir.file()).is_err());
     }
 
     #[test]
