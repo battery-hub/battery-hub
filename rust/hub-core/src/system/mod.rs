@@ -395,7 +395,9 @@ impl Inner {
         thread::Builder::new()
             .name("system-batteries-scan".into())
             .spawn(move || {
-                let _ = tx.send(source.scan());
+                if let Some(list) = crate::reader::guard(|| source.scan()) {
+                    let _ = tx.send(list);
+                }
             })
             .ok()?;
         let list = rx.recv_timeout(self.timing.scan_timeout).ok()?;
@@ -451,7 +453,9 @@ fn start_ble_run(inner: &Arc<Inner>, st: &mut State, only: Option<Vec<String>>) 
         let found = so_far.clone();
         let reader = thread::Builder::new().name("ble-batteries".into()).spawn(move || {
             let keep = |list: &[Found]| *found.lock().unwrap_or_else(PoisonError::into_inner) = Some(list.to_vec());
-            let _ = tx.send(source.read_ble(only.as_deref(), &keep));
+            if let Some(list) = crate::reader::guard(|| source.read_ble(only.as_deref(), &keep)) {
+                let _ = tx.send(list);
+            }
         });
         let list = reader
             .ok()

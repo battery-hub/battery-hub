@@ -183,9 +183,9 @@ pub fn read_ble(only: Option<&[String]>, all: bool) -> Vec<Found> {
     let only = only.map(<[String]>::to_vec);
     thread::Builder::new()
         .name("ble-batteries".into())
-        .spawn(move || read_on_this_thread(only.as_deref(), all, &|_| {}))
+        .spawn(move || crate::reader::guard(|| read_on_this_thread(only.as_deref(), all, &|_| {})))
         .ok()
-        .and_then(|reader| reader.join().ok())
+        .and_then(|reader| reader.join().ok().flatten())
         .unwrap_or_default()
 }
 

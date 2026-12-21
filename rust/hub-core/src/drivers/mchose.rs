@@ -509,9 +509,12 @@ fn spawn_with<I: ReaderIo + 'static>(make: impl FnOnce(Arc<Control>) -> Option<I
     let shared = Arc::clone(&control);
     let spawned = std::thread::Builder::new().name("mchose-headset".into()).spawn(move || {
         let _running = RunningFlag(Arc::clone(&shared));
-        if let Some(mut io) = make(shared) {
-            run(&mut io);
-        }
+        // A panic ends this reader; the poller starts a new one on its next poll.
+        crate::reader::guard(|| {
+            if let Some(mut io) = make(shared) {
+                run(&mut io);
+            }
+        });
     });
     let thread = match spawned {
         Ok(thread) => Some(thread),

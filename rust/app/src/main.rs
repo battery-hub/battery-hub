@@ -1032,7 +1032,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
-    std::panic::set_hook(Box::new(|info| applog::line("FATAL", &format!("panic: {info}"))));
+    // One while reading a device is caught there (reader.rs). Anywhere else the app can't go on: a
+    // lock or a thread it needs may be gone.
+    std::panic::set_hook(Box::new(|info| {
+        let caught = hub_core::reader::is_guarded();
+        applog::line(if caught { "ERROR" } else { "FATAL" }, &format!("panic: {info}"));
+        if !caught {
+            std::process::abort();
+        }
+    }));
     let mut context = tauri::generate_context!();
     let me = identity::init(context.config());
     // The installer's steps (install.rs) run and exit before anything else starts.

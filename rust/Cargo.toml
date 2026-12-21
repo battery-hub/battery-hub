@@ -13,5 +13,7 @@ authors = ["Battery Hub contributors"]
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
+# A panic unwinds, so one while reading a device costs that reading only (hub-core reader.rs); the
+# app's panic hook ends the process for any other.
+panic = "unwind"
 strip = true

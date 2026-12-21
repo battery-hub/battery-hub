@@ -157,6 +157,117 @@ pub fn by_id(id: &str) -> &'static dyn Driver {
 mod tests {
     use super::*;
 
+    /// Frames a parser may be given: every length up to 70, filled with 0, 1, FF and counting up,
+    /// behind each start in `heads` (cut off with the frame), as they are and after a report id.
+    fn frames(heads: &[Vec<u8>], mut each: impl FnMut(&[u8])) {
+        let fills: [fn(usize) -> u8; 4] = [|_| 0, |_| 1, |_| 0xff, |i| i as u8];
+        for fill in fills {
+            for head in heads {
+                for shift in 0..2 {
+                    let mut frame: Vec<u8> = (0..70).map(fill).collect();
+                    let n = head.len().min(70 - shift);
+                    frame[shift..shift + n].copy_from_slice(&head[..n]);
+                    for length in 0..=frame.len() {
+                        each(&frame[..length]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A device can send anything, so no parser in the table may panic, whatever the length.
+    #[test]
+    fn no_table_parser_panics_on_any_length_of_frame() {
+        let nothing = table::Partial::default();
+        let mut steps = 0;
+        for entry in table::devices() {
+            for step in entry.steps.iter().chain(entry.fallback_steps.iter().flatten()) {
+                steps += 1;
+                // Most answers start like the request, some with their own report id before it.
+                let request = step.request.build(&nothing).unwrap_or_default();
+                let answered: Vec<u8> = request.iter().enumerate().map(|(i, b)| if i == 0 { step.report_id } else { *b }).collect();
+                frames(&[Vec::new(), vec![step.report_id], request, answered], |f| {
+                    for id in &entry.product_ids {
+                        let _ = (step.parse)(f, *id, &nothing);
+                    }
+                });
+            }
+        }
+        assert!(steps >= table::devices().len(), "{steps}");
+    }
+
+    /// The same for the drivers' own parsers, with every first byte (their report ids).
+    #[test]
+    fn no_driver_parser_panics_on_any_length_of_frame() {
+        let heads: Vec<Vec<u8>> = (0..=255u8).map(|b| vec![b]).collect();
+        let ids: Vec<u16> = vec![0, 1, 2, 3, 0x5b49, 0x5b4a, 0xffff];
+        frames(&heads, |f| {
+            let _ = akko::parse_reply(f);
+            let _ = atk_holtek::parse_reply(f);
+            let _ = bloody::parse_status(f);
+            let _ = bytech::parse_reply(f);
+            let _ = bytech_8k::parse_frame(f);
+            let _ = cherry::parse_online(f);
+            let _ = compx::parse_frame(f);
+            let _ = controllers::parse_flydigi_dock(f);
+            let _ = controllers::parse_device_type(f);
+            let _ = controllers::parse_ultimate2(f);
+            let _ = controllers::parse_8bitdo(f);
+            let _ = controllers::parse_steam_2015(f);
+            let _ = controllers::parse_steam_2026(f);
+            let _ = controllers::parse_shield(f);
+            let _ = controllers::parse_luna(f);
+            let _ = controllers::parse_sinput(f);
+            let _ = controllers::parse_gamesir_c2(f);
+            let _ = controllers::parse_gamesir_g7(f);
+            let _ = corsair_nxp::parse_battery(f);
+            let _ = darmoshark::parse_reply(f);
+            let _ = elecom::parse_report(f);
+            let _ = glorious_v2::parse_push(f);
+            let _ = hidpp::parse_charge(f);
+            let _ = hidpp::parse_level(f);
+            let _ = hidpp::parse_unified(f);
+            let _ = hidpp::parse_status(f);
+            let _ = hidpp::parse_voltage(f);
+            let _ = hs6209::parse_frame(f);
+            let _ = inzone_serial::parse_frame(f);
+            let _ = kraken_serial::parse_status(f);
+            let _ = kysona::parse_status(f);
+            let _ = lightspeed::parse_pairing(f);
+            let _ = lightspeed::parse_name(f);
+            let _ = lightspeed::parse_bolt_pairing(f);
+            let _ = lightspeed::parse_bolt_name(f);
+            let _ = logitech_f2::parse_battery(f);
+            let _ = mchose::parse_frame(f);
+            let _ = mchose_mouse::parse_reply(f);
+            let _ = nintendo::parse_report(f);
+            let _ = rapoo::parse_answer(f);
+            let _ = rapoo::parse_status(f);
+            let _ = rog_omni::parse_mouse(f);
+            let _ = rog_omni::parse_keyboard(f);
+            let _ = turtle_beach::parse_battery(f);
+            let _ = yjx::parse_status(f);
+            let _ = yjx::parse_reply(f);
+            for &id in &ids {
+                let _ = beken::parse_frame(f, id);
+                let _ = bitmouse::parse_reply(f, id as u8);
+                let _ = cherry::parse_battery(f, id as u8);
+                let _ = controllers::parse_flydigi(f, id);
+                let _ = cosmic_byte::parse_push(f, id);
+                let _ = gearhub::parse_reply(f, gearhub::Kind::Mouse);
+                let _ = gearhub::parse_reply(f, gearhub::Kind::Keyboard);
+                let _ = inzone::parse_reply(f, id);
+                let _ = inzone::parse_headset(f, id);
+                let _ = kysona::parse_frame_with(f, id & 1 != 0, id & 2 != 0);
+                let _ = msi_gm41::parse_frame(f, id);
+                let _ = playstation::parse_dualsense(f, id & 1 != 0);
+                let _ = playstation::parse_dualshock4(f, id & 1 != 0, id & 2 != 0);
+                let _ = razer::parse_reply(f, id as u8);
+                let _ = sinowealth::parse_reply(f, id & 1 != 0, id);
+            }
+        });
+    }
+
     #[test]
     fn ids_are_unique_and_match_the_js_ones() {
         let ids: Vec<&str> = KNOWN.iter().map(|d| d.id()).collect();
