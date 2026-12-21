@@ -28,8 +28,8 @@ function statusOf(dev) {
   if (isCharging(dev)) return { label: 'Charging', tone: 'good' };
   if (pct == null) return { label: 'Waiting for a reading', tone: 'off' };
   if (!hasRecentReading(dev)) return { label: 'No recent reading', tone: 'off' };
-  if (pct <= 20) return { label: 'Low', tone: 'bad' };
-  if (pct <= 45) return { label: 'Getting low', tone: 'warn' };
+  if (levelTone(pct) === 'low') return { label: 'Low', tone: 'bad' };
+  if (levelTone(pct) === 'mid') return { label: 'Getting low', tone: 'warn' };
   return { label: 'Healthy', tone: 'good' };
 }
 

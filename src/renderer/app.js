@@ -43,9 +43,7 @@ function buildSparkPoints(history) {
 function sparkColor(pct, charging) {
   if (charging) return 'var(--level-high)';
   if (pct == null) return 'var(--text-tertiary)';
-  if (pct <= 20) return 'var(--level-low)';
-  if (pct <= 45) return 'var(--level-mid)';
-  return 'var(--level-high)';
+  return `var(--level-${levelTone(pct)})`;
 }
 
 // Switched off between uses, so its time left is counted in time it is on (estimate.js).
@@ -383,9 +381,8 @@ function buildDeviceCard(dev) {
 function gaugeStyleFor(pct, charging, offline) {
   if (offline) return { stroke: 'var(--text-tertiary)', text: 'var(--text-tertiary)' };
   if (charging) return { stroke: 'var(--level-high)', text: 'var(--level-high)' };
-  if (pct <= 20) return { stroke: 'var(--level-low)', text: 'var(--level-low)' };
-  if (pct <= 45) return { stroke: 'var(--level-mid)', text: 'var(--level-mid)' };
-  return { stroke: 'var(--level-high)', text: 'var(--level-high)' };
+  const color = `var(--level-${levelTone(pct)})`;
+  return { stroke: color, text: color };
 }
 
 function animatePct(card, to) {

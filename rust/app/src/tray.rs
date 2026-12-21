@@ -19,7 +19,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use hub_core::card::Card;
-use hub_core::estimate::{mood_for, off_label, urgency_compare, TrayInfo};
+use hub_core::estimate::{level_tone, mood_for, off_label, urgency_compare, TrayInfo};
 use hub_core::icons::{device_icon_name, TRAY_KINDS};
 use hub_core::Reading;
 use serde::Serialize;
@@ -550,7 +550,11 @@ pub fn image_file(fill: Option<u8>, charging: bool, offline: bool, kind: Option<
         None => format!("{prefix}offline.png"),
         Some(_) if charging => format!("{prefix}charging.png"),
         Some(f) => {
-            let bucket = ((hub_core::drivers::exchange::js_round(f as f64 / 5.0) as u32) * 5).min(100);
+            let mut bucket = ((hub_core::drivers::exchange::js_round(f as f64 / 5.0) as u8) * 5).min(100);
+            // 21 or 46 % rounds down to a picture in the next colour: take the one above, to match the card.
+            if level_tone(bucket) != level_tone(f) {
+                bucket += 5;
+            }
             format!("{prefix}{bucket}.png")
         }
     }
@@ -578,6 +582,23 @@ mod tests {
         let text = fit_tooltip("Battery Hub", &many);
         assert!(text.encode_utf16().count() <= 127);
         assert_eq!(text, format!("Battery Hub\n{}\n{}\n{}\n+5", many[0], many[1], many[2]));
+    }
+
+    #[test]
+    fn the_picture_has_the_colour_of_the_card_at_every_level() {
+        for level in 0..=100u8 {
+            let shown: u8 = image_file(Some(level), false, false, None).trim_start_matches("tray-").trim_end_matches(".png").parse().unwrap();
+            assert_eq!(level_tone(shown), level_tone(level), "{level} %");
+            assert!(shown.abs_diff(level) <= 4, "{level} % shows {shown}");
+        }
+    }
+
+    #[test]
+    fn the_colour_limits_are_the_same_in_the_window_and_its_chart() {
+        use hub_core::estimate::{LEVEL_LOW, LEVEL_MID};
+        let (window, chart) = (include_str!("../../../src/renderer/icons.js"), include_str!("design.js"));
+        assert!(window.contains(&format!("const LEVEL_LOW = {LEVEL_LOW};")) && window.contains(&format!("const LEVEL_MID = {LEVEL_MID};")));
+        assert!(chart.contains(&format!("const LOW = {LEVEL_LOW};")) && chart.contains(&format!("const MID = {LEVEL_MID};")));
     }
 
     #[test]

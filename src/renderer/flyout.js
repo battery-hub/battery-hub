@@ -16,7 +16,7 @@ function row(d, n) {
   const el = document.createElement('div');
   el.className = off ? 'row off' : 'row';
   el.style.setProperty('--n', n);
-  if (!off && !d.charging) el.dataset.tone = d.capacity <= 10 ? 'bad' : d.capacity <= 20 ? 'warn' : 'ok';
+  if (!off && !d.charging) el.dataset.tone = { low: 'bad', mid: 'warn', high: 'ok' }[levelTone(d.capacity)];
   const icon = document.createElement('div');
   icon.className = 'icon';
   icon.innerHTML = iconSvg(deviceIconName(d), 18);

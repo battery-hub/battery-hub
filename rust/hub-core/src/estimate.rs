@@ -63,15 +63,27 @@ pub struct TrayInfo {
     pub offline: bool,
 }
 
-/// mood.js `moodFor(devices)`: the tray face for the battery that most needs attention.
+/// icons.js `LEVEL_LOW` and `LEVEL_MID`: one set of limits for the colours everywhere.
+pub const LEVEL_LOW: u8 = 20;
+pub const LEVEL_MID: u8 = 45;
+
+/// icons.js `levelTone(pct)`: "low" is red, "mid" orange, "high" green.
+pub fn level_tone(level: u8) -> &'static str {
+    match level {
+        0..=LEVEL_LOW => "low",
+        ..=LEVEL_MID => "mid",
+        _ => "high",
+    }
+}
+
+/// mood.js `moodFor(devices)`: the tray face for the battery that most needs attention. The red-eyed
+/// face (sleep) and the orange-eyed one (low) come at the same levels as the cards' red and orange.
 pub fn mood_for(devices: &[TrayInfo]) -> &'static str {
-    const SLEEP_AT: u8 = 10;
-    const LOW_AT: u8 = 25;
     let live: Vec<&TrayInfo> = devices.iter().filter(|d| !d.offline && d.capacity.is_some()).collect();
     let lowest = live.iter().filter(|d| !d.charging).filter_map(|d| d.capacity).min();
     match lowest {
-        Some(l) if l <= SLEEP_AT => "sleep",
-        Some(l) if l <= LOW_AT => "low",
+        Some(l) if level_tone(l) == "low" => "sleep",
+        Some(l) if level_tone(l) == "mid" => "low",
         _ if live.iter().any(|d| d.charging) => "charge",
         _ => "full",
     }
@@ -122,7 +134,7 @@ mod tests {
     fn moods() {
         let d = |c: u8, ch: bool| TrayInfo { capacity: Some(c), charging: ch, offline: false };
         assert_eq!(mood_for(&[d(9, false), d(90, true)]), "sleep");
-        assert_eq!(mood_for(&[d(25, false)]), "low");
+        assert_eq!([20, 21, 45, 46].map(|c| mood_for(&[d(80, false), d(c, false)])), ["sleep", "low", "low", "full"]);
         assert_eq!(mood_for(&[d(50, false), d(10, true)]), "charge");
         assert_eq!(mood_for(&[d(50, false)]), "full");
         assert_eq!(mood_for(&[]), "full");
