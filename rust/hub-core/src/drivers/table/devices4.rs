@@ -184,14 +184,16 @@ fn g_wolves_old_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Optio
     (1..=100).contains(&level).then(|| Part::new(level, f[i + 4] == 1))
 }
 
-/// The G-Wolves VUK on its receiver (link 1) or its cable (link 0).
-fn g_wolves_vuk(product_ids: &[u16], link: u8, wired: bool) -> Entry {
+/// A G-Wolves old-protocol mouse (the VUK, the HTX Mini) on its receiver (link 1) or its cable
+/// (link 0); named `family`, or `family (cable)` on the cable.
+fn g_wolves_old(family: &str, product_ids: &[u16], link: u8, wired: bool) -> Entry {
+    let name = if wired { format!("{family} (cable)") } else { family.to_string() };
     Entry {
-        family: Some("G-Wolves VUK".into()),
+        family: Some(family.into()),
         wired,
         channel: Some(vec![Rule::page(0xffff)]),
         steps: vec![Step::feature(0x00, 65, g_wolves_old_battery).with_request(pad(&[0x00, 0x00, 0x02, 0x8f, link], 65)).with_wait(50).with_tries(4)],
-        ..Entry::new(if wired { "G-Wolves VUK (cable)" } else { "G-Wolves VUK" }, "mouse", 0x33e4, product_ids)
+        ..Entry::new(&name, "mouse", 0x33e4, product_ids)
     }
 }
 
@@ -745,8 +747,13 @@ pub(super) fn entries() -> Vec<Entry> {
         // then the reply A1 02 8F .. <charging> <level> (with or without a byte before it). The
         // collection is the one with the 64-byte feature report (0xFFFF here). The receiver is confirmed by
         // its owner (#375); the cable is not confirmed yet.
-        g_wolves_vuk(&[0x3917], 1, false),
-        g_wolves_vuk(&[0x3908], 0, true),
+        g_wolves_old("G-Wolves VUK", &[0x3917], 1, false),
+        g_wolves_old("G-Wolves VUK", &[0x3908], 0, true),
+        // The HTX Mini on its 8K Receiver-N 33e4:2717 (issue #578) and its cable 2708 is old protocol too
+        // (mouse.fit 1.0.0.56 env-models.json: "HTX Mini", IsNewProtocol 0, PIDWireless 2717, PIDWired
+        // 2708). Not confirmed on hardware. (upgrade-electron 05db970)
+        g_wolves_old("G-Wolves HTX Mini", &[0x2717], 1, false),
+        g_wolves_old("G-Wolves HTX Mini", &[0x2708], 0, true),
         // G-Wolves' "new protocol" mice (issue #546: Fenrir Pro on its 8K Receiver-N 33e4:3617). G-Wolves' web
         // driver (mouse.fit, 1.0.0.56, read 2026-12-19) lists them with XVI 1 and IsNewProtocol 1 and reads
         // them with getBatPer: feature report 0 of 64 bytes, 00 00 02 02 00 83 (byte 2 = WiredDeviceID, 2 for
@@ -971,6 +978,38 @@ mod tests {
         assert_eq!(req(&cable.steps[0])[4], 0x00);
     }
 
+    // test/check-1221 'G-Wolves HTX Mini 33e4:2717 (#578): old protocol like the VUK, 00 02 8F 01 / cable 2708 00 02 8F 00'
+    #[test]
+    fn g_wolves_htx_mini_is_old_protocol_like_the_vuk() {
+        use crate::drivers::table::find;
+        // the reporter's channels
+        let chans = [(0xffff, 0), (0x01, 2), (0x01, 6), (0x0c, 1), (0x01, 0x80), (0xffa0, 1), (0xffff, 1)];
+        let dev = test_device(0x33e4, 0x2717, "", &chans);
+        let e = find(&dev).unwrap();
+        assert_eq!(e.name, "G-Wolves HTX Mini");
+        assert_eq!(e.family.as_deref(), Some("G-Wolves HTX Mini"));
+        assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
+        let s = &e.steps[0];
+        let r = req(s);
+        assert_eq!(r.len(), 65);
+        assert_eq!(r[..5], [0x00, 0x00, 0x02, 0x8f, 0x01]);
+        let mut reply = vec![0x00, 0xa1, 0x02, 0x8f, 0x00, 0x00, 90];
+        reply.resize(65, 0);
+        assert_eq!((s.parse)(&reply, 0x2717, &Partial::default()), Some(Part::new(90, false)));
+        let cable = find(&test_device(0x33e4, 0x2708, "", &chans)).unwrap();
+        assert_eq!(cable.name, "G-Wolves HTX Mini (cable)");
+        assert!(cable.wired);
+        assert_eq!(req(&cable.steps[0])[4], 0x00);
+        assert_eq!(find(&test_device(0x33e4, 0x3917, "", &chans)).unwrap().name, "G-Wolves VUK", "VUK untouched");
+        assert_eq!(find(&test_device(0x33e4, 0x3908, "", &chans)).unwrap().name, "G-Wolves VUK (cable)");
+        let fam = |p| crate::cable::family_of(0x33e4, p, "", Some("tabled")).unwrap();
+        assert_eq!((fam(0x2717).key, fam(0x2717).cable), ("family:G-Wolves HTX Mini".to_string(), None));
+        assert_eq!((fam(0x2708).key, fam(0x2708).cable), ("family:G-Wolves HTX Mini".to_string(), Some(true)));
+        for i in ["33e4:2717", "33e4:2708"] {
+            assert!(crate::unconfirmed::IDS.contains(&i), "{i}");
+        }
+    }
+
     // test/check-1219 'G-Wolves Fenrir Pro 33e4:3617 (#546): getBatPer feature 0, 00 00 02 02 00 83, reply A1 .. .. 02 .. 83 chg level'
     #[test]
     fn g_wolves_new_protocol_reads_get_bat_per() {
@@ -1011,7 +1050,7 @@ mod tests {
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 90] = [
+    const NAMES: [&str; 92] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
@@ -1086,6 +1125,8 @@ mod tests {
         "Ninjutso TEN",
         "G-Wolves VUK",
         "G-Wolves VUK (cable)",
+        "G-Wolves HTX Mini",
+        "G-Wolves HTX Mini (cable)",
         "G-Wolves Fenrir Pro",
         "G-Wolves Fenrir Pro (cable)",
         "G-Wolves HSK Pro 2.0",

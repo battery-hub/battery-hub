@@ -198,6 +198,10 @@ pub const IDS: &[&str] = &[
     "33e4:5608", // G-Wolves HTXU cable (mouse.fit getBatPer, table.js)
     "33e4:3817", // G-Wolves shared 8K receiver (mouse.fit getBatPer, table.js)
     "33e4:3808", // G-Wolves HTM Plus cable (mouse.fit getBatPer, table.js)
+    "248a:5b4a", // Cosmic Byte Aether dongle (#579, Orbit AetherDriver 1.6.0: input report 9 byte 1, cosmic_byte.rs)
+    "248a:5b49", // Cosmic Byte Aether cable (#579, cosmic_byte.rs)
+    "33e4:2717", // G-Wolves HTX Mini 8K Receiver-N (#578, mouse.fit old protocol 00 02 8F 01, table)
+    "33e4:2708", // G-Wolves HTX Mini cable (mouse.fit old protocol 00 02 8F 00, table)
     "3554:fc0a", // Zebronics receiver: level only ever seen at 100 % (table.js, TaskbarVitals)
     "3537:100f", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
     "260d:0042", // DAREU 2.4G receiver, TG firmware (#434, table.js, dr.dareu.com)
@@ -344,7 +348,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 242);
+        assert_eq!(IDS.len(), 246);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 

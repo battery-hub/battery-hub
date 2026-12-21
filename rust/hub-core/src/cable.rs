@@ -45,6 +45,9 @@ fn explicit(id: &str) -> Option<Family> {
         "373b:1203" => fam("family:ATK N9 Ultra", Some(true), false),
         // IO Nova SE on its cable (beken.js); its receiver is one of the Xenta ones
         "1d57:2015" => fam("beken:1d57", Some(true), false),
+        // Cosmic Byte Aether: dongle and cable (cosmic_byte.rs) (upgrade-electron a06eff3)
+        "248a:5b4a" => fam("family:Cosmic Byte Aether", Some(false), false),
+        "248a:5b49" => fam("family:Cosmic Byte Aether", Some(true), false),
         // ASUS ROG OMNI receiver (rog_omni.rs); the ASUS mice on their cable name it as their family in the table
         "0b05:1ace" => fam("family:ASUS ROG OMNI receiver", Some(false), false),
         _ => return None,

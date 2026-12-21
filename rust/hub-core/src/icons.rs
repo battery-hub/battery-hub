@@ -19,7 +19,7 @@ pub fn icon_for(product: &str, driver_id: &str) -> &'static str {
     if driver_id == "playstation" || p.contains("xbox") {
         return "controller";
     }
-    if driver_id == "kysona" || driver_id == "hs6209" || p.contains("mouse") || is_mx_mouse(&p) {
+    if driver_id == "kysona" || driver_id == "hs6209" || driver_id == "cosmic-byte" || p.contains("mouse") || is_mx_mouse(&p) {
         return "mouse";
     }
     if p.contains("keyboard") {

@@ -23,6 +23,7 @@ pub mod cherry;
 pub mod compx;
 pub mod controllers;
 pub mod darmoshark;
+pub mod cosmic_byte;
 pub mod corsair_nxp;
 pub mod turtle_beach;
 pub mod zowie;
@@ -119,6 +120,8 @@ pub static KNOWN: &[&dyn Driver] = &[
     &msi_gm41::MsiGm41,
     &bloody::Bloody,
     &darmoshark::Darmoshark,
+    // upgrade-electron a06eff3
+    &cosmic_byte::CosmicByte,
     &zowie::Zowie,
     &turtle_beach::TurtleBeach,
     &corsair_nxp::CorsairNxp,
@@ -161,7 +164,7 @@ mod tests {
             ids,
             [
                 "atk-serial", "kraken-serial", "compx", "bytech-8k", "kysona", "mchose", "mchose-mouse", "sinowealth", "beken",
-                "bitmouse", "yjx", "cherry", "akko", "rapoo", "glorious-v2", "rawm", "gearhub", "bytech", "msi-gm41", "bloody", "darmoshark", "zowie", "turtle-beach", "corsair-nxp", "atkHoltek", "rog-omni",
+                "bitmouse", "yjx", "cherry", "akko", "rapoo", "glorious-v2", "rawm", "gearhub", "bytech", "msi-gm41", "bloody", "darmoshark", "cosmic-byte", "zowie", "turtle-beach", "corsair-nxp", "atkHoltek", "rog-omni",
                 "hs6209", "tabled", "audeze", "barracuda-x", "logitech-f2", "pulse3d", "razer", "inzone", "inzone-serial", "playstation",
                 "nintendo", "controllers", "elecom", "hidpp"
             ]

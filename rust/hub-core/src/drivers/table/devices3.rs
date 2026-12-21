@@ -399,13 +399,14 @@ pub(super) fn entries() -> Vec<Entry> {
         },
         // The X9's protocol behind a C-Media dongle (HeadsetControl mchose_v9_pro, issue #43).
         // 291d:385d is C-Media's generic dongle id, also on the GamePro Skadi (#318) and the Secret Gear
-        // SX2 Ultra (#488), which don't answer this; MCHOSE's M HUB itself takes only "V9 PRO" / "G9 PRO"
-        // names. (upgrade-electron 509dcb6)
+        // SX2 Ultra (#488), which don't answer this; MCHOSE's M HUB itself takes only the "V9 PRO", "G9 PRO"
+        // and "S9 PRO" names (upgrade-electron 509dcb6; the S9 PRO, issue #583: M HUB main-CFtD5eBZ.js,
+        // read 2026-12-21, same BLK profile, upgrade-electron e9dba95).
         // Headset firmware 0024 / dongle 0012 answers 55 65 <level> 00 on battery: an owner's probe on real
         // hardware (#43) got 55 65 28 00 at 40 %, as M HUB showed. So state 0 counts as on battery here.
         // (upgrade-electron 778b37d)
         Entry {
-            product: Some(re(r"(?i)\b[VG]9\s*PRO\b")),
+            product: Some(re(r"(?i)\b[VGS]9\s*PRO\b")),
             channel: Some(vec![Rule::page(0xff90)]),
             steps: vec![Step::new(pad(&[0x55, 0x65, 0x01], 64), |f, p, r| {
                 mchose_status(f, p, r).or_else(|| {
@@ -1531,6 +1532,19 @@ mod tests {
         // other headsets on the shared parser keep the strict states
         let x9 = &crate::drivers::table::find(&test_device(0x3837, 0x6045, "", &[(0xff90, 1)])).unwrap().steps[0];
         assert_eq!(parse(x9, &[0x55, 0x65, 0x28, 0x00]), None);
+    }
+
+    // test/check-1221 'MCHOSE S9 PRO 291d:385d (#583): the V9 PRO entry by name (M HUB BLK 55 65 01); other 385d names left out'
+    #[test]
+    fn mchose_s9_pro_takes_the_v9_pro_entry_by_name() {
+        // the reporter's channels
+        let chans = [(0xff82, 1), (0x0c, 1), (0xff22, 1), (0x0b, 1), (0xff90, 1)];
+        let e = find(&test_device(0x291d, 0x385d, "MCHOSE S9 PRO", &chans)).unwrap();
+        assert_eq!(e.name, "MCHOSE V9 PRO");
+        assert_eq!(request(&e.steps[0])[..3], [0x55, 0x65, 0x01]);
+        assert_eq!(parse(&e.steps[0], &[0x55, 0x65, 0x28, 0x02]), Some(Part::new(40, false)));
+        assert!(find(&test_device(0x291d, 0x385d, "GEAR SX1 Ultra", &chans)).is_none(), "#577 shares the id");
+        assert!(find(&test_device(0x291d, 0x385d, "Secret Gear SX2 Ultra", &chans)).is_none());
     }
 
     // test/protocols.test.js 'switched-off devices read as off instead of a made-up level' (G733)
