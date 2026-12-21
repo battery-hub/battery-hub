@@ -511,8 +511,70 @@ pub fn find_in<'a>(entries: &'a [Entry], device: &LogicalDevice) -> Option<&'a E
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::device::test_device;
+
+    fn rules_json(rules: &[Rule]) -> serde_json::Value {
+        let one = |r: &Rule| {
+            let usage = match r.usage {
+                UsageRule::Any => json!("any"),
+                UsageRule::Absent => json!("none"),
+                UsageRule::Is(u) => json!(u),
+            };
+            json!({ "page": r.usage_page, "usage": usage, "interface": r.interface, "path": r.path.as_ref().map(Regex::as_str) })
+        };
+        rules.iter().map(one).collect()
+    }
+
+    fn steps_json(steps: &[Step]) -> serde_json::Value {
+        let one = |s: &Step| {
+            let request = match &s.request {
+                Request::None => json!(null),
+                Request::Bytes(b) => json!(b),
+                made => {
+                    let (a, b) = (made.build(&Partial::default()), made.build(&Partial::default()));
+                    if a != b { json!("changes") } else { a.map_or(json!("skipped"), |a| json!(a)) }
+                }
+            };
+            let via = match s.via {
+                Via::Exchange => "exchange",
+                Via::Feature => "feature",
+                Via::FeatureInput => "feature-input",
+            };
+            json!({
+                "via": via, "request": request, "noReply": s.no_reply, "reportId": s.report_id, "reportIds": s.report_ids, "length": s.length,
+                "wait": s.wait_ms.unwrap_or(50), "tries": s.tries.filter(|t| *t != 0).unwrap_or(4), "timeout": s.timeout_ms.filter(|t| *t != 0).unwrap_or(1500),
+            })
+        };
+        steps.iter().map(one).collect()
+    }
+
+    /// Every entry says what the Electron app's table says, in the same order: ids, collections,
+    /// requests and times (the parsers have tests of their own). electron-table.json is written by
+    /// rust/scripts/export-table.js; run it with every port of a table change.
+    #[test]
+    fn the_table_is_the_electron_apps() {
+        let theirs: Vec<serde_json::Value> = serde_json::from_str(include_str!("electron-table.json")).unwrap();
+        let mut wrong = Vec::new();
+        for (i, (js, e)) in theirs.iter().zip(devices()).enumerate() {
+            let ours = json!({
+                "name": e.name, "family": e.family, "kind": e.kind, "vendorId": e.vendor_id, "productIds": e.product_ids,
+                "product": e.product.as_ref().map(Regex::as_str), "wired": e.wired, "channel": e.channel.as_deref().map(rules_json),
+                "steps": steps_json(&e.steps), "fallbackSteps": e.fallback_steps.as_deref().map(steps_json),
+                "fallbackOnRefusal": e.fallback_on_refusal,
+                "wake": e.wake.as_ref().map(|w| json!({ "channel": rules_json(&w.channel), "request": w.request, "wait": w.wait_ms.unwrap_or(200) })),
+            });
+            for (key, js) in js.as_object().unwrap() {
+                if &ours[key] != js {
+                    wrong.push(format!("#{i} {}: {key}\n  electron {js}\n  rust     {}", e.name, ours[key]));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} differences:\n{}", wrong.len(), wrong.join("\n"));
+        assert_eq!(theirs.len(), devices().len());
+    }
 
     fn named(vendor_id: u16, product_id: u16, product: &str) -> LogicalDevice {
         test_device(vendor_id, product_id, product, &[(0xff60, 0x61)])

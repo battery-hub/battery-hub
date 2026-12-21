@@ -926,20 +926,6 @@ pub(super) fn entries() -> Vec<Entry> {
                 .with_timeout(2000)],
             ..Entry::new("Yealink BT51 (headset)", "headset", 0x6993, &[0xb204])
         },
-        // MelGeek's MG-Dongle 0416:e324 (issue #441), as MelGeek Hive (hive.melgeek.com, its Rust WASM
-        // core read with wabt on 2026-12-14) asks it on its "256" protocol: 10 60, zero-padded; the
-        // answer repeats 10 60, byte 2 its length (over 19: the long form), byte 9 the link (8 USB, 9
-        // 2.4G), byte 10 the level (Hive takes it only up to 100), long form bytes 15-16 the current
-        // (above 0: charging). The dongle also pushes F0 B0 frames with the same layout. Hive sends with
-        // report F0 when the dongle has it, else its largest report; the owner's scan doesn't show
-        // which, so the ids are tried in turn. Not confirmed. (upgrade-electron 519c66b)
-        Entry {
-            channel: Some(vec![Rule::page(0xff01), Rule::page(0xff00)]),
-            steps: vec![Step::new(vec![0x00, 0x10, 0x60], melgeek_battery)
-                .with_report_ids(vec![0xf0, 0, 1, 2, 3, 4, 5, 6, 7, 8])
-                .with_timeout(1700)],
-            ..Entry::new("MelGeek keyboard (MG-Dongle)", "keyboard", 0x0416, &[0xe324])
-        },
         // Genesis Zircon 660 Pro on its 2.4G dongle 331a:502e (issue #485), as Genesis' own Zircon 660 Pro
         // software asks it: output report 5, 33 bytes, 05 24 FA 48, on the collection with no usage on
         // page 01 (the app's ini names 502e and the cable 5031, where it just shows 100 %). Not
@@ -969,6 +955,20 @@ pub(super) fn entries() -> Vec<Entry> {
                 Some(part)
             })],
             ..Entry::new("SMX Bonobo V2 RGB (cable)", "mouse", 0x248a, &[0xfb01])
+        },
+        // MelGeek's MG-Dongle 0416:e324 (issue #441), as MelGeek Hive (hive.melgeek.com, its Rust WASM
+        // core read with wabt on 2026-12-14) asks it on its "256" protocol: 10 60, zero-padded; the
+        // answer repeats 10 60, byte 2 its length (over 19: the long form), byte 9 the link (8 USB, 9
+        // 2.4G), byte 10 the level (Hive takes it only up to 100), long form bytes 15-16 the current
+        // (above 0: charging). The dongle also pushes F0 B0 frames with the same layout. Hive sends with
+        // report F0 when the dongle has it, else its largest report; the owner's scan doesn't show
+        // which, so the ids are tried in turn. Not confirmed. (upgrade-electron 519c66b)
+        Entry {
+            channel: Some(vec![Rule::page(0xff01), Rule::page(0xff00)]),
+            steps: vec![Step::new(vec![0x00, 0x10, 0x60], melgeek_battery)
+                .with_report_ids(vec![0xf0, 0, 1, 2, 3, 4, 5, 6, 7, 8])
+                .with_timeout(1700)],
+            ..Entry::new("MelGeek keyboard (MG-Dongle)", "keyboard", 0x0416, &[0xe324])
         },
         // Jabra Link 390 (HeadsetControl PR #632, 2e51 on Windows) and Link 380 (PR #596, 24c7).
         Entry {
@@ -1191,7 +1191,7 @@ mod tests {
         let x2 = names.iter().position(|n| *n == "Logitech G PRO X 2").unwrap();
         assert_eq!(
             names[x2 + 1..x2 + 10],
-            ["Dark Project ONIONITE 87 (2.4G)", "Maono PD100W", "Mouse on 1919:1919 receiver", "Yealink BT51 (headset)", "MelGeek keyboard (MG-Dongle)", "Genesis Zircon 660 Pro", "SMX Bonobo V2 RGB", "SMX Bonobo V2 RGB (cable)", "Jabra Link 390"],
+            ["Dark Project ONIONITE 87 (2.4G)", "Maono PD100W", "Mouse on 1919:1919 receiver", "Yealink BT51 (headset)", "Genesis Zircon 660 Pro", "SMX Bonobo V2 RGB", "SMX Bonobo V2 RGB (cable)", "MelGeek keyboard (MG-Dongle)", "Jabra Link 390"],
             "upgrade-electron 5b32f6e, 519c66b, 00483c3, 830fdfa"
         );
         let v9 = names.iter().position(|n| *n == "MCHOSE V9 PRO").unwrap();

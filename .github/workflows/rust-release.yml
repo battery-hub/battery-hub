@@ -26,29 +26,36 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
 
       # The Tauri command line, as an npm package (a ready-made binary; building it takes minutes).
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
       - name: Test
         working-directory: rust
-        run: cargo test --release -p hub-core -p battery-hub
+        run: cargo test --release --locked -p hub-core -p battery-hub
 
-      - name: Build and package
+      # Without the key: a build runs the build scripts of hundreds of packages.
+      - name: Build
+        shell: pwsh
+        run: |
+          $channel = if ($env:GITHUB_REF_NAME.Contains('-')) { 'beta' } else { 'final' }
+          ./rust/scripts/release.ps1 -Channel $channel -Tag $env:GITHUB_REF_NAME -BuildOnly
+
+      - name: Sign and package
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $channel = if ($env:GITHUB_REF_NAME.Contains('-')) { 'beta' } else { 'final' }
-          ./rust/scripts/release.ps1 -Channel $channel -Tag $env:GITHUB_REF_NAME
+          ./rust/scripts/release.ps1 -Channel $channel -Tag $env:GITHUB_REF_NAME -NoBuild -Sign
 
       - name: Draft the release
         shell: pwsh
@@ -61,8 +68,10 @@ jobs:
           $files = @(Get-ChildItem rust/dist -File | Where-Object Name -ne 'notes.md' | ForEach-Object FullName)
           # A re-run finds the draft it made before (gh finds drafts by tag too) and only uploads
           # the files again: GitHub would otherwise allow a second draft with the same tag.
-          gh release view $tag --json tagName 2>$null | Out-Null
+          $draft = gh release view $tag --json isDraft --jq .isDraft 2>$null
           if ($LASTEXITCODE -eq 0) {
+            # People have these files already, and their updaters the old signature.
+            if ($draft -ne 'true') { throw "$tag is published: its files are never replaced. Make a new version." }
             gh release upload $tag @files --clobber
           } else {
             # Created with its files in one go, so a draft never exists without them.

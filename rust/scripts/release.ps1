@@ -36,6 +36,10 @@ param(
   [string]$Tag,
   # Package an installer built before, without building again.
   [switch]$NoBuild,
+  # Build the installer unsigned and stop there: CI builds without the key in reach.
+  [switch]$BuildOnly,
+  # Sign the installer now (one built with -BuildOnly).
+  [switch]$Sign,
   [string]$Repo = 'battery-hub/battery-hub'
 )
 $ErrorActionPreference = 'Stop'
@@ -51,21 +55,32 @@ if ($Tag -and $Tag -ne "v$version") { throw "The tag $Tag doesn't match the vers
 $tag = "v$version"
 
 if ($KeyFile) { $env:TAURI_SIGNING_PRIVATE_KEY = (Resolve-Path $KeyFile).Path }
-if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw 'Set TAURI_SIGNING_PRIVATE_KEY (or pass -KeyFile): the update has to be signed.' }
+if (-not $BuildOnly -and -not $env:TAURI_SIGNING_PRIVATE_KEY) { throw 'Set TAURI_SIGNING_PRIVATE_KEY (or pass -KeyFile): the update has to be signed.' }
 
 $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'rust\target' }
 $nsisDir = Join-Path $targetDir 'release\bundle\nsis'
+
+# The Tauri command line: the installed one, else the npm package.
+function Invoke-Tauri([string[]]$TauriArgs) {
+  if (Get-Command cargo-tauri -ErrorAction SilentlyContinue) { & cargo tauri @TauriArgs } else { & npx --yes '@tauri-apps/cli@2.13.0' @TauriArgs }
+  if ($LASTEXITCODE -ne 0) { throw "tauri $($TauriArgs[0]) failed ($LASTEXITCODE)" }
+}
 
 # ---- build ----
 if (-not $NoBuild) {
   $tauriArgs = @('build', '--ci')
   if ($Channel -eq 'final') { $tauriArgs += @('--config', 'tauri.final.conf.json') }
+  if ($BuildOnly) {
+    # In a file: quotes in an argument don't survive Windows PowerShell.
+    $unsigned = Join-Path ([IO.Path]::GetTempPath()) 'battery-hub-unsigned.json'
+    [IO.File]::WriteAllText($unsigned, '{"bundle":{"createUpdaterArtifacts":false}}')
+    $tauriArgs += @('--config', $unsigned)
+  }
+  $tauriArgs += @('--', '--locked')
   if (Test-Path $nsisDir) { Remove-Item -Recurse -Force $nsisDir }
   Push-Location $app
   try {
-    $cargoTauri = Get-Command cargo-tauri -ErrorAction SilentlyContinue
-    if ($cargoTauri) { & cargo tauri @tauriArgs } else { & npx --yes '@tauri-apps/cli@2.13.0' @tauriArgs }
-    if ($LASTEXITCODE -ne 0) { throw "tauri build failed ($LASTEXITCODE)" }
+    Invoke-Tauri $tauriArgs
   } finally { Pop-Location }
 }
 
@@ -75,7 +90,15 @@ $product = if ($Channel -eq 'beta') { 'Battery Hub (Rust)' } else { 'Battery Hub
 $setup = @(Get-ChildItem $nsisDir -File -ErrorAction SilentlyContinue | Where-Object Name -eq "${product}_${version}_x64-setup.exe")
 if ($setup.Count -ne 1) { throw "No $Channel installer for $version in $nsisDir (expected ${product}_${version}_x64-setup.exe)" }
 $setup = $setup[0]
+if ($BuildOnly) { "Built, not signed: $($setup.FullName)"; return }
 $sig = "$($setup.FullName).sig"
+if ($Sign) {
+  # The key is read from the environment (its text, or the path to its file).
+  if (Test-Path $env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue) {
+    $env:TAURI_SIGNING_PRIVATE_KEY = [IO.File]::ReadAllText((Resolve-Path $env:TAURI_SIGNING_PRIVATE_KEY).Path).Trim()
+  }
+  Invoke-Tauri @('signer', 'sign', $setup.FullName)
+}
 if (-not (Test-Path $sig)) { throw "No updater signature beside $($setup.Name): is TAURI_SIGNING_PRIVATE_KEY right?" }
 
 # ---- the release's files ----

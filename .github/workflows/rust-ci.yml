@@ -1,0 +1,42 @@
+name: Rust CI
+
+# The Rust app's tests and clippy on Windows, for every push and pull request that touches it (or the
+# pages, pictures and translations it shares with the Electron app).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'rust/**'
+      - 'src/renderer/**'
+      - 'assets/**'
+      - '.github/workflows/rust-ci.yml'
+  pull_request:
+    paths:
+      - 'rust/**'
+      - 'src/renderer/**'
+      - 'assets/**'
+      - '.github/workflows/rust-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Rust
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy && rustup default 1.100.1
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      # Fails on clippy's correctness lints (errors by default) and suspicious code, not on style.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D clippy::suspicious
