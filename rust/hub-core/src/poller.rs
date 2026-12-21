@@ -582,18 +582,15 @@ impl Poller {
         if let Some(&(prev_c, prev_at)) = history.last() {
             let step = (cap - prev_c).abs();
             let coarse = cap % 5 == 0 && prev_c % 5 == 0;
-            if now - prev_at > TREND_GAP_MS || (step > TREND_MAX_STEP && !coarse) {
+            // A drop starts over too: with the rise from before it still counted, a level that went
+            // up and down on its own (50, 52, 55, 60, 59, 59) read as charging.
+            if cap < prev_c || now - prev_at > TREND_GAP_MS || (step > TREND_MAX_STEP && !coarse) {
                 history.clear();
             }
         }
         history.retain(|&(_, at)| now - at <= TREND_WINDOW_MS);
         history.push((cap, now));
-        let result = if history.len() < 2 {
-            false
-        } else {
-            let last = history[history.len() - 1].0;
-            last - history[0].0 >= TREND_MIN_RISE && last >= history[history.len() - 2].0
-        };
+        let result = cap - history[0].0 >= TREND_MIN_RISE;
         self.trend.insert(id.to_string(), history);
         result
     }
@@ -1247,6 +1244,10 @@ mod tests {
         assert!(!p.infer_charging("b", 40, 0));
         assert!(p.infer_charging("b", 45, m)); // coarse 5-point steps are not jumps
         assert!(!p.infer_charging("b", 47, m + TREND_GAP_MS + 1)); // a long silence starts over
+        // a level that climbs and drops again isn't charging, and a real climb after it is
+        let mut wander = |levels: &[u8]| levels.iter().enumerate().map(|(i, c)| p.infer_charging("c", *c, i as i64 * m)).collect::<Vec<_>>();
+        assert_eq!(wander(&[50, 52, 55, 60, 59, 59])[4..], [false, false]);
+        assert_eq!(wander(&[59, 60, 61]), [false, false, true]);
     }
 
     #[test]

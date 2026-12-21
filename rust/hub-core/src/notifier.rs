@@ -1,7 +1,7 @@
 //! When to show a notification (port of the logic in src/main/notifier.js). This decides; the app
 //! shows the toast (translated) with the picture named in `Alert::icon`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
@@ -12,6 +12,8 @@ use crate::card::Card;
 pub const CHARGING_QUIET_MS: i64 = 5 * 60_000;
 /// Points above the alert level a battery must reach before it can alert again.
 pub const LOW_RECOVER: f64 = 5.0;
+/// Taken off its charger at this level or above, a battery counts as charged.
+const CHARGED_FROM: u8 = 95;
 const DAY_MS: f64 = 24.0 * 3_600_000.0;
 
 /// One notification, in English (the app translates title and body with the same table the
@@ -86,11 +88,19 @@ pub struct Notifier {
     was_low: HashMap<String, bool>,
     was_charging: HashMap<String, bool>,
     charging_alert_at: HashMap<String, i64>,
+    /// Already told that it is full, and not been used since.
+    told_full: HashSet<String>,
+    /// When the app started. The level a card was saved with is older, and says nothing about now.
+    since: i64,
 }
 
 impl Notifier {
     pub fn new() -> Self {
-        Self::default()
+        Self::since(now_ms())
+    }
+
+    fn since(since: i64) -> Self {
+        Notifier { since, ..Default::default() }
     }
 
     /// notifier.js `check(device)`: called on every battery update; the alerts to show for this
@@ -98,7 +108,7 @@ impl Notifier {
     pub fn check(&mut self, card: &Card, settings: &Map<String, Value>, now: i64) -> Vec<Alert> {
         let mut out = Vec::new();
         let Some(reading) = card.last_reading else { return out };
-        if card.is_offline() {
+        if card.is_offline() || card.last_reading_at.unwrap_or(0.0) < self.since as f64 {
             return out;
         }
         let s_bool = |k: &str| settings.get(k).and_then(Value::as_bool).unwrap_or(false);
@@ -129,8 +139,17 @@ impl Notifier {
             self.charging_alert_at.insert(card.id.clone(), now);
             out.push(alert_charging(&name, cap));
         }
-        if s_bool("notifyCharged") && was == Some(true) && !charging && cap >= 95 {
-            out.push(alert_charged(&name, cap));
+        // Full while still on its charger, or taken off it nearly full: once, until it has been used.
+        // One that is already full when the app starts stays quiet.
+        let full = cap == 100 && charging;
+        if cap < CHARGED_FROM {
+            self.told_full.remove(&card.id);
+        } else if was == Some(true) && (full || !charging) {
+            if self.told_full.insert(card.id.clone()) && s_bool("notifyCharged") {
+                out.push(alert_charged(&name, cap));
+            }
+        } else if was.is_none() && full {
+            self.told_full.insert(card.id.clone());
         }
         self.was_charging.insert(card.id.clone(), charging);
         out
@@ -156,6 +175,7 @@ impl Notifier {
         self.was_low.remove(id);
         self.was_charging.remove(id);
         self.charging_alert_at.remove(id);
+        self.told_full.remove(id);
     }
 }
 
@@ -169,13 +189,55 @@ mod tests {
         let mut c = Card::new("m");
         c.product = Some("Mouse".into());
         c.last_reading = Some(Reading::new(cap, charging));
+        c.last_reading_at = Some(1.0);
         c
+    }
+
+    #[test]
+    fn a_level_from_before_the_start_raises_no_alert() {
+        let s = default_settings();
+        let mut n = Notifier::since(1000);
+        let mut c = card(5, false);
+        c.last_reading_at = Some(999.0);
+        assert!(n.check(&c, &s, 2000).is_empty());
+        // nor does the first new reading count as a change from it
+        c = card(50, true);
+        c.last_reading_at = Some(1500.0);
+        assert!(n.check(&c, &s, 2000).is_empty());
+        c = card(5, false);
+        c.last_reading_at = Some(1600.0);
+        assert_eq!(n.check(&c, &s, 2000), vec![alert_low("Mouse", 5)]);
+    }
+
+    #[test]
+    fn full_is_told_once_per_charge_on_the_charger_or_off_it() {
+        let mut s = default_settings();
+        s.insert("notifyCharged".into(), serde_json::json!(true));
+        s.insert("notifyCharging".into(), serde_json::json!(false));
+        let mut n = Notifier::since(0);
+        let mut told = |cap, charging| !n.check(&card(cap, charging), &s, 0).is_empty();
+        assert!(!told(98, true));
+        assert!(!told(99, true));
+        assert!(told(100, true), "still on its charger");
+        assert!(!told(100, true));
+        assert!(!told(100, false), "taken off: already told");
+        assert!(!told(96, true) && !told(97, false), "back on for a moment");
+        assert!(!told(94, false) && !told(94, true));
+        assert!(told(95, false), "taken off nearly full");
+        assert!(!told(94, true) && !told(94, false), "taken off too early");
+        // a device that stops at 100 by saying it no longer charges
+        assert!(!told(99, true));
+        assert!(told(100, false));
+        // already full when the app starts
+        n = Notifier::since(0);
+        let mut told = |cap, charging| !n.check(&card(cap, charging), &s, 0).is_empty();
+        assert!(!told(100, true) && !told(100, true) && !told(100, false));
     }
 
     #[test]
     fn low_alert_once_per_crossing() {
         let s = default_settings();
-        let mut n = Notifier::new();
+        let mut n = Notifier::since(0);
         assert_eq!(n.check(&card(20, false), &s, 0), vec![alert_low("Mouse", 20)]);
         assert!(n.check(&card(19, false), &s, 0).is_empty());
         assert!(n.check(&card(21, false), &s, 0).is_empty()); // wobble above the level
@@ -187,7 +249,7 @@ mod tests {
     #[test]
     fn charging_only_on_a_real_change_and_quietly() {
         let s = default_settings();
-        let mut n = Notifier::new();
+        let mut n = Notifier::since(0);
         assert!(n.check(&card(50, true), &s, 0).is_empty()); // already charging at start
         assert!(n.check(&card(50, false), &s, 1).is_empty());
         assert_eq!(n.check(&card(51, true), &s, CHARGING_QUIET_MS), vec![alert_charging("Mouse", 51)]);
