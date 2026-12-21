@@ -23,7 +23,7 @@ mod ble;
 mod devnode;
 mod misiom;
 mod scan;
-mod usb_watch;
+pub(crate) mod usb_watch;
 mod xppen;
 
 use std::sync::{mpsc, Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, Weak};

@@ -7,6 +7,7 @@
 //! lines; here the notification is registered in-process and calls [`UsbWatch::start`]'s callback
 //! once things settle, on a thread of the watch's own.
 
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,6 +20,17 @@ pub const SETTLE_MS: u64 = 1500;
 pub const RESTART_MS: u64 = 10_000;
 /// ...at most this many times.
 pub const MAX_RESTARTS: u32 = 5;
+
+/// HID interfaces that came or went since the app started, and the notifications registered now.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+static WATCHES: AtomicUsize = AtomicUsize::new(0);
+
+/// A number that is different once a HID device came or went (at once, not settled), so a list of
+/// devices is only asked for again when it can have changed. `None` while Windows isn't reporting
+/// changes to any [`UsbWatch`].
+pub fn changes() -> Option<u64> {
+    (WATCHES.load(Ordering::SeqCst) > 0).then(|| CHANGES.load(Ordering::SeqCst))
+}
 
 /// HID arrival and removal notifications, debounced (usb-watch.js `start`/`stop`). Stops when
 /// dropped.
@@ -233,7 +245,7 @@ mod cm {
     };
     use windows::Win32::Devices::HumanInterfaceDevice::GUID_DEVINTERFACE_HID;
 
-    use super::{Registration, Shared};
+    use super::{Ordering, Registration, Shared, CHANGES, WATCHES};
 
     // Zeroed first, then set: a union literal would leave the rest of the 400-byte union unset.
     #[allow(clippy::field_reassign_with_default)]
@@ -254,10 +266,13 @@ mod cm {
             unsafe { drop(Arc::from_raw(context)) };
             return None;
         }
+        CHANGES.fetch_add(1, Ordering::SeqCst); // what came or went before this wasn't seen
+        WATCHES.fetch_add(1, Ordering::SeqCst);
         Some(Registration { handle: handle.0 as usize, context: context as usize })
     }
 
     pub(super) fn unregister(registration: Registration) {
+        WATCHES.fetch_sub(1, Ordering::SeqCst);
         // SAFETY: both came from `register`. CM_Unregister_Notification waits for callbacks still
         // running (it must not be called from one), so the context can be released after it.
         unsafe {
@@ -275,6 +290,7 @@ mod cm {
         _event_size: u32,
     ) -> u32 {
         if action == CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL || action == CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL {
+            CHANGES.fetch_add(1, Ordering::SeqCst);
             // SAFETY: the context is the `Shared` registered with this callback, alive until
             // unregistered.
             if let Some(shared) = unsafe { context.cast::<Shared>().as_ref() } {
@@ -288,7 +304,7 @@ mod cm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::AtomicU32;
 
     /// Registration that fails a given number of times, then works.
     #[derive(Default)]

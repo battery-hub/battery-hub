@@ -30,6 +30,7 @@
 //! device is there the headset is charging: "cable" is sent instead of "off", and "uncabled" when
 //! it is pulled out.
 
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -38,6 +39,7 @@ use std::time::{Duration, Instant};
 
 use super::exchange::pad;
 use super::Driver;
+use crate::system::usb_watch;
 use crate::{Hid, LogicalDevice, Profile, Reading, Res};
 
 pub const VENDOR_ID: u16 = 0x3837;
@@ -63,6 +65,10 @@ const RETRY_S: f64 = 5.0;
 const ABSENT_SLEEP_S: f64 = 2.0;
 /// How often the reader checks the dongle is still there (and the cable).
 const ENUM_CHECK_S: f64 = 2.0;
+/// How long a list of the dongle's collections stands while Windows reports no USB change. Asking for
+/// it makes Windows look at every HID device: done every 2 s, it was three quarters of the CPU time
+/// the whole app used.
+const LIST_STANDS_S: f64 = 60.0;
 /// The pause between passes over the collections: longer after one gave a frame.
 const AFTER_READ_SLEEP_S: f64 = 0.4;
 const IDLE_SLEEP_S: f64 = 0.15;
@@ -385,6 +391,21 @@ impl Drop for RunningFlag {
     }
 }
 
+/// The last list of one product's collections.
+struct Listed {
+    /// [`usb_watch::changes`] before it was asked for.
+    changes: Option<u64>,
+    at: f64,
+    list: Vec<(CString, u16)>,
+}
+
+impl Listed {
+    /// Whether it still stands. Without Windows reporting changes it never does.
+    fn stands(&self, changes: Option<u64>, now: f64) -> bool {
+        changes.is_some() && self.changes == changes && now - self.at < LIST_STANDS_S
+    }
+}
+
 /// The reader thread's view of the real system: its own `Hid`, for the handles and for the list of
 /// the dongle's collections (about 50 ms here against 120 ms for a full `Hid::list`).
 ///
@@ -397,12 +418,13 @@ struct Live<F> {
     epoch: Instant,
     on_event: F,
     hid: Hid,
+    listed: HashMap<u16, Listed>,
 }
 
 impl<F: Fn(HeadsetEvent)> Live<F> {
     fn new(control: Arc<Control>, on_event: F) -> Option<Self> {
         match Hid::new() {
-            Ok(hid) => Some(Live { control, epoch: Instant::now(), on_event, hid }),
+            Ok(hid) => Some(Live { control, epoch: Instant::now(), on_event, hid, listed: HashMap::new() }),
             Err(_) => {
                 on_event(HeadsetEvent::Status(UNAVAILABLE.into()));
                 None
@@ -433,7 +455,13 @@ impl<F: Fn(HeadsetEvent)> ReaderIo for Live<F> {
 
     /// An enumeration error reads as "nothing there" (hidapi's C enumeration can't tell the two apart).
     fn enumerate(&mut self, product_id: u16) -> Vec<(CString, u16)> {
-        self.hid.paths_of(VENDOR_ID, product_id).unwrap_or_default()
+        let (changes, at) = (usb_watch::changes(), self.now());
+        if let Some(last) = self.listed.get(&product_id).filter(|l| l.stands(changes, at)) {
+            return last.list.clone();
+        }
+        let list = self.hid.paths_of(VENDOR_ID, product_id).unwrap_or_default();
+        self.listed.insert(product_id, Listed { changes, at, list: list.clone() });
+        list
     }
 
     fn open(&mut self, path: &CStr) -> Res<()> {
@@ -863,6 +891,16 @@ mod tests {
         run(&mut f);
         assert_eq!(events(&f), [HeadsetEvent::Ready]);
         assert!(f.writes.is_empty());
+    }
+
+    #[test]
+    fn the_list_stands_until_windows_reports_a_change() {
+        let listed = Listed { changes: Some(4), at: 10.0, list: Vec::new() };
+        assert!(listed.stands(Some(4), 12.0));
+        assert!(!listed.stands(Some(5), 12.0), "something came or went");
+        assert!(!listed.stands(Some(4), 10.0 + LIST_STANDS_S), "now and then anyway");
+        assert!(!listed.stands(None, 12.0), "nobody would tell");
+        assert!(!Listed { changes: None, ..listed }.stands(None, 12.0));
     }
 
     // ---------- the thread ----------
