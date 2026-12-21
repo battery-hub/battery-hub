@@ -48,15 +48,8 @@ function sparkColor(pct, charging) {
   return 'var(--level-high)';
 }
 
-function formatDuration(hours) {
-  if (hours >= 24) {
-    const d = Math.floor(hours / 24);
-    const h = Math.round(hours - d * 24);
-    return h ? `${d}d ${h}h` : `${d}d`;
-  }
-  if (hours >= 1) return `${Math.round(hours)}h`;
-  return `${Math.max(5, Math.round(hours * 60))}m`;
-}
+// Switched off between uses, so its time left is counted in time it is on (estimate.js).
+const drainOptions = (dev) => ({ inUse: ['headset', 'controller'].includes(deviceIconName(dev)) });
 
 // Time-to-empty from the whole persisted history. We sum every genuine *discharging*
 // interval (skipping charging stretches and implausibly long gaps) to get an average
@@ -79,7 +72,7 @@ function renderHistory(card, dev, charging, offline) {
   let est = '';
   if (!offline && !charging && hasRecentReading(dev)) {
     const currentCap = dev.lastReading ? dev.lastReading.capacity : null;
-    const hoursLeft = estimateHoursLeft(dev.history, currentCap);
+    const hoursLeft = estimateHoursLeft(dev.history, currentCap, drainOptions(dev));
     if (hoursLeft != null) est = `~${formatDuration(hoursLeft)} left`;
   }
   card.estimateEl.textContent = est;
@@ -112,6 +105,11 @@ document.addEventListener('mousemove', (e) => {
 // ---------- navigation ----------
 
 function switchView(view) {
+  // Leaving the Set up page ends its scan, so the next device's scan doesn't wait for it.
+  if (view !== 'calibrate' && state.calibration) {
+    if (state.calibration.stopScan) state.calibration.stopScan();
+    state.calibration = null;
+  }
   state.view = view;
   document.querySelectorAll('.nav-item').forEach((el) => el.classList.toggle('active', el.dataset.view === view));
   document.querySelectorAll('.view').forEach((el) => el.classList.remove('active'));
@@ -241,6 +239,8 @@ document.addEventListener('click', () => {
   document.querySelectorAll('.menu-dropdown').forEach((d) => { d.hidden = true; });
 });
 
+let cardIds = 0;
+
 function buildDeviceCard(dev) {
   const tpl = document.getElementById('device-card-template');
   const el = tpl.content.firstElementChild.cloneNode(true);
@@ -249,7 +249,14 @@ function buildDeviceCard(dev) {
   el.draggable = currentSettings.sortMode === 'manual';
   el.tabIndex = 0;
   el.setAttribute('aria-haspopup', 'dialog');
-  el.setAttribute('aria-label', `${dev.customName || dev.product || 'Device'}: open details`);
+  // Read out as "MX Master 3S, 45%, Updated 5s ago".
+  el.setAttribute('role', 'group');
+  const spoken = ['device-name', 'gauge-pct', 'device-sub'].map((name) => {
+    const part = el.querySelector(`.${name}`);
+    part.id = `card-${++cardIds}`;
+    return part.id;
+  });
+  el.setAttribute('aria-labelledby', spoken.join(' '));
   el.addEventListener('click', (e) => {
     if (e.target.closest('button, input, .device-type-icon, .menu-dropdown, .icon-picker')) return;
     if (document.querySelector('.menu-dropdown:not([hidden]), .icon-picker')) return; // this click just dismisses them
@@ -303,6 +310,9 @@ function buildDeviceCard(dev) {
     document.querySelectorAll('.icon-picker').forEach((p) => p.remove()); // close any open icon picker
     document.querySelectorAll('.menu-dropdown').forEach((d) => { if (d !== dropdown) d.hidden = true; });
     dropdown.hidden = !dropdown.hidden;
+    const removeItem = dropdown.querySelector('.menu-remove');
+    removeItem.classList.remove('confirm');
+    removeItem.textContent = 'Remove';
   });
   el.querySelector('.menu-refresh').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -316,6 +326,12 @@ function buildDeviceCard(dev) {
   });
   // Change the icon by clicking the icon itself (no longer a ⋯ menu item).
   const typeIcon = el.querySelector('.device-type-icon');
+  typeIcon.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    e.stopPropagation();
+    typeIcon.click();
+  });
   typeIcon.addEventListener('click', (e) => {
     e.stopPropagation();
     dropdown.hidden = true;
@@ -331,8 +347,15 @@ function buildDeviceCard(dev) {
     await window.batteryHub.setDeviceHidden(dev.id, !dev.hidden);
     refreshDashboard();
   });
-  el.querySelector('.menu-remove').addEventListener('click', async (e) => {
+  // Removing also drops the name, the settings and the history, so it takes a second click.
+  const removeBtn = el.querySelector('.menu-remove');
+  removeBtn.addEventListener('click', async (e) => {
     e.stopPropagation();
+    if (!removeBtn.classList.contains('confirm')) {
+      removeBtn.classList.add('confirm');
+      removeBtn.textContent = 'Click again to remove';
+      return;
+    }
     await window.batteryHub.removeDevice(dev.id);
     refreshDashboard();
   });
@@ -385,6 +408,18 @@ function animatePct(card, to) {
 
 const READS_BEFORE_REPORT = 3;
 
+// What a card says about a failed read. The driver's own words stay in the support check and report.
+function plainReadError(error) {
+  if (/busy|another app|is using the/i.test(error)) return 'Another app is using this device';
+  if (/^needs Python/i.test(error)) return 'Needs Python';
+  if (/ in Settings$/.test(error)) return 'Turned off in Settings';
+  if (/not connected/i.test(error)) return 'Not connected';
+  if (/ no battery level /i.test(error)) return "Its dongle doesn't report the battery";
+  if (/\bis (off|asleep)$/i.test(error)) return 'Asleep or off';
+  if (/not answering|timeout|timed out/i.test(error)) return 'Not answering right now';
+  return "Can't read this device's battery";
+}
+
 function applyReading(card, dev) {
   const reading = dev.lastReading;
   const pct = reading ? reading.capacity : null;
@@ -425,7 +460,7 @@ function applyReading(card, dev) {
   } else if (dev.lastError && /cannot write|write to hid/i.test(dev.lastError)) {
     sub = "Can't read this device's battery";
   } else {
-    sub = dev.lastError || 'Waiting…';
+    sub = dev.lastError ? plainReadError(dev.lastError) : 'Waiting…';
   }
   card.subEl.textContent = sub;
   // The device behind a dock or receiver, when its driver says which (the Razer Mouse Dock Pro, #336).
@@ -467,6 +502,7 @@ async function refreshDiscover() {
   const list = document.getElementById('discover-list');
   let live;
   let saved;
+  if (!list.children.length) list.innerHTML = '<div class="empty-state"><p class="empty-title">Looking for devices…</p></div>';
   try {
     [live, saved] = await Promise.all([
       window.batteryHub.listLiveDevices(),
@@ -572,6 +608,9 @@ const SCAN_SECONDS = 30;
 async function runCapture() {
   const btn = document.getElementById('start-capture-btn');
   const results = document.getElementById('capture-results');
+  // The person can go back and open another device while this runs: its result belongs to this one.
+  const mine = state.calibration;
+  const left = () => state.calibration !== mine;
   btn.disabled = true;
   btn.textContent = 'Scanning…';
   document.getElementById('scan-report').replaceChildren();
@@ -598,6 +637,7 @@ async function runCapture() {
     cancelBtn.textContent = 'Cancelling…';
     window.batteryHub.cancelCapture().catch(() => {});
   });
+  mine.stopScan = () => { cancelled = true; window.batteryHub.cancelCapture().catch(() => {}); };
   const bar = document.getElementById('scan-bar');
   const timerEl = document.getElementById('scan-timer');
   const startedAt = Date.now();
@@ -610,18 +650,22 @@ async function runCapture() {
 
   let frames = [];
   try {
-    frames = await window.batteryHub.capture(state.calibration.id);
+    frames = await window.batteryHub.capture(mine.id);
   } catch (e) {
     clearInterval(ticker);
+    mine.stopScan = null;
+    if (left()) return;
     const message = plainError(e);
     results.innerHTML = `<div class="step-card"><div class="step-desc">Scan failed: ${escapeHtml(message)}</div></div>`;
     btn.disabled = false;
     btn.textContent = 'Scan again';
-    noteScan(state.calibration, [], message);
+    noteScan(mine, [], message);
     return;
   }
 
   clearInterval(ticker);
+  mine.stopScan = null;
+  if (left()) return;
   btn.disabled = false;
   if (cancelled) {
     // Nothing is shown or reported from a scan the user stopped: it may have missed the frame.
@@ -630,9 +674,9 @@ async function runCapture() {
     return;
   }
   btn.textContent = 'Scan again';
-  state.calibration.frames = frames;
+  mine.frames = frames;
   renderCaptureResults();
-  noteScan(state.calibration, frames, null);
+  noteScan(mine, frames, null);
 }
 
 function renderCaptureResults() {
@@ -835,12 +879,31 @@ function applyClientSettings(s) {
   document.body.classList.toggle('reduce-motion', !!s.reduceMotion);
 }
 
+// Each control is named by its row's title, for screen readers. By id, so the name follows the language.
+function nameSettingControls() {
+  document.querySelectorAll('.settings-row').forEach((row, i) => {
+    const title = row.querySelector('.settings-title');
+    if (!title) return;
+    title.id = title.id || `setting-title-${i}`;
+    row.querySelectorAll('.toggle, .segmented, select, input').forEach((control) => {
+      if (control.hasAttribute('aria-label')) return; // it says more than the row does
+      if (control.matches('.segmented')) control.setAttribute('role', 'group');
+      control.setAttribute('aria-labelledby', title.id);
+    });
+  });
+}
+
 function reflectSettingControls(s) {
   document.querySelectorAll('.toggle[data-setting]').forEach((t) => {
     t.classList.toggle('on', !!s[t.dataset.setting]);
+    t.setAttribute('aria-checked', String(!!s[t.dataset.setting]));
   });
   document.querySelectorAll('.segmented[data-setting]').forEach((seg) => {
-    seg.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.value === s[seg.dataset.setting]));
+    seg.querySelectorAll('button').forEach((b) => {
+      const active = b.dataset.value === s[seg.dataset.setting];
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
   });
   document.querySelectorAll('input[data-setting], select[data-setting]').forEach((inp) => {
     inp.value = s[inp.dataset.setting];
@@ -1054,6 +1117,7 @@ setInterval(() => {
 
 (async () => {
   wireSettingsControls();
+  nameSettingControls();
   wireGridDnd();
   initAbout();
   await loadSettings();

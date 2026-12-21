@@ -15,7 +15,10 @@
 // drops made that wobble look like a fast drain. A bigger rise is a charge the device didn't flag.
 const WOBBLE = 15;
 
-function drainRatePerHour(history) {
+// inUse: for a device that is switched off between uses (a headset, a controller), "time left" means
+// time it is on, so an interval it was off in (marked by history.js) doesn't count. A mouse or a
+// keyboard just sleeps, and there the time left is by the clock.
+function drainRatePerHour(history, { inUse = false } = {}) {
   if (!history || history.length < 2) return null;
   let totalDrop = 0;   // % of battery lost
   let totalHours = 0;  // over this many hours of real discharging
@@ -23,6 +26,7 @@ function drainRatePerHour(history) {
     const a = history[i - 1];
     const b = history[i];
     if (a.ch || b.ch) continue;             // ignore any interval touching a charge
+    if (inUse && b.off) continue;
     const drop = a.c - b.c;                 // positive => discharged, 0 => flat
     const hours = (b.t - a.t) / 3600000;
     if (drop < -WOBBLE || hours <= 0) continue; // an unflagged charge, or a bad timestamp
@@ -34,10 +38,21 @@ function drainRatePerHour(history) {
   return totalDrop / totalHours;
 }
 
-function estimateHoursLeft(history, currentCap) {
+function estimateHoursLeft(history, currentCap, options) {
   if (currentCap == null) return null;
-  const rate = drainRatePerHour(history);
+  const rate = drainRatePerHour(history, options);
   return rate ? currentCap / rate : null;
+}
+
+// "1d 4h", "7h", "25m". Rounded before it is split, so 47.8 hours is "2d" and not "1d 24h".
+function formatDuration(hours) {
+  const whole = Math.round(hours);
+  if (whole >= 24) {
+    const h = whole % 24;
+    return `${Math.floor(whole / 24)}d${h ? ` ${h}h` : ''}`;
+  }
+  const minutes = Math.max(5, Math.round(hours * 60));
+  return minutes < 60 ? `${minutes}m` : `${whole}h`;
 }
 
 // When the device was last on charge. Devices without a charging flag show up as a rise, but only
@@ -93,5 +108,5 @@ function urgencyCompare(a, b) {
 
 // Node (tests) only — `module` is undefined in the browser, so this is a no-op there.
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { drainRatePerHour, estimateHoursLeft, hasRecentReading, lastChargedAt, isOffline, offLabel, isCharging, urgencyCompare };
+  module.exports = { drainRatePerHour, estimateHoursLeft, formatDuration, hasRecentReading, lastChargedAt, isOffline, offLabel, isCharging, urgencyCompare };
 }

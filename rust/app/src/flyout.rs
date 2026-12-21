@@ -211,12 +211,8 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             }
         })
         .build()?;
-    #[cfg(windows)]
-    let _ = win.with_webview(|page| {
-        if let Ok(core) = unsafe { page.controller().CoreWebView2() } {
-            crate::no_browser_keys(&core);
-        }
-    });
+    // Blank after a crash: the next click builds a new one.
+    crate::watch_page(&win, |app| app.state::<crate::Shared>().flyout.destroy(app));
     let handle = app.clone();
     win.on_window_event(move |event| {
         if let tauri::WindowEvent::Focused(false) = event {

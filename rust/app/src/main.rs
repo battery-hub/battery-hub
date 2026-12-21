@@ -291,7 +291,7 @@ fn create_main_window(app: &AppHandle, show: bool) {
             return;
         }
     };
-    watch_page(&win);
+    watch_page(&win, rebuild_window);
     apply_theme(app);
     window_snap::install(&win);
     // The opening size can land a fraction of a pixel off at some scales.
@@ -353,9 +353,10 @@ pub(crate) fn is_own_page(url: &tauri::Url) -> bool {
     url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost") || url.as_str() == "about:blank"
 }
 
-/// The page's process ended (a crash, or WebView2 updated itself): the window would stay blank.
+/// The page's process ended (a crash, or WebView2 updated itself): the window would stay blank, so
+/// `crashed` takes it away. Also switches off the browser's keys.
 #[cfg(windows)]
-fn watch_page(win: &tauri::WebviewWindow) {
+pub(crate) fn watch_page(win: &tauri::WebviewWindow, crashed: fn(&AppHandle)) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     };
@@ -372,7 +373,7 @@ fn watch_page(win: &tauri::WebviewWindow) {
             // Its helper processes (graphics, sound) come back by themselves.
             if [COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED].contains(&kind) {
                 let app = app.clone();
-                std::thread::spawn(move || rebuild_window(&app));
+                std::thread::spawn(move || crashed(&app));
             }
             Ok(())
         }));
@@ -387,11 +388,11 @@ fn watch_page(win: &tauri::WebviewWindow) {
 }
 
 #[cfg(not(windows))]
-fn watch_page(_win: &tauri::WebviewWindow) {}
+pub(crate) fn watch_page(_win: &tauri::WebviewWindow, _crashed: fn(&AppHandle)) {}
 
 /// A browser's own keys (F5, Ctrl+P, Ctrl+F, F12) do nothing in the app's windows.
 #[cfg(windows)]
-pub(crate) fn no_browser_keys(core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2) {
+fn no_browser_keys(core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
     use windows::core::Interface;
     let set = || unsafe { core.Settings()?.cast::<ICoreWebView2Settings3>()?.SetAreBrowserAcceleratorKeysEnabled(false) };
@@ -1084,9 +1085,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     // The installer opens the window whatever the startup setting. Started hidden, there is no
     // window until it is opened from the tray; without tray icons a hidden start would leave
-    // nothing to open it from.
+    // nothing to open it from. Start minimized is about the start with Windows, which passes --hidden:
+    // opening the app by hand shows the window.
     let args: Vec<String> = std::env::args().collect();
-    let start_hidden = !args.iter().any(|a| a == "--show") && tray_enabled && (start_minimized || args.iter().any(|a| a == "--hidden"));
+    let start_hidden = !args.iter().any(|a| a == "--show") && tray_enabled && args.iter().any(|a| a == "--hidden");
     if !start_hidden {
         create_main_window(&handle, true);
     }

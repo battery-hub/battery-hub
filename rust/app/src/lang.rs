@@ -80,7 +80,7 @@ static LOW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.+) is at (\d+)%\.
 static IS_CHARGING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.+) is charging \((\d+)%\)\.$").unwrap());
 static IS_CHARGED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.+) is charged \((\d+)%\)\.$").unwrap());
 static STALE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(.+): last reading (\d+) days? ago\. Connect it in a way Battery Hub can read, like Bluetooth, to update it\.$").unwrap()
+    Regex::new(r"^(.+): last reading (\d+) days? ago\. The next one comes when Battery Hub can read it again\.$").unwrap()
 });
 
 /// The words only the Rust app says (the windows' table comes from the Electron app). In the order
@@ -186,14 +186,26 @@ fn pattern(text: &str, lang: &str) -> Option<String> {
     }
     if let Some(m) = STALE.captures(text) {
         return Some(match lang {
+            "es" => format!(
+                "{}: última lectura hace {} {}. La próxima llegará cuando Battery Hub pueda volver a leerlo.",
+                &m[1],
+                &m[2],
+                if &m[2] == "1" { "día" } else { "días" }
+            ),
+            "zh" => format!("{}：上次读数在 {} 天前。Battery Hub 再次读到该设备时会更新。", &m[1], &m[2]),
+            "he" => format!(
+                "{}: הקריאה האחרונה הייתה לפני {}. הבאה תגיע כש-Battery Hub יוכל לקרוא אותו שוב.",
+                &m[1],
+                if &m[2] == "1" { "יום".to_string() } else { format!("{} ימים", &m[2]) }
+            ),
             "pt" => format!(
-                "{}: última leitura há {} {}. Conecte-o de um jeito que o Battery Hub consiga ler, como o Bluetooth, para atualizar.",
+                "{}: última leitura há {} {}. A próxima virá quando o Battery Hub conseguir lê-lo de novo.",
                 &m[1],
                 &m[2],
                 if &m[2] == "1" { "dia" } else { "dias" }
             ),
             "ru" => format!(
-                "Устройство «{}»: последние данные получены {} {} назад. Подключите его так, чтобы Battery Hub мог прочитать заряд, например по Bluetooth.",
+                "Устройство «{}»: последние данные получены {} {} назад. Новые появятся, когда Battery Hub снова сможет их прочитать.",
                 &m[1],
                 &m[2],
                 ru_plural(&m[2], "день", "дня", "дней")
@@ -257,6 +269,15 @@ mod tests {
     }
 
     /// What the Rust app itself says is translated, buttons included.
+    #[test]
+    fn the_old_reading_alert_is_translated() {
+        let text = hub_core::notifier::alert_stale("Mouse", 3).body;
+        for lang in ["es", "zh", "he", "pt", "ru"] {
+            let said = translate(&text, lang);
+            assert!(said != text && said.contains("Mouse") && said.contains('3'), "{lang}: {said}");
+        }
+    }
+
     #[test]
     fn the_rust_apps_own_words_are_translated() {
         for text in [

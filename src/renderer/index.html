@@ -406,7 +406,7 @@
 
   <template id="device-card-template">
     <div class="device-card">
-      <button class="icon-btn menu-btn" title="More">
+      <button class="icon-btn menu-btn" title="More" aria-label="More">
         <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg>
       </button>
       <div class="menu-dropdown" hidden>
@@ -435,7 +435,7 @@
 
       <div class="card-info">
         <div class="card-title">
-          <div class="device-type-icon" title="Change icon"></div>
+          <div class="device-type-icon" title="Change icon" role="button" tabindex="0" aria-label="Change icon"></div>
           <div class="device-name" data-no-translate></div>
         </div>
         <div class="device-model" data-no-translate hidden></div>

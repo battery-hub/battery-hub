@@ -391,13 +391,11 @@
   // After a page change inside the pop-up, focus goes to the new page's title, so a screen reader
   // reads where the user is and Tab goes on from the top of the page. Back from Set up, it then
   // moves to that device's Set up button once the list is drawn again (refreshDiscover is async).
-  function focusPage(view, from) {
+  function focusPage(view, product) {
     const heading = document.querySelector(`#view-${view} .view-header h1`);
     if (!heading) { popup.panel.focus({ preventScroll: true }); return; }
     heading.tabIndex = -1;
     heading.focus({ preventScroll: true });
-    const product = from === 'calibrate' && view === 'discover' && typeof state !== 'undefined'
-      && state.calibration && state.calibration.product;
     const list = document.getElementById('discover-list');
     if (!product || !list) return;
     const observer = new MutationObserver(() => {
@@ -490,6 +488,9 @@
       // The panel's own entrance is the page's: no second slide inside it. A page changed inside
       // the open panel (Add device -> Set up and back) keeps the page's slide.
       popup.layer.classList.toggle('fresh', !wasOpen);
+      // Which device's Set up is left: app.js forgets it with the page.
+      const product = from === 'calibrate' && view === 'discover' && typeof state !== 'undefined'
+        && state.calibration && state.calibration.product;
       const result = original.call(this, view, ...rest);
       if (devices) devices.classList.add('active');
       popup.page = view;
@@ -503,7 +504,7 @@
         popup.gen += 1;
         popup.scroller.scrollTop = 0;
         // The control that changed the page is hidden with its page: focus goes to the new one.
-        if (!document.getElementById(`view-${view}`).contains(document.activeElement)) focusPage(view, from);
+        if (!document.getElementById(`view-${view}`).contains(document.activeElement)) focusPage(view, product);
       }
       return result;
     };

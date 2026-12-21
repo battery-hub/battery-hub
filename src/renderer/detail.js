@@ -198,10 +198,10 @@ chartBox.addEventListener('keydown', (e) => {
 
 // Per day for slow devices (a mouse loses a few % a day); per hour for ones that would lose more
 // than a full charge in a day, such as a controller in play, where "238% a day" reads as broken.
-function formatRate(rate) {
+function formatRate(rate, perHour) {
   if (!rate) return 'Still learning';
   const daily = rate * 24;
-  return daily >= 100 ? `${rate.toFixed(1)}% an hour` : `${daily.toFixed(1)}% a day`;
+  return perHour || daily >= 100 ? `${rate.toFixed(1)}% an hour` : `${daily.toFixed(1)}% a day`;
 }
 
 function renderDetail() {
@@ -212,8 +212,8 @@ function renderDetail() {
   const status = statusOf(dev);
   const charging = isCharging(dev);
   const offline = isOffline(dev);
-  const rate = drainRatePerHour(dev.history);
-  const hoursLeft = estimateHoursLeft(dev.history, pct);
+  const rate = drainRatePerHour(dev.history, drainOptions(dev));
+  const hoursLeft = estimateHoursLeft(dev.history, pct, drainOptions(dev));
   const charged = lastChargedAt(dev.history);
   const voltage = dev.lastReading && dev.lastReading.voltageMv;
 
@@ -229,7 +229,7 @@ function renderDetail() {
   else if (offline || !hasRecentReading(dev)) left = '—';
   else if (hoursLeft != null) left = `~${formatDuration(hoursLeft)}`;
   setText('detail-left', left);
-  setText('detail-rate', formatRate(rate));
+  setText('detail-rate', formatRate(rate, drainOptions(dev).inUse));
   setText('detail-charged', charging ? 'Now' : charged ? timeAgo(charged) : 'Not recently');
   setText('detail-updated', timeAgo(dev.lastReadingAt));
   document.getElementById('detail-voltage-row').hidden = !voltage;

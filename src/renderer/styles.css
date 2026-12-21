@@ -25,7 +25,7 @@
   --scrim: rgba(0, 0, 0, 0.16);
   --text: #1a1c1e;
   --text-secondary: #5b6068;
-  --text-tertiary: #737983;
+  --text-tertiary: #666c76;
   --border: rgba(0, 0, 0, 0.07);
   --border-strong: rgba(0, 0, 0, 0.11);
   --accent: #0d9e78;
@@ -66,7 +66,7 @@
     --scrim: rgba(0, 0, 0, 0.36);
     --text: #e6e8ee;
     --text-secondary: #a6acb8;
-    --text-tertiary: #71767f;
+    --text-tertiary: #959ba7;
     --border: rgba(255, 255, 255, 0.10);
     --border-strong: rgba(255, 255, 255, 0.16);
     --accent: #12b886;
@@ -691,7 +691,7 @@ html, body {
    become "+MCHOSE V9 Turbo". */
 [data-no-translate] { unicode-bidi: plaintext; }
 .select { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--hover-fill); color: var(--text); font: inherit; font-size: 13px; }
-.select option { background: var(--bg-elevated, #202226); color: var(--text); }
+.select option { background: var(--sheet-bg); color: var(--text); }
 .stepper input { width: 76px; padding: 7px 8px 7px 10px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--hover-fill); color: var(--text); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
 .stepper-unit { font-size: 12px; color: var(--text-secondary); }
 /* Room between the number and the up/down arrows, which otherwise sit on top of the last digit. */
