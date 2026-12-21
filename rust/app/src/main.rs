@@ -1301,6 +1301,68 @@ mod tests {
         assert!(slept(s(5), s(3600)) && slept(s(3600), s(3600)));
     }
 
+    /// The real pages in hidden windows of an app of its own (no tray, devices or settings): they load
+    /// past the guard, a link to elsewhere doesn't, and the browser's keys are off.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "starts WebView2"]
+    fn the_real_pages_load_and_nothing_else_does() {
+        use std::sync::mpsc;
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+        use windows::core::Interface;
+        let data = std::env::temp_dir().join(format!("battery-hub-page-test-{}", std::process::id()));
+        let mut context = tauri::generate_context!();
+        context.config_mut().identifier = "hub.battery.page-test".into();
+        context.config_mut().app.windows.clear();
+        let (tx, rx) = mpsc::channel::<(String, String)>();
+        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        for page in ["index", "flyout"] {
+            let tx = tx.clone();
+            WebviewWindowBuilder::new(&app, page, WebviewUrl::App(format!("{page}.html").into()))
+                .visible(false)
+                .focused(false)
+                .data_directory(data.clone())
+                .on_navigation(is_own_page)
+                .on_page_load(move |win, load| {
+                    if load.event() == tauri::webview::PageLoadEvent::Finished {
+                        let _ = tx.send((win.label().to_string(), load.url().to_string()));
+                    }
+                })
+                .build()
+                .unwrap();
+        }
+        let handle = app.handle().clone();
+        let watcher = std::thread::spawn(move || {
+            let wait = Duration::from_secs(20);
+            let mut loaded: Vec<_> = (0..2).filter_map(|_| rx.recv_timeout(wait).ok()).collect();
+            loaded.sort();
+            let win = handle.get_webview_window("index").unwrap();
+            let (keys_tx, keys_rx) = mpsc::channel();
+            let _ = win.with_webview(move |page| unsafe {
+                let core = page.controller().CoreWebView2().unwrap();
+                no_browser_keys(&core);
+                let mut on = windows::core::BOOL(1);
+                core.Settings().unwrap().cast::<ICoreWebView2Settings3>().unwrap().AreBrowserAcceleratorKeysEnabled(&mut on).unwrap();
+                let _ = keys_tx.send(on.as_bool());
+            });
+            let keys = keys_rx.recv_timeout(wait);
+            let _ = win.eval("location.href = 'https://example.invalid/'");
+            let left = rx.recv_timeout(Duration::from_secs(3)).ok();
+            let url = win.url().map(|u| u.to_string());
+            handle.exit(0);
+            (loaded, keys, left, url)
+        });
+        app.run_return(|_, _| {});
+        let (loaded, keys, left, url) = watcher.join().unwrap();
+        let _ = std::fs::remove_dir_all(&data);
+        println!("{loaded:?} {keys:?} {left:?} {url:?}");
+        assert_eq!(loaded.len(), 2, "{loaded:?}");
+        assert_eq!(keys, Ok(false));
+        // WebView2 reports a refused navigation as finished too, at the page that stays.
+        assert!(left.is_none_or(|(_, url)| url.contains("tauri.localhost")));
+        assert!(url.unwrap().contains("tauri.localhost"));
+    }
+
     #[test]
     fn the_windows_only_show_the_apps_own_pages() {
         let own = |u: &str| is_own_page(&tauri::Url::parse(u).unwrap());
