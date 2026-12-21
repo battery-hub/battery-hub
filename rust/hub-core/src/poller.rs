@@ -1357,6 +1357,11 @@ mod tests {
         assert_eq!(p.card("b").unwrap().online, Some(true));
         assert_eq!(read(&mut p, "b", 70), [0, 0, 1]);
         assert_eq!(read(&mut p, "b", 60), [0, 0, 1, 0], "only once");
+        // Back on its cable, which gives no level.
+        p.on_headset_status("b", "off");
+        p.on_headset_status("b", "cable");
+        p.on_headset_status("b", "uncabled");
+        assert_eq!(read(&mut p, "b", 50), [0, 0, 1, 0, 1]);
     }
 
     #[test]
