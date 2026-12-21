@@ -257,6 +257,9 @@ fn create_main_window(app: &AppHandle, show: bool) {
         .visible(false)
         .theme(theme)
         .background_color(window_color(theme == Some(Theme::Dark)))
+        // Tauri's own file-drop handler takes every drag over the window, so the page's (the cards'
+        // "My order") never drop.
+        .disable_drag_drop_handler()
         .initialization_script(BRIDGE)
         .initialization_script(theme::flags_script())
         .initialization_script(THEME)
