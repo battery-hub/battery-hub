@@ -182,8 +182,11 @@ impl Driver for Pulse3d {
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
-        let mut memory = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
-        read(&mut memory, &mut Live { hid }, d)
+        // Not locked during the read: a device that never answers would keep it (reader.rs).
+        let mut memory = std::mem::take(&mut *MEMORY.lock().unwrap_or_else(PoisonError::into_inner));
+        let result = read(&mut memory, &mut Live { hid }, d);
+        *MEMORY.lock().unwrap_or_else(PoisonError::into_inner) = memory;
+        result
     }
 }
 

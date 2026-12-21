@@ -89,20 +89,16 @@ impl Shared {
     }
 }
 
-/// Run `job` on the poller thread with the HID devices to itself, and wait for it (blocking).
-fn with_hid<T: Send + 'static>(app: &AppHandle, fresh: bool, job: impl FnOnce(&mut hub_core::Hid, &[LogicalDevice]) -> T + Send + 'static) -> Option<T> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.state::<Shared>().send(Command::WithHid {
-        fresh,
-        started: None,
-        job: Box::new(move |hid, live| {
-            let _ = tx.send(job(hid, live));
-        }),
-    });
-    rx.recv().ok()
-}
+/// How long the window waits for the device reader to finish what it is doing (a poll of every card,
+/// or a calibration scan) before giving up on it.
+pub(crate) const READER_BUSY_LIMIT: Duration = Duration::from_secs(120);
+/// Then for the device list with its receivers asked, and for a calibration scan (30 s) with its setup.
+const LIST_WAIT: Duration = Duration::from_secs(45);
+const CAPTURE_WAIT: Duration = Duration::from_secs(75);
+/// How long Refresh waits for every card. The cards still being read then update when they are.
+const REFRESH_WAIT: Duration = Duration::from_secs(60);
 
-/// [`with_hid`], given up on as hid-client.js `call` gives up on its worker: `limit` after the HID
+/// Run `job` with the HID devices to itself and wait for it (blocking), given up on as hid-client.js `call` gives up on its worker: `limit` after the HID
 /// thread takes it up (its device list included). The wait before that, behind a poll of every
 /// card or a calibration scan, doesn't count against `limit`; it has `queue_limit` of its own, so
 /// a stuck thread still ends in a Timeout. A job given up on still runs later; its result is
@@ -419,7 +415,7 @@ async fn devices_list_live(app: AppHandle) -> Result<Vec<Value>, String> {
     let hid: Vec<Value> = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
         move || {
-            with_hid(&app, true, |_hid, live| {
+            with_hid_within(&app, true, READER_BUSY_LIMIT, LIST_WAIT, |_hid, live| {
                 // A receiver split into its devices is offered as those devices, not as itself.
                 live.iter()
                     .filter(|d| !d.expanded)
@@ -601,14 +597,14 @@ async fn devices_capture(app: AppHandle, id: String) -> Result<Value, String> {
         shared.capture_cancelled.clone()
     };
     tauri::async_runtime::spawn_blocking(move || {
-        with_hid(&app, false, move |hid, live| {
+        with_hid_within(&app, false, READER_BUSY_LIMIT, CAPTURE_WAIT, move |hid, live| {
             if cancel.load(Ordering::SeqCst) {
                 return Ok(json!([]));
             }
             let device = live.iter().find(|d| d.id == id).cloned().ok_or_else(|| "device not connected".to_string())?;
             capture(hid, &device, &cancel)
         })
-        .unwrap_or_else(|| Err("the device reader stopped".into()))
+        .unwrap_or_else(|_| Err("the device reader stopped".into()))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -631,7 +627,8 @@ async fn devices_poll_now(app: AppHandle) -> Result<Vec<Value>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let (tx, rx) = std::sync::mpsc::channel();
         app.state::<Shared>().send(Command::Poll { force: true, only: None, reply: Some(tx) });
-        rx.recv().unwrap_or_default().iter().map(Card::to_value).collect()
+        let updated = rx.recv_timeout(REFRESH_WAIT).unwrap_or_else(|_| app.state::<Shared>().store.lock().unwrap().devices());
+        updated.iter().map(Card::to_value).collect()
     })
     .await
     .map_err(|e| e.to_string())

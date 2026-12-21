@@ -36,8 +36,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hidapi::HidApi;
-
 use super::exchange::pad;
 use super::Driver;
 use crate::{Hid, LogicalDevice, Profile, Reading, Res};
@@ -387,9 +385,8 @@ impl Drop for RunningFlag {
     }
 }
 
-/// The reader thread's view of the real system: its own `Hid` for the handles, and a `HidApi` for
-/// the device list, since hid.enumerate(vendor, product) only looks at those ids (about 50 ms here
-/// against 120 ms for a full `Hid::list`, and the reader looks every 2 s).
+/// The reader thread's view of the real system: its own `Hid`, for the handles and for the list of
+/// the dongle's collections (about 50 ms here against 120 ms for a full `Hid::list`).
 ///
 /// The `Hid`'s reads don't wait (Python's set_nonblocking), so nearly every handle has a read
 /// pending. Dropping the `Hid` when the reader ends leaves those open until the process ends
@@ -400,14 +397,13 @@ struct Live<F> {
     epoch: Instant,
     on_event: F,
     hid: Hid,
-    api: HidApi,
 }
 
 impl<F: Fn(HeadsetEvent)> Live<F> {
     fn new(control: Arc<Control>, on_event: F) -> Option<Self> {
-        match (Hid::new(), HidApi::new()) {
-            (Ok(hid), Ok(api)) => Some(Live { control, epoch: Instant::now(), on_event, hid, api }),
-            _ => {
+        match Hid::new() {
+            Ok(hid) => Some(Live { control, epoch: Instant::now(), on_event, hid }),
+            Err(_) => {
                 on_event(HeadsetEvent::Status(UNAVAILABLE.into()));
                 None
             }
@@ -437,10 +433,7 @@ impl<F: Fn(HeadsetEvent)> ReaderIo for Live<F> {
 
     /// An enumeration error reads as "nothing there" (hidapi's C enumeration can't tell the two apart).
     fn enumerate(&mut self, product_id: u16) -> Vec<(CString, u16)> {
-        if self.api.reset_devices().is_err() || self.api.add_devices(VENDOR_ID, product_id).is_err() {
-            return Vec::new();
-        }
-        self.api.device_list().map(|d| (d.path().to_owned(), d.usage_page())).collect()
+        self.hid.paths_of(VENDOR_ID, product_id).unwrap_or_default()
     }
 
     fn open(&mut self, path: &CStr) -> Res<()> {
@@ -460,6 +453,9 @@ impl<F: Fn(HeadsetEvent)> ReaderIo for Live<F> {
     }
 }
 
+/// How long a stop waits for the reader's thread.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+
 /// A running headset reader (monitor.js kept the Python process for it). Dropping the handle stops
 /// the reader too, so a reader can never be left running with nothing able to stop it.
 pub struct ReaderHandle {
@@ -470,13 +466,20 @@ pub struct ReaderHandle {
 impl ReaderHandle {
     /// Stop the reader and wait until its thread has ended. It notices at once while it
     /// pauses, which is most of the time, and otherwise right after the HID call it is in (a write
-    /// gives up after 1 s). Called from the reader's own callback, it only asks.
+    /// gives up after 1 s). One stuck in a call is left behind after [`STOP_WAIT`]; it ends when the
+    /// call returns. Called from the reader's own callback, it only asks.
     pub fn stop(&self) {
         self.control.request_stop();
         let thread = lock(&self.thread).take();
         if let Some(thread) = thread {
             if thread.thread().id() != std::thread::current().id() {
-                let _ = thread.join();
+                let since = Instant::now();
+                while !thread.is_finished() && since.elapsed() < STOP_WAIT {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                if thread.is_finished() {
+                    let _ = thread.join();
+                }
             }
         }
     }

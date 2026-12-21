@@ -7,7 +7,7 @@
 //!   drivers throw. The poller classifies them by text: "... is off", "... is not answering",
 //!   "timeout ...", "cannot open|could not read|could not (get|send) feature report" (stale path).
 //! - Frames are byte vectors with the report id at `[0]`, exactly as hidapi/node-hid return them.
-//! - All HID handles live on the one thread that owns a [`Hid`]. hidapi's timed read leaves an
+//! - All HID handles live on the one thread that owns a [`Hid`] (reader.rs). hidapi's timed read leaves an
 //!   overlapped read running on Windows, and closing the handle from another thread frees memory
 //!   the kernel still uses (see src/main/hid/session.js). Reading and closing on one thread, and
 //!   never closing a handle with a read pending, avoids that.
@@ -26,6 +26,7 @@ pub mod log;
 pub mod monitor;
 pub mod notifier;
 pub mod poller;
+pub mod reader;
 pub mod sources;
 pub mod store;
 pub mod support;

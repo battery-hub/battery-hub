@@ -324,8 +324,17 @@ fn real_ask(hid: &mut Hid, parent: &LogicalDevice, sub: u8, p1: u8) -> Res<Vec<u
 /// Called by the poller after `Hid::list()`. A receiver is asked for its pairings when it is new;
 /// `fresh` asks every receiver again instead of using what it said last.
 pub fn expand_receivers(hid: &mut Hid, devices: Vec<LogicalDevice>, fresh: bool) -> Vec<LogicalDevice> {
-    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    expand(&mut cache, devices, fresh, &mut |parent, sub, p1| real_ask(hid, parent, sub, p1))
+    // Not locked while the receivers are asked: one that never answers would keep it (reader.rs).
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let out = expand(&mut cache, devices, fresh, &mut |parent, sub, p1| real_ask(hid, parent, sub, p1));
+    *CACHE.lock().unwrap_or_else(PoisonError::into_inner) = cache;
+    out
+}
+
+/// [`expand_receivers`] with what the receivers said last, asking none of them.
+pub fn expand_known_receivers(devices: Vec<LogicalDevice>) -> Vec<LogicalDevice> {
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    expand(&mut cache, devices, false, &mut |_, _, _| Err("not asked".into()))
 }
 
 /// The register read: (receiver, sub-address, first parameter) -> the answer's params.

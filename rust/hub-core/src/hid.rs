@@ -17,12 +17,13 @@
 //! it with a time limit, as the Electron app's PowerShell helpers did. They never touch the
 //! long-lived handles.
 //!
-//! Everything here runs on the thread that owns the `Hid` (the poller thread).
+//! Everything here runs on the thread that owns the `Hid` (reader.rs's worker).
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::{Duration, Instant};
 
 use hidapi::{HidApi, HidDevice, HidError};
 
@@ -45,6 +46,26 @@ pub const ERR_GET_FEATURE: &str = "could not get feature report from device";
 pub const ERR_SEND_FEATURE: &str = "could not send feature report to device";
 /// HidD_SetOutputReport failed (the Electron app did this through PowerShell).
 pub const ERR_SEND_OUTPUT: &str = "could not send output report to device";
+/// The time for this read is up ([`Hid::set_deadline`]): what hid-client.js `call` gave up with.
+pub const ERR_TIMED_OUT: &str = "readBattery timed out";
+
+/// hidapi keeps one error text for the whole process and replaces it on every listing and open, so
+/// two threads doing that at once could free it twice.
+static LIST_OR_OPEN: Mutex<()> = Mutex::new(());
+
+/// Wait for the turn to list or open. A thread stuck in there never gives it back, so after 2 s it
+/// goes on without.
+fn list_or_open() -> Option<MutexGuard<'static, ()>> {
+    let since = Instant::now();
+    loop {
+        match LIST_OR_OPEN.try_lock() {
+            Ok(turn) => return Some(turn),
+            Err(TryLockError::Poisoned(p)) => return Some(PoisonError::into_inner(p)),
+            Err(TryLockError::WouldBlock) if since.elapsed() > Duration::from_secs(2) => return None,
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+}
 
 /// Where generation numbers come from: one counter for the whole process, so a number is never
 /// given twice, not even by two `Hid`s (the poller's and the MCHOSE reader's).
@@ -53,17 +74,40 @@ static GENERATIONS: AtomicU64 = AtomicU64::new(0);
 pub struct Hid {
     api: HidApi,
     sessions: Sessions<HidDevice>,
+    deadline: Option<Instant>,
 }
 
 impl Hid {
     pub fn new() -> Res<Self> {
+        let _turn = list_or_open();
         let api = HidApi::new().map_err(|e| format!("HID unavailable: {e}"))?;
-        Ok(Hid { api, sessions: Sessions::default() })
+        Ok(Hid { api, sessions: Sessions::default(), deadline: None })
+    }
+
+    /// The time by which the work in progress has to be done. After it every call that needs the
+    /// device fails with [`ERR_TIMED_OUT`], and a read that would wait past it waits less. The open
+    /// handles are left as they are.
+    pub fn set_deadline(&mut self, at: Option<Instant>) {
+        self.deadline = at;
+    }
+
+    /// What is left until the deadline (`None`: no deadline), or [`ERR_TIMED_OUT`].
+    fn time_left(&self) -> Res<Option<Duration>> {
+        time_left(self.deadline, Instant::now())
+    }
+
+    /// The collections of one product (or of all a maker's, with `product_id` 0) with their usage
+    /// pages: quicker than [`Hid::list`], as only these are opened for their names.
+    pub fn paths_of(&mut self, vendor_id: u16, product_id: u16) -> Res<Vec<(CString, u16)>> {
+        let _turn = list_or_open();
+        self.api.reset_devices().and_then(|()| self.api.add_devices(vendor_id, product_id)).map_err(|e| format!("could not list HID devices: {e}"))?;
+        Ok(self.api.device_list().map(|d| (d.path().to_owned(), d.usage_page())).collect())
     }
 
     /// Every HID device connected now, grouped into logical devices (catalog.js
     /// listLogicalDevices). Lightspeed receivers are split by drivers::lightspeed afterwards.
     pub fn list(&mut self) -> Res<Vec<LogicalDevice>> {
+        let _turn = list_or_open();
         self.api.refresh_devices().map_err(|e| format!("could not list HID devices: {e}"))?;
         let raw: Vec<RawInfo> = self
             .api
@@ -85,7 +129,9 @@ impl Hid {
 
     /// Open the collection if it isn't open yet (session.js acquire).
     pub fn acquire(&mut self, path: &CStr) -> Res<()> {
+        self.time_left()?;
         if self.sessions.dev(path).is_none() {
+            let _turn = list_or_open();
             let dev = self.api.open_path(path).map_err(|_| cannot_open(path))?;
             self.sessions.open(path, dev);
         }
@@ -114,6 +160,7 @@ impl Hid {
     /// The next input report (report id first), or an empty vec if none came within `timeout_ms`
     /// (session.js read). A failed read closes the handle: it leaves no read pending.
     pub fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>> {
+        let timeout_ms = clamp_wait(timeout_ms, self.time_left()?);
         let mut buf = vec![0u8; READ_BUFFER];
         let result = self.handle(path)?.read_timeout(&mut buf, timeout_ms);
         match result {
@@ -226,7 +273,8 @@ impl Hid {
     /// [`OUTPUT_REPORT_LIMIT`]. So whatever happens, the handle the caller reads on, and the
     /// input reports queued on it, are left alone; the reply arrives as an input report there.
     pub fn send_output_report(&self, path: &CStr, bytes: &[u8]) -> Res<()> {
-        OwnHandle::open(path, OUTPUT_REPORT_LIMIT)
+        let limit = self.time_left()?.map_or(OUTPUT_REPORT_LIMIT, |left| left.min(OUTPUT_REPORT_LIMIT));
+        OwnHandle::open(path, limit)
             .and_then(|mut own| own.send_output_report(bytes))
             .map_err(|_| ERR_SEND_OUTPUT.to_string())
     }
@@ -237,7 +285,29 @@ impl Hid {
     /// then is cancelled, see [`OwnHandle`]). Returns the whole buffer, report id at [0], as the
     /// script printed it.
     pub fn get_input_report(&self, path: &CStr, report_id: u8, length: usize, limit: Duration) -> Result<Vec<u8>, OwnFailure> {
+        let limit = match self.time_left() {
+            Ok(left) => left.map_or(limit, |left| left.min(limit)),
+            Err(_) => return Err(OwnFailure::TimedOut),
+        };
         OwnHandle::open(path, limit)?.get_input_report(report_id, length)
+    }
+}
+
+fn time_left(deadline: Option<Instant>, now: Instant) -> Res<Option<Duration>> {
+    match deadline {
+        Some(at) if now >= at => Err(ERR_TIMED_OUT.to_string()),
+        at => Ok(at.map(|at| at - now)),
+    }
+}
+
+/// A read's wait (`-1`: for ever) kept within what is left.
+fn clamp_wait(timeout_ms: i32, left: Option<Duration>) -> i32 {
+    let Some(left) = left else { return timeout_ms };
+    let left = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);
+    if timeout_ms < 0 {
+        left
+    } else {
+        timeout_ms.min(left)
     }
 }
 
@@ -367,6 +437,23 @@ mod tests {
 
     fn closed(log: &Log) -> Vec<&'static str> {
         log.borrow().clone()
+    }
+
+    #[test]
+    fn past_the_deadline_nothing_is_asked_and_a_wait_ends_at_it() {
+        let now = Instant::now();
+        let s = Duration::from_secs(1);
+        assert_eq!(time_left(None, now), Ok(None));
+        assert_eq!(time_left(Some(now + s), now), Ok(Some(s)));
+        assert_eq!(time_left(Some(now), now), Err(ERR_TIMED_OUT.into()));
+        assert_eq!(time_left(Some(now), now + s), Err(ERR_TIMED_OUT.into()));
+        assert_eq!(clamp_wait(3000, None), 3000);
+        assert_eq!(clamp_wait(3000, Some(s)), 1000);
+        assert_eq!(clamp_wait(200, Some(s)), 200);
+        assert_eq!(clamp_wait(0, Some(s)), 0);
+        assert_eq!(clamp_wait(-1, Some(s)), 1000);
+        // shown and counted like any device that didn't answer
+        assert!(crate::diagnostics::is_expected_failure(ERR_TIMED_OUT, true));
     }
 
     #[test]

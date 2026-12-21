@@ -1,6 +1,6 @@
 //! The poller: reads every saved card on a timer and keeps the store up to date. Port of
-//! src/main/poller.js (with the hid-client/hid-worker split folded in: the poller thread owns
-//! every HID handle, so reads never overlap).
+//! src/main/poller.js. The devices are talked to on the [`Reader`]'s thread, one call at a time, and
+//! the poller waits only so long for each (hid-client.js's limits).
 //!
 //! It runs on its own thread as a small actor: the app sends [`Command`]s (poll now, restart, a
 //! USB change, headset events, or a job that needs the HID devices to itself, like a calibration
@@ -22,8 +22,9 @@ use crate::drivers::{self, Driver};
 use crate::history::push_history;
 use crate::identity::{self, identity_of, identity_of_card, identity_of_live, plan_merges, plan_receiver_moves, plan_serial_moves, routes_of};
 use crate::notifier::now_ms;
+use crate::reader::Reader;
 use crate::store::Store;
-use crate::{Hid, LogicalDevice, Profile, Reading};
+use crate::{log, Hid, LogicalDevice, Profile, Reading, Res};
 
 /// Mice and keyboards nap shortly after the last touch, and the receiver then answers as it does
 /// for a switched-off one (measured on a VXE R1 Pro: naps ~10 s after the mouse stops, and from
@@ -37,6 +38,28 @@ pub const NAP_RECHECK: Duration = Duration::from_secs(15);
 pub const LIVE_TTL: Duration = Duration::from_secs(5 * 60);
 /// A device that keeps coming and going is read at most this often for it.
 pub const USB_POLL_GAP: Duration = Duration::from_secs(5);
+
+/// hid-client.js: how long one read may take, and one by a driver that listens for a device's own
+/// reports or samples several times ([`Driver::slow`]).
+const READ_LIMIT: Duration = Duration::from_secs(12);
+const SLOW_READ_LIMIT: Duration = Duration::from_secs(20);
+const IDENTIFY_LIMIT: Duration = Duration::from_secs(4);
+/// hid-client.js `enumerate`: a PC with many USB devices or a slow receiver takes several seconds.
+const LIST_LIMIT: Duration = Duration::from_secs(20);
+/// hid-client.js `capture`: more than the 30 s scan and its setup.
+const JOB_LIMIT: Duration = Duration::from_secs(45);
+/// A device that doesn't answer is waited for in vain on every poll, and the other cards wait with
+/// it. One that took this long not to answer is asked again only after [`REST_FACTOR`] times as
+/// long, [`REST_MAX`] at most (under the usual minute between polls, so only shorter intervals skip
+/// it). A Refresh or a USB change asks at once.
+const REST_FROM: Duration = Duration::from_secs(1);
+const REST_FACTOR: u32 = 10;
+const REST_MAX: Duration = Duration::from_secs(50);
+
+/// How long to leave a device alone after `took` without an answer.
+fn rest_after(took: Duration) -> Option<Duration> {
+    (took >= REST_FROM).then(|| (took * REST_FACTOR).min(REST_MAX))
+}
 
 const TREND_WINDOW_MS: i64 = 30 * 60 * 1000;
 const TREND_GAP_MS: i64 = 20 * 60 * 1000;
@@ -173,7 +196,8 @@ pub enum Command {
     /// An event from a headset listener for card `id`.
     Headset { id: String, msg: HeadsetMsg },
     /// Run something that needs the HID devices to itself (a calibration scan, the Add device
-    /// list). It gets the HID handle and a fresh device list (fresh = receivers asked again).
+    /// list). It gets the HID handle and a fresh device list (fresh = receivers asked again; without
+    /// one it is dropped unrun, so its caller sees that the devices couldn't be listed).
     /// `started`, if given, hears when the poller thread takes it up (before the device list), so
     /// a caller can time the work itself apart from the wait behind a poll.
     WithHid { fresh: bool, started: Option<Sender<()>>, job: HidJob },
@@ -188,26 +212,6 @@ pub struct PollerHandle {
 impl PollerHandle {
     pub fn send(&self, cmd: Command) {
         let _ = self.tx.send(cmd);
-    }
-
-    /// Poll now (a manual Refresh) and wait for the updated cards.
-    pub fn poll_now(&self) -> Vec<Card> {
-        let (tx, rx) = mpsc::channel();
-        self.send(Command::Poll { force: true, only: None, reply: Some(tx) });
-        rx.recv().unwrap_or_default()
-    }
-
-    /// Run `job` on the poller thread with the HID devices to itself, and wait for its result.
-    pub fn with_hid<T: Send + 'static>(&self, fresh: bool, job: impl FnOnce(&mut Hid, &[LogicalDevice]) -> T + Send + 'static) -> Option<T> {
-        let (tx, rx) = mpsc::channel();
-        self.send(Command::WithHid {
-            fresh,
-            started: None,
-            job: Box::new(move |hid, live| {
-                let _ = tx.send(job(hid, live));
-            }),
-        });
-        rx.recv().ok()
     }
 
     pub fn stop(mut self) {
@@ -231,14 +235,7 @@ pub fn spawn(
     let thread = std::thread::Builder::new()
         .name("poller".into())
         .spawn(move || {
-            let hid = match Hid::new() {
-                Ok(h) => h,
-                Err(e) => {
-                    eprintln!("poller: {e}");
-                    return;
-                }
-            };
-            let mut p = Poller::new(hid, store, windows, headsets, on_update, on_cards_changed, self_tx);
+            let mut p = Poller::new(store, windows, headsets, on_update, on_cards_changed, self_tx);
             p.run(rx);
         })
         .expect("poller thread");
@@ -275,7 +272,7 @@ impl Attempt {
 }
 
 pub struct Poller {
-    hid: Hid,
+    reader: Reader,
     store: Arc<Mutex<Store>>,
     windows: Arc<dyn WindowsSource>,
     headsets: Box<dyn HeadsetSource>,
@@ -293,10 +290,14 @@ pub struct Poller {
     /// id -> recent (capacity, at) readings, oldest first, for guessing "charging".
     trend: HashMap<String, Vec<(i64, i64)>>,
     live_cache: Option<(Vec<LogicalDevice>, Instant)>,
+    /// The list before that one: what is shown as connected when Windows doesn't give a new one.
+    last_live: Vec<LogicalDevice>,
     want_fresh: bool,
     /// "<device id>|<first path>" -> the identity it reported (None = refused).
     identities: HashMap<String, Option<String>>,
     identify_failed_at: HashMap<String, Instant>,
+    /// Card id -> when a device that took long not to answer is asked again ([`rest_after`]).
+    resting: HashMap<String, Instant>,
     /// Headsets on their USB cable (the MCHOSE V9 Turbo+ says so).
     headset_on_cable: HashSet<String>,
     /// The cards updated by the poll in progress, for its reply.
@@ -310,7 +311,6 @@ pub struct Poller {
 
 impl Poller {
     pub fn new(
-        hid: Hid,
         store: Arc<Mutex<Store>>,
         windows: Arc<dyn WindowsSource>,
         headsets: Box<dyn HeadsetSource>,
@@ -319,7 +319,7 @@ impl Poller {
         self_tx: Sender<Command>,
     ) -> Self {
         Poller {
-            hid,
+            reader: Reader::default(),
             store,
             windows,
             headsets,
@@ -334,9 +334,11 @@ impl Poller {
             last_usb_poll: None,
             trend: HashMap::new(),
             live_cache: None,
+            last_live: Vec::new(),
             want_fresh: false,
             identities: HashMap::new(),
             identify_failed_at: HashMap::new(),
+            resting: HashMap::new(),
             headset_on_cable: HashSet::new(),
             collected: None,
             saw_pending: false,
@@ -414,7 +416,12 @@ impl Poller {
                     self.invalidate_live_cache();
                 }
                 let live = self.live_devices(fresh);
-                job(&mut self.hid, &live);
+                if fresh && self.live_cache.is_none() {
+                    return; // the devices couldn't be listed: `live` is what was there before
+                }
+                if let Err(e) = self.reader.run("job", JOB_LIMIT, move |hid| job(hid, &live)) {
+                    log::error(&format!("poller: job: {e}"));
+                }
             }
         }
     }
@@ -489,7 +496,7 @@ impl Poller {
     /// its charging cable shows in seconds. Commands arrive between polls, so a change during a
     /// poll is handled right after it, as the JS does with `usbChanged`.
     fn on_usb_change(&mut self) {
-        self.live_cache = None;
+        self.list_again();
         if !self.running {
             return;
         }
@@ -506,8 +513,17 @@ impl Poller {
         self.poll_once(false, None);
     }
 
+    /// The device list is out of date, and so is what is known about who doesn't answer.
+    fn list_again(&mut self) {
+        if let Some((list, _)) = self.live_cache.take() {
+            self.last_live = list;
+        }
+        self.resting.clear();
+        self.reader.release_holds();
+    }
+
     fn invalidate_live_cache(&mut self) {
-        self.live_cache = None;
+        self.list_again();
         self.want_fresh = true;
         self.identify_failed_at.clear();
     }
@@ -522,15 +538,38 @@ impl Poller {
             }
         }
         let fresh = std::mem::take(&mut self.want_fresh);
-        let list = match self.hid.list() {
-            Ok(l) => drivers::lightspeed::expand_receivers(&mut self.hid, l, fresh),
+        let listed = self.reader.run("list", LIST_LIMIT, |hid| hid.list()).and_then(|l| l);
+        self.take_list(listed, fresh)
+    }
+
+    /// The new device list with its receivers split. One failed listing says nothing about the
+    /// devices: the last list stands, and the next poll asks again.
+    fn take_list(&mut self, listed: Res<Vec<LogicalDevice>>, fresh: bool) -> Vec<LogicalDevice> {
+        let list = match listed {
+            Ok(l) => l,
             Err(e) => {
-                eprintln!("poller: {e}");
-                Vec::new()
+                log::error(&format!("poller: {e}"));
+                if let Some((list, _)) = self.live_cache.take() {
+                    self.last_live = list;
+                }
+                self.want_fresh |= fresh;
+                return self.last_live.clone();
             }
         };
+        let ask = list.clone();
+        let list = self
+            .reader
+            .run("receivers", LIST_LIMIT, move |hid| drivers::lightspeed::expand_receivers(hid, ask, fresh))
+            .unwrap_or_else(|_| drivers::lightspeed::expand_known_receivers(list));
         self.live_cache = Some((list.clone(), Instant::now()));
         list
+    }
+
+    /// One battery read on the reader's thread, within hid-client.js `readBattery`'s limits.
+    fn read_device(&mut self, driver: &'static dyn Driver, device: &LogicalDevice, profile: Option<&Profile>) -> Res<Reading> {
+        let limit = if driver.slow() { SLOW_READ_LIMIT } else { READ_LIMIT };
+        let (target, profile) = (device.clone(), profile.cloned());
+        self.reader.run(&device.id, limit, move |hid| driver.read_battery(hid, &target, profile.as_ref())).and_then(|r| r)
     }
 
     /// poller.js `inferCharging`: a battery that climbs by at least two points within the window,
@@ -677,7 +716,7 @@ impl Poller {
             let mut target = device.clone();
             target.saved_as = Some(card.id.clone());
             let driver = drivers::by_id(driver_id);
-            let Ok(reading) = driver.read_battery(&mut self.hid, &target, None) else { continue };
+            let Ok(reading) = self.read_device(driver, &target, None) else { continue };
             if family.cable == Some(true) {
                 let charging = reading.charging.unwrap_or(reading.capacity < 100);
                 return (Some((Reading { charging: Some(charging), ..reading }, device.is_bluetooth())), false);
@@ -712,7 +751,7 @@ impl Poller {
         }
         let mut last_error = String::new();
         for candidate in &candidates {
-            match driver.read_battery(&mut self.hid, candidate, profile) {
+            match self.read_device(driver, candidate, profile) {
                 // The device that answered (it may be a sibling, not the card's own id).
                 Ok(reading) => return Attempt { status: "ok", reading: Some(reading), bluetooth: candidate.is_bluetooth(), ..Default::default() },
                 Err(e) => last_error = e,
@@ -722,7 +761,7 @@ impl Poller {
             // MT760PRO card from Set up kept timing out after the built-in reader for it came out).
             let built_in = if driver.id() == "generic" { drivers::detect(candidate).filter(|d| d.id() != "generic") } else { None };
             if let Some(built_in) = built_in {
-                match built_in.read_battery(&mut self.hid, candidate, None) {
+                match self.read_device(built_in, candidate, None) {
                     Ok(reading) => return Attempt { status: "ok", reading: Some(reading), bluetooth: candidate.is_bluetooth(), ..Default::default() },
                     Err(e) => last_error = e,
                 }
@@ -746,7 +785,8 @@ impl Poller {
         if self.identify_failed_at.get(&key).is_some_and(|at| at.elapsed() < LIVE_TTL) {
             return None;
         }
-        match driver.identify(&mut self.hid, device) {
+        let target = device.clone();
+        match self.reader.run(&device.id, IDENTIFY_LIMIT, move |hid| driver.identify(hid, &target)).and_then(|r| r) {
             Ok(v) => {
                 self.identities.insert(key.clone(), v);
                 self.identify_failed_at.remove(&key);
@@ -929,6 +969,9 @@ impl Poller {
             }
             let Some(mut cfg) = self.card(&id) else { continue };
             let routes = routes_of(&cfg);
+            if only.is_none() && self.resting.get(&id).is_some_and(|until| Instant::now() < *until) {
+                continue; // it keeps what it shows
+            }
 
             // Event-driven devices (headset): a long-lived listener owns the connection and pushes
             // readings itself; make sure it runs and show the last known state.
@@ -960,6 +1003,7 @@ impl Poller {
                 .map(|m| (m.device.clone(), m.driver_id, m.family))
                 .collect();
             let mut plugged_in = false;
+            let asked_at = Instant::now();
             if !members.is_empty() {
                 let (reading, plugged) = self.read_on_cable(&cfg, &members);
                 if let Some((r, bluetooth)) = reading {
@@ -1037,6 +1081,15 @@ impl Poller {
                 continue;
             }
             let now = now_ms();
+            // One that answered a moment ago may only be napping: it is looked at often. One that
+            // Windows can also read is, for when it comes back over Bluetooth.
+            let recent = self.card(&id).and_then(|c| c.last_reading_at).is_some_and(|at| (now as f64 - at) < NAP_MS as f64);
+            self.resting.remove(&id);
+            if result.status == "error" && !recent && !routes.iter().any(|r| identity::is_windows_route(&r.id)) {
+                if let Some(rest) = rest_after(asked_at.elapsed()) {
+                    self.resting.insert(id.clone(), asked_at + rest);
+                }
+            }
             if result.status == "ok" {
                 if let Some(r) = result.reading {
                     self.commit_reading(&id, r, true, result.bluetooth);
@@ -1184,11 +1237,7 @@ mod tests {
     fn charging_is_guessed_from_a_steady_climb() {
         let (tx, _rx) = mpsc::channel();
         let store = Arc::new(Mutex::new(Store::in_memory(serde_json::json!({"uiV2": true}))));
-        let hid = match Hid::new() {
-            Ok(h) => h,
-            Err(_) => return, // no HID on this machine
-        };
-        let mut p = Poller::new(hid, store, Arc::new(NoWindows), Box::new(NoHeadsets), Box::new(|_| {}), Box::new(|_| {}), tx);
+        let mut p = Poller::new(store, Arc::new(NoWindows), Box::new(NoHeadsets), Box::new(|_| {}), Box::new(|_| {}), tx);
         let m = 60_000;
         assert!(!p.infer_charging("a", 50, 0));
         assert!(!p.infer_charging("a", 51, m)); // one point is noise
@@ -1198,6 +1247,32 @@ mod tests {
         assert!(!p.infer_charging("b", 40, 0));
         assert!(p.infer_charging("b", 45, m)); // coarse 5-point steps are not jumps
         assert!(!p.infer_charging("b", 47, m + TREND_GAP_MS + 1)); // a long silence starts over
+    }
+
+    #[test]
+    fn a_failed_listing_keeps_the_devices_that_were_there() {
+        let (tx, _rx) = mpsc::channel();
+        let store = Arc::new(Mutex::new(Store::in_memory(serde_json::json!({"uiV2": true}))));
+        let mut p = Poller::new(store, Arc::new(NoWindows), Box::new(NoHeadsets), Box::new(|_| {}), Box::new(|_| {}), tx);
+        let mouse = LogicalDevice { id: "1:2:".into(), ..crate::device::test_device(1, 2, "Mouse", &[]) };
+        p.live_cache = Some((vec![mouse], Instant::now()));
+        p.resting.insert("1:2:".into(), Instant::now() + REST_MAX);
+        p.list_again();
+        assert!(p.live_cache.is_none() && p.resting.is_empty());
+        for _ in 0..2 {
+            let list = p.take_list(Err("could not list HID devices".into()), true);
+            assert_eq!(list.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["1:2:"]);
+            assert!(p.live_cache.is_none(), "asked again on the next poll");
+            assert!(std::mem::take(&mut p.want_fresh), "and still a fresh one");
+        }
+    }
+
+    #[test]
+    fn a_device_that_takes_long_not_to_answer_is_asked_less_often() {
+        let s = Duration::from_secs;
+        assert_eq!(rest_after(Duration::from_millis(300)), None);
+        assert_eq!(rest_after(s(2)), Some(s(20)));
+        assert_eq!(rest_after(s(12)), Some(REST_MAX));
     }
 
     struct SomeWindows(Vec<WinDevice>);
@@ -1218,10 +1293,6 @@ mod tests {
 
     #[test]
     fn a_reading_says_whether_it_came_over_bluetooth() {
-        let hid = match Hid::new() {
-            Ok(h) => h,
-            Err(_) => return, // no HID on this machine
-        };
         let entry = |id: &str, kind: &str, connected: bool| WinDevice {
             id: id.into(),
             name: "Pad".into(),
@@ -1234,7 +1305,7 @@ mod tests {
         let windows = SomeWindows(vec![entry("bt:A", "bluetooth", true), entry("ble:B", "bluetooth", false), entry("xinput:0", "xinput", true)]);
         let store = Arc::new(Mutex::new(Store::in_memory(serde_json::json!({"uiV2": true}))));
         let (tx, _rx) = mpsc::channel();
-        let mut p = Poller::new(hid, store.clone(), Arc::new(windows), Box::new(NoHeadsets), Box::new(|_| {}), Box::new(|_| {}), tx);
+        let mut p = Poller::new(store.clone(), Arc::new(windows), Box::new(NoHeadsets), Box::new(|_| {}), Box::new(|_| {}), tx);
 
         let bt = p.read_windows_route("bt:A");
         assert_eq!(bt.status, "ok");
