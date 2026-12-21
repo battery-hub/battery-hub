@@ -2,6 +2,11 @@
 // Electron preload script (src/main/preload.js) exposes, carried over Tauri's IPC instead.
 (() => {
   if (window.batteryHub) return;
+  // No browser menu (Back, Reload, Print) on a right-click; copy and paste stay where there is text.
+  window.addEventListener('contextmenu', (e) => {
+    const text = e.target.closest && e.target.closest('input, textarea, [contenteditable="true"]');
+    if (!text && !String(window.getSelection() || '')) e.preventDefault();
+  });
   const tauri = () => window.__TAURI__;
   // Electron rejects with an Error; Tauri with the command's error text. The pages read e.message.
   const invoke = (cmd, args) =>

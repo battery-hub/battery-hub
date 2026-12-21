@@ -143,6 +143,11 @@ impl Flyout {
         });
     }
 
+    /// Whether [`free_if_idle`](Self::free_if_idle) has something to free now.
+    pub fn is_idle(&self) -> bool {
+        self.state().free_at.is_some_and(|t| Instant::now() >= t)
+    }
+
     /// Free a flyout hidden for a minute (its page holds memory). Called from a timer.
     pub fn free_if_idle(&self, app: &AppHandle) {
         let due = {
@@ -194,6 +199,8 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .shadow(false)
         .visible(false)
         .theme(crate::theme_setting(app))
+        .on_navigation(crate::is_own_page)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .initialization_script(crate::BRIDGE)
         .initialization_script(crate::theme::flags_script())
         .initialization_script(crate::THEME)
@@ -204,6 +211,12 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             }
         })
         .build()?;
+    #[cfg(windows)]
+    let _ = win.with_webview(|page| {
+        if let Ok(core) = unsafe { page.controller().CoreWebView2() } {
+            crate::no_browser_keys(&core);
+        }
+    });
     let handle = app.clone();
     win.on_window_event(move |event| {
         if let tauri::WindowEvent::Focused(false) = event {
@@ -254,11 +267,13 @@ fn placement(tray: Area, width: f64, height: f64, edge: f64, bounds: Area, work:
 
 /// Next to the tray icon, on the taskbar's side of the work area of the screen it is on.
 fn place(app: &AppHandle, win: &WebviewWindow, tray: Rect, rows: usize) {
-    let scale = win.scale_factor().unwrap_or(1.0);
+    // The scale of the screen the icon is on: the hidden panel can still be on another one.
+    let own = win.scale_factor().unwrap_or(1.0);
+    let at: PhysicalPosition<f64> = tray.position.to_physical(own);
+    let scale = app.monitor_from_point(at.x, at.y).ok().flatten().map_or(own, |m| m.scale_factor());
     let pos: PhysicalPosition<f64> = tray.position.to_physical(scale);
     let size: PhysicalSize<f64> = tray.size.to_physical(scale);
     let width = WIDTH * scale;
-    let height = (CHROME + ROW * rows.max(1) as f64) * scale;
     let edge = EDGE * scale;
     let (bounds, work) = match app.monitor_from_point(pos.x, pos.y).ok().flatten() {
         Some(m) => {
@@ -269,9 +284,12 @@ fn place(app: &AppHandle, win: &WebviewWindow, tray: Rect, rows: usize) {
         }
         None => ((0.0, 0.0, 1920.0 * scale, 1080.0 * scale), (0.0, 0.0, 1920.0 * scale, 1040.0 * scale)),
     };
+    // Many devices: no higher than the screen, the rows then scroll.
+    let height = ((CHROME + ROW * rows.max(1) as f64) * scale).min(work.3 - 2.0 * edge);
     let (x, y) = placement((pos.x, pos.y, size.width, size.height), width, height, edge, bounds, work);
-    let _ = win.set_size(PhysicalSize::new(width.round() as u32, height.round() as u32));
+    // The place first: moving to a screen with another scale makes Windows resize the panel.
     let _ = win.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+    let _ = win.set_size(PhysicalSize::new(width.round() as u32, height.round() as u32));
 }
 
 #[cfg(test)]

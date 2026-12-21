@@ -272,6 +272,8 @@ fn create_main_window(app: &AppHandle, show: bool) {
         // Tauri's own file-drop handler takes every drag over the window, so the page's (the cards'
         // "My order") never drop.
         .disable_drag_drop_handler()
+        .on_navigation(is_own_page)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .initialization_script(BRIDGE)
         .initialization_script(theme::flags_script())
         .initialization_script(THEME)
@@ -346,6 +348,11 @@ fn page_missing() {
 #[cfg(not(windows))]
 fn page_missing() {}
 
+/// The windows only ever show the app's own pages; links go to the browser (app_open_external).
+pub(crate) fn is_own_page(url: &tauri::Url) -> bool {
+    url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost") || url.as_str() == "about:blank"
+}
+
 /// The page's process ended (a crash, or WebView2 updated itself): the window would stay blank.
 #[cfg(windows)]
 fn watch_page(win: &tauri::WebviewWindow) {
@@ -356,6 +363,7 @@ fn watch_page(win: &tauri::WebviewWindow) {
     let app = win.app_handle().clone();
     let watched = win.with_webview(move |page| unsafe {
         let Ok(core) = page.controller().CoreWebView2() else { return };
+        no_browser_keys(&core);
         let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
             let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
             if let Some(args) = args {
@@ -380,6 +388,17 @@ fn watch_page(win: &tauri::WebviewWindow) {
 
 #[cfg(not(windows))]
 fn watch_page(_win: &tauri::WebviewWindow) {}
+
+/// A browser's own keys (F5, Ctrl+P, Ctrl+F, F12) do nothing in the app's windows.
+#[cfg(windows)]
+pub(crate) fn no_browser_keys(core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use windows::core::Interface;
+    let set = || unsafe { core.Settings()?.cast::<ICoreWebView2Settings3>()?.SetAreBrowserAcceleratorKeysEnabled(false) };
+    if let Err(e) = set() {
+        applog::info(&format!("the browser's keys stay on: {e}"));
+    }
+}
 
 /// Takes the blank window (and panel) away, and opens a new one if it was open; not on the main
 /// thread. One that keeps crashing isn't opened again and again: the tray still can.
@@ -483,6 +502,7 @@ pub(crate) fn shutdown(app: &AppHandle) {
     if shared.quitting.swap(true, Ordering::SeqCst) {
         return;
     }
+    applog::info("quitting");
     shared.flyout.destroy(app);
     shared.windows.stop_watching();
     if let Some(watch) = shared.usb_watch.lock().unwrap().take() {
@@ -1053,8 +1073,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if tray_enabled {
         app.state::<Shared>().tray.lock().unwrap().start(&handle);
     }
-    if let Err(e) = autostart::apply(login, start_minimized) {
-        applog::error(&format!("start with Windows failed: {e}"));
+    match autostart::sync(login, start_minimized) {
+        Ok(on) if on != login => {
+            let patch = Map::from_iter([("launchAtLogin".to_string(), json!(on))]);
+            store.lock().unwrap().set_settings(&patch);
+        }
+        Ok(_) => {}
+        Err(e) => applog::error(&format!("start with Windows failed: {e}")),
     }
 
     // The installer opens the window whatever the startup setting. Started hidden, there is no
@@ -1115,6 +1140,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 check_stale_readings(&h);
             }
             let free = shared.free_window_at.lock().unwrap().is_some_and(|t| Instant::now() >= t);
+            if !free && !shared.flyout.is_idle() {
+                continue; // nothing to free: the main thread isn't woken
+            }
             let h2 = h.clone();
             let _ = h.run_on_main_thread(move || {
                 let s = h2.state::<Shared>();
@@ -1229,6 +1257,11 @@ fn main() {
     app.run(|app, event| match event {
         // With close-to-tray the window hides rather than closes: keep running in the tray.
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+        // Also when Windows shuts down: what isn't saved yet is.
+        RunEvent::Exit => {
+            applog::info("the app ended");
+            app.state::<Shared>().store.lock().unwrap().flush();
+        }
         // Windows says the theme changed: the taskbar may have too.
         RunEvent::WindowEvent { event: WindowEvent::ThemeChanged(_), .. } => check_taskbar(app),
         _ => {}
@@ -1266,5 +1299,12 @@ mod tests {
         assert!(!slept(s(5), s(5)));
         assert!(!slept(s(20), s(5)), "a busy PC");
         assert!(slept(s(5), s(3600)) && slept(s(3600), s(3600)));
+    }
+
+    #[test]
+    fn the_windows_only_show_the_apps_own_pages() {
+        let own = |u: &str| is_own_page(&tauri::Url::parse(u).unwrap());
+        assert!(own("http://tauri.localhost/index.html") && own("https://tauri.localhost/flyout.html") && own("tauri://localhost/index.html"));
+        assert!(!own("https://github.com/") && !own("file:///C:/x.html") && !own("https://tauri.localhost.example.com/"));
     }
 }

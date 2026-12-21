@@ -6,8 +6,31 @@ mod imp {
     use windows::core::HSTRING;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyW, RegDeleteTreeW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ,
-        RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+        RRF_RT_REG_BINARY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
     };
+
+    /// A binary value of HKCU\`key` (up to 64 bytes).
+    pub fn get_binary(key: &str, name: &str) -> Option<Vec<u8>> {
+        let mut buf = [0u8; 64];
+        let mut size = buf.len() as u32;
+        let read = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name), RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr().cast()), Some(&mut size))
+        };
+        read.ok().ok()?;
+        Some(buf[..size as usize].to_vec())
+    }
+
+    #[cfg(test)]
+    pub fn set_binary(key: &str, name: &str, value: &[u8]) -> Result<(), String> {
+        use windows::Win32::System::Registry::REG_BINARY;
+        unsafe {
+            let mut k = HKEY::default();
+            RegCreateKeyW(HKEY_CURRENT_USER, &HSTRING::from(key), &mut k).ok().map_err(|e| e.to_string())?;
+            let result = RegSetValueExW(k, &HSTRING::from(name), None, REG_BINARY, Some(value)).ok().map_err(|e| e.to_string());
+            let _ = RegCloseKey(k);
+            result
+        }
+    }
 
     /// A string value of HKCU\`key` (`name` "" is the key's default value).
     pub fn get(key: &str, name: &str) -> Option<String> {
@@ -85,6 +108,9 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     pub fn get(_key: &str, _name: &str) -> Option<String> {
+        None
+    }
+    pub fn get_binary(_key: &str, _name: &str) -> Option<Vec<u8>> {
         None
     }
     pub fn key_exists(_key: &str) -> bool {

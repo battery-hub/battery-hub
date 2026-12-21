@@ -2,32 +2,99 @@
 //! should start in the tray. The entry's name is the identity's (identity.rs): the preview has its
 //! own; the final app takes over the Electron app's "Battery Hub".
 
+//!
+//! Task Manager and Windows Settings switch an entry off without removing it (StartupApproved). A start
+//! leaves that alone and lets the app's own switch follow what Windows will really do (login-item.js);
+//! turning the switch on in the app allows it again.
+
+use crate::winreg;
+
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
-#[cfg(windows)]
-pub fn apply(open_at_login: bool, start_minimized: bool) -> Result<(), String> {
-    use windows::core::HSTRING;
-    use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, REG_SZ};
+/// The two registry keys and the entry's name; the tests use their own.
+struct Entry<'a> {
+    run: &'a str,
+    approved: &'a str,
+    name: &'a str,
+}
 
+fn entry() -> Entry<'static> {
+    Entry { run: RUN_KEY, approved: APPROVED_KEY, name: crate::identity::get().run_value() }
+}
+
+fn command(start_minimized: bool) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let command = format!("\"{}\"{}", exe.display(), if start_minimized { " --hidden" } else { "" });
-    unsafe {
-        let mut key = HKEY::default();
-        RegCreateKeyW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), &mut key).ok().map_err(|e| e.to_string())?;
-        let result = if open_at_login {
-            let wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
-            let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
-            RegSetValueExW(key, &HSTRING::from(crate::identity::get().run_value()), None, REG_SZ, Some(bytes)).ok().map_err(|e| e.to_string())
-        } else {
-            let _ = RegDeleteValueW(key, &HSTRING::from(crate::identity::get().run_value()));
-            Ok(())
-        };
-        let _ = RegCloseKey(key);
-        result
+    Ok(format!("\"{}\"{}", exe.display(), if start_minimized { " --hidden" } else { "" }))
+}
+
+/// The switch in Settings was changed.
+pub fn apply(open_at_login: bool, start_minimized: bool) -> Result<(), String> {
+    write(&entry(), open_at_login, &command(start_minimized)?)
+}
+
+/// At a start. Returns what the app's own switch should say.
+pub fn sync(wanted: bool, start_minimized: bool) -> Result<bool, String> {
+    follow(&entry(), wanted, &command(start_minimized)?)
+}
+
+fn write(e: &Entry, open_at_login: bool, command: &str) -> Result<(), String> {
+    if !open_at_login {
+        winreg::delete_value(e.run, e.name);
+        return Ok(());
+    }
+    winreg::set(e.run, e.name, command)?;
+    winreg::delete_value(e.approved, e.name);
+    Ok(())
+}
+
+fn follow(e: &Entry, wanted: bool, command: &str) -> Result<bool, String> {
+    match winreg::get(e.run, e.name) {
+        None => {
+            if wanted {
+                write(e, true, command)?;
+            }
+            Ok(wanted)
+        }
+        Some(_) if switched_off(winreg::get_binary(e.approved, e.name).as_deref()) => Ok(false),
+        // The app moved, or Start minimized changed.
+        Some(now) => {
+            if now != command {
+                winreg::set(e.run, e.name, command)?;
+            }
+            Ok(true)
+        }
     }
 }
 
-#[cfg(not(windows))]
-pub fn apply(_open_at_login: bool, _start_minimized: bool) -> Result<(), String> {
-    Ok(())
+/// StartupApproved: 12 bytes, the first one odd when the entry is switched off (then the time it was).
+fn switched_off(approved: Option<&[u8]>) -> bool {
+    approved.and_then(<[u8]>::first).is_some_and(|b| b & 1 == 1)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_entry_switched_off_in_windows_stays_off_until_the_app_turns_it_on() {
+        let root = format!(r"Software\BatteryHubTest-{}", std::process::id());
+        let (run, approved) = (format!(r"{root}\Run"), format!(r"{root}\Approved"));
+        let e = Entry { run: &run, approved: &approved, name: "Battery Hub" };
+        assert_eq!(follow(&e, false, "a"), Ok(false));
+        assert_eq!(winreg::get(&run, e.name), None);
+        assert_eq!(follow(&e, true, "a"), Ok(true));
+        assert_eq!(follow(&e, true, "a --hidden"), Ok(true));
+        assert_eq!(winreg::get(&run, e.name).as_deref(), Some("a --hidden"));
+        winreg::set_binary(&approved, e.name, &[3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        assert_eq!(follow(&e, true, "a"), Ok(false), "switched off in Task Manager");
+        assert_eq!(winreg::get(&run, e.name).as_deref(), Some("a --hidden"), "and left alone");
+        write(&e, true, "a").unwrap();
+        assert_eq!(follow(&e, true, "a"), Ok(true));
+        winreg::set_binary(&approved, e.name, &[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(follow(&e, false, "a"), Ok(true), "on in Windows: the switch follows");
+        write(&e, false, "a").unwrap();
+        assert_eq!(winreg::get(&run, e.name), None);
+        winreg::delete_key(&root);
+    }
 }

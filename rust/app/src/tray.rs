@@ -502,7 +502,7 @@ impl Tray {
         if self.slots[0].key.as_deref() != Some(key.as_str()) {
             let file = format!("mood-{mood}@2x.png");
             let menu = self.menu(app, &[crate::identity::get().name.clone()], &lines)?;
-            let tooltip = std::iter::once(crate::identity::get().name.clone()).chain(lines.iter().cloned()).collect::<Vec<_>>().join("\n");
+            let tooltip = fit_tooltip(&crate::identity::get().name, &lines);
             let slot = &mut self.slots[0];
             if let Some(tray) = app.tray_by_id(&slot.id) {
                 if slot.file != file {
@@ -517,6 +517,26 @@ impl Tray {
         self.show_first(app, 1);
         Ok(())
     }
+}
+
+/// Windows shows 127 characters of a tooltip and cuts the rest in the middle of a line: whole lines
+/// only, the most urgent devices first, and "+2" for what didn't fit.
+fn fit_tooltip(head: &str, lines: &[String]) -> String {
+    const MOST: usize = 127;
+    let length = |s: &str| s.encode_utf16().count();
+    for shown in (0..=lines.len()).rev() {
+        let mut text = head.to_string();
+        for line in &lines[..shown] {
+            text = text + "\n" + line;
+        }
+        if shown < lines.len() {
+            text = format!("{text}\n+{}", lines.len() - shown);
+        }
+        if length(&text) <= MOST {
+            return text;
+        }
+    }
+    head.to_string()
 }
 
 /// tray.js imageFile(): the picture for a level, with the device type when it has one.
@@ -549,6 +569,16 @@ fn image(file: &str) -> Image<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_tooltip_ends_with_a_whole_line() {
+        let few = vec!["Mouse: 50%".to_string(), "Headset: 80%".to_string()];
+        assert_eq!(fit_tooltip("Battery Hub", &few), "Battery Hub\nMouse: 50%\nHeadset: 80%");
+        let many: Vec<String> = (1..=8).map(|i| format!("A device with a long name {i}: 50%")).collect();
+        let text = fit_tooltip("Battery Hub", &many);
+        assert!(text.encode_utf16().count() <= 127);
+        assert_eq!(text, format!("Battery Hub\n{}\n{}\n{}\n+5", many[0], many[1], many[2]));
+    }
 
     #[test]
     fn pictures_like_tray_js() {

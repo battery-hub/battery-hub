@@ -1,10 +1,12 @@
 //! battery-hub.log next to the settings (main.js logLine): everything the app logs and any crash
 //! leaves a trail. Past 1 MB, the newest 256 KB are kept.
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 static LOCK: Mutex<()> = Mutex::new(());
@@ -30,7 +32,25 @@ fn newest(log: &[u8], keep: usize) -> &[u8] {
     }
 }
 
+/// A problem that comes back at every poll is written once in ten minutes, so it can't fill the file.
+const SAME_ERROR: Duration = Duration::from_secs(600);
+
+fn is_repeat(seen: &mut HashMap<String, Instant>, msg: &str, now: Instant) -> bool {
+    if seen.get(msg).is_some_and(|at| now.saturating_duration_since(*at) < SAME_ERROR) {
+        return true;
+    }
+    if seen.len() > 200 {
+        seen.clear();
+    }
+    seen.insert(msg.to_string(), now);
+    false
+}
+
 pub fn line(tag: &str, msg: &str) {
+    static SEEN: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
+    if tag == "ERROR" && SEEN.try_lock().is_ok_and(|mut seen| is_repeat(&mut seen, msg, Instant::now())) {
+        return;
+    }
     let now = time_iso();
     let text = format!("[{now}] {tag} {msg}\n");
     if tag == "ERROR" || tag == "FATAL" {
@@ -74,6 +94,15 @@ fn time_iso() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_error_is_written_once_in_ten_minutes() {
+        let (mut seen, now) = (HashMap::new(), Instant::now());
+        assert!(!is_repeat(&mut seen, "a", now));
+        assert!(is_repeat(&mut seen, "a", now + Duration::from_secs(599)));
+        assert!(!is_repeat(&mut seen, "b", now));
+        assert!(!is_repeat(&mut seen, "a", now + Duration::from_secs(601)));
+    }
 
     #[test]
     fn a_long_log_is_cut_between_lines_in_any_language() {
