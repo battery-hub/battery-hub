@@ -157,6 +157,13 @@ pub fn running() -> Vec<Process> {
         .collect()
 }
 
+/// Whether `exe` belongs to an app Windows installed from the Microsoft Store (its folder is in
+/// WindowsApps, on any drive). The Store's Battery Hub is the Electron app too, but the Store updates
+/// it and only Windows can uninstall it, so 3.0.0's installer leaves it alone (review R7).
+pub fn from_the_store(exe: &Path) -> bool {
+    exe.to_string_lossy().replace('/', "\\").to_lowercase().contains("\\windowsapps\\")
+}
+
 /// The processes started from `dir` or a folder in it.
 pub fn running_in(dir: &Path) -> Vec<Process> {
     processes().into_iter().filter(|p| is_inside(&p.exe, dir)).collect()
@@ -290,6 +297,14 @@ mod tests {
         assert!(is_inside(Path::new(r"C:\A\Battery Hub\Battery Hub.exe"), Path::new(r"c:\a\battery hub")));
         assert!(!is_inside(Path::new(r"C:\A\Battery Hub (Rust)\x.exe"), Path::new(r"C:\A\Battery Hub")));
         assert!(!is_inside(Path::new(r"C:\A\Battery Hubx\x.exe"), Path::new(r"C:\A\Battery Hub")));
+    }
+
+    #[test]
+    fn the_stores_copy_is_told_apart_by_its_folder() {
+        assert!(from_the_store(Path::new(r"C:\Program Files\WindowsApps\X.BatteryHubforWindows_2.1.3.0_x64__abc\app\Battery Hub.exe")));
+        assert!(from_the_store(Path::new(r"D:\windowsapps\X.BatteryHubforWindows_2.1.3.0_x64__abc\app\Battery Hub.exe")));
+        assert!(!from_the_store(Path::new(r"C:\Users\a\AppData\Local\Programs\Battery Hub\Battery Hub.exe")));
+        assert!(!from_the_store(Path::new(r"C:\WindowsApps2\Battery Hub.exe")));
     }
 
     #[test]

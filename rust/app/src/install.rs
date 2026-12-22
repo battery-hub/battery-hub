@@ -6,7 +6,7 @@
 //!   preview, copies the Electron settings over (when the Rust app has none, or older ones), then
 //!   silently uninstalls both; the start-with-Windows entry moves to `<new exe>`; electron-updater's
 //!   download folder goes. The Electron settings folder (%APPDATA%\battery-hub) stays as it was:
-//!   the way back.
+//!   the way back. The Microsoft Store's copy is never closed or removed.
 //! - `--write-manifest`, after the files are in: package-manifest.json beside the .exe, the file
 //!   list Settings > Help checks the install against; it also marks an installed copy, the only
 //!   kind that looks for updates (updater.rs).
@@ -214,7 +214,15 @@ pub fn migrate(o: &Options) -> i32 {
     // A copy started from anywhere else (not installed by its installer) would keep polling.
     if o.electron_dirs.is_empty() {
         // (In a dry run the installs above are still running: not counted again.)
-        let stray: Vec<_> = electron::running().into_iter().filter(|p| !installs.iter().any(|i| electron::is_inside(&p.exe, &i.dir))).collect();
+        let (store, stray): (Vec<_>, Vec<_>) = electron::running()
+            .into_iter()
+            .filter(|p| !installs.iter().any(|i| electron::is_inside(&p.exe, &i.dir)))
+            .partition(|p| electron::from_the_store(&p.exe));
+        // The Microsoft Store's copy stays as it is, running too: its users stay on the Electron app
+        // for now. With both running, the app itself offers to close the other one (electron.rs watch).
+        if !store.is_empty() {
+            say(&format!("the Microsoft Store's Battery Hub is running ({} processes): left alone", store.len()));
+        }
         if !stray.is_empty() {
             say(&format!("{} more Electron app processes running{}", stray.len(), if dry { ": would close them" } else { ": closing them" }));
             if !dry {

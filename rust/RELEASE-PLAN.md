@@ -149,6 +149,18 @@ devices for 1-2 weeks; fixes go into further betas.
   `--notes-file rust/dist/notes.md` (notes.md is the text, not a file of the release, as with beta 1). The tag starts `rust-release.yml`, which stops for lack of the signing secret (cancel
   it, as with beta 1; never re-run it: its upload step would replace the published files).
 
+### Before 3.0.0 (the user, 2026-12-22: yes to all three; review R6, R7, R36)
+
+- **A new updater key.** The second key
+  (`E:\battery-hub-secrets\battery-hub-updater-2.key`) was made 2026-12-22.
+  3.0.0 carries its public half (`tauri.final.conf.json`) and is itself signed with the FIRST key, the
+  one the betas check. Everything after 3.0.0 is signed with the second. `release.ps1` stops on the
+  wrong one. A beta that skipped 3.0.0 can't take a later update by itself: it has to be downloaded once.
+- **Microsoft Store users stay on the Electron app for now.** 3.0.0's installer never closes or removes the
+  Store's copy; a Rust package for the Store comes later.
+- **The switch from a real Electron install** is tested in Windows Sandbox, through the Electron app's
+  own updater, before 3.0.0 is published.
+
 ## Stage 4: switch-over release 3.0.0
 
 Release with the final identity (the original logo again, no "Rust" badge): `latest.yml` points the Electron updater at the Rust installer,

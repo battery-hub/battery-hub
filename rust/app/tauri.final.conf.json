@@ -13,5 +13,10 @@
         "installerIcon": "../../assets/icon.ico"
       }
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE1NEU1RUIzMENBODYyNjgKUldSb1lxZ01zMTVPcGNUNzg3a3UyTEFyT2tKc29YR2F0SGJBRnBIMUw5ZzVxQ1NBUVJ5Y3hDWk8K"
+    }
   }
 }

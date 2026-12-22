@@ -101,6 +101,19 @@ if ($Sign) {
 }
 if (-not (Test-Path $sig)) { throw "No updater signature beside $($setup.Name): is TAURI_SIGNING_PRIVATE_KEY right?" }
 
+# The key must be the one the copies that will get this update check against. The betas and 3.0.0 are
+# signed with the first key (tauri.conf.json), as the betas check it; 3.0.0 carries the second key
+# (tauri.final.conf.json), so everything after it is signed with that one (RELEASE-PLAN.md, review R6).
+function Get-KeyId([string]$Minisign) {
+  $line = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Minisign.Trim())).Split("`n")[1].Trim()
+  [BitConverter]::ToString([Convert]::FromBase64String($line), 2, 8)
+}
+$keyConfig = if ($Channel -eq 'beta' -or $version -eq '3.0.0') { 'tauri.conf.json' } else { 'tauri.final.conf.json' }
+$pubkey = (Get-Content -Raw (Join-Path $app $keyConfig) | ConvertFrom-Json).plugins.updater.pubkey
+if ((Get-KeyId (Get-Content -Raw $sig)) -ne (Get-KeyId $pubkey)) {
+  throw "$($setup.Name) is signed with the wrong key: $version needs the one whose public key is in rust\app\$keyConfig."
+}
+
 # ---- the release's files ----
 if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force $dist | Out-Null
