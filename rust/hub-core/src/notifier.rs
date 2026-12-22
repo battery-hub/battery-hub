@@ -22,7 +22,7 @@ const DAY_MS: f64 = 24.0 * 3_600_000.0;
 pub struct Alert {
     pub title: String,
     pub body: String,
-    /// "low" (assets/brand/mood-low.png), "charge" (mood-charge.png) or "app" (the app icon).
+    /// "low" (assets/brand/mood-sleep.png, the red face), "charge" (mood-charge.png) or "app" (the app icon).
     pub icon: &'static str,
 }
 

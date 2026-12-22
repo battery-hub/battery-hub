@@ -17,7 +17,7 @@ fn app_id() -> &'static str {
 
 const PREVIEW_PNG: &[u8] = include_bytes!("../icons/icon-bronze.png");
 const FINAL_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
-const LOW_PNG: &[u8] = include_bytes!("../../../assets/brand/mood-low.png");
+const LOW_PNG: &[u8] = include_bytes!("../../../assets/brand/mood-sleep.png");
 const CHARGE_PNG: &[u8] = include_bytes!("../../../assets/brand/mood-charge.png");
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
