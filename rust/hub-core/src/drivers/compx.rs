@@ -82,6 +82,11 @@ pub const REQUESTS: [[u8; LENGTH]; 3] = [SESSION, QUERIES[0], QUERIES[1]];
 /// on the cable).
 const MCHOSE_KB: u16 = 0x41e4;
 const MCHOSE_KB_PRODUCTS: [u16; 2] = [0x2001, 0x2004];
+/// MCHOSE's G87 V2 (1K) receiver 3837:201b (issue #591): M HUB ("G87V21k") asks it 13 4A 01 on
+/// 0xFF02/0x0002, level then flags; its owner's scan caught the push 13 0A 01 00 04 05 5E .. 85
+/// (94 %, then 95 %; M HUB shows tens, so 100). The 8K G87 V2 is another receiver, 3837:3033 (the
+/// table). Not confirmed. (upgrade-electron 3265c8c)
+const MCHOSE_G87_V2: (u16, u16) = (0x3837, 0x201b);
 /// VGN's "beiying" keyboard dongles, in its web driver with the same report 0x13 and 4A query:
 /// N75 V2 391d:2a01, V108 391d:2a02, V87 V2 258a:027b, V98pro V3 258a:024f / 027f. Only these ids:
 /// 258a is SinoWealth's, and other keyboards under it take flash writes on their command channel.
@@ -109,6 +114,7 @@ fn channel_of(d: &LogicalDevice) -> Option<&Channel> {
 pub(crate) fn matches(d: &LogicalDevice) -> bool {
     let known = (d.vendor_id == VENDOR && d.product_id == PRODUCT)
         || (d.vendor_id == MCHOSE_KB && MCHOSE_KB_PRODUCTS.contains(&d.product_id))
+        || (d.vendor_id, d.product_id) == MCHOSE_G87_V2
         || VGN_KB.contains(&d.id_hex().as_str());
     known && channel_of(d).is_some()
 }
@@ -384,6 +390,30 @@ mod tests {
         // with the high bit of the command set, as answers carry it
         assert_eq!(parse_frame(&f(&[0x13, 0xca, 0x01, 0x00, 0x02, 33, 0x01])), reading(33, false));
         assert_eq!(parse_frame(&f(&[0x13, 0x85, 0x01, 0x00, 0x10])), None, "no length in the low nibble");
+    }
+
+    // test/check-1222.test.js 'MCHOSE G87 V2 1K receiver 3837:201b: 13 4A 01 and the 0A push on
+    // ff02:0002, as M HUB reads it (#591)'
+    #[test]
+    fn mchose_g87_v2_1k_receiver_3837_201b() {
+        let channels = [(1, 2), (1, 6), (0xff02, 1), (0xff00, 1), (0xff02, 2), (1, 0x80), (0xff01, 1), (0x0c, 1), (1, 0x0e)];
+        let d = crate::device::test_device(0x3837, 0x201b, "MCHOSE 2.4G Wireless", &channels);
+        assert_eq!(crate::drivers::detect(&d).map(|d| d.id()), Some("compx"));
+        assert_eq!(channel_of(&d).unwrap().path_str(), "p4");
+        // the owner's scan, sums included
+        let scan = |head: &[u8], sum: u8| {
+            let mut frame = head.to_vec();
+            frame.resize(LENGTH - 1, 0);
+            frame.push(sum);
+            frame
+        };
+        assert_eq!(parse_frame(&scan(&[0x13, 0x0a, 0x01, 0x00, 0x04, 0x02, 0x01], 0x25)), None, "awake, no level");
+        assert_eq!(parse_frame(&scan(&[0x13, 0x0a, 0x01, 0x00, 0x04, 0x05, 0x5e], 0x85)), reading(94, false));
+        assert_eq!(parse_frame(&scan(&[0x13, 0x0a, 0x01, 0x00, 0x04, 0x05, 0x5f], 0x86)), reading(95, false));
+        // the question, and an answer to it
+        assert_eq!(frame(0x4a, 0x01)[19], 0x5e);
+        assert_eq!(parse_frame(&f(&[0x13, 0x4a, 0x01, 0x00, 0x02, 0x5f, 0x10])), reading(95, true));
+        assert!(crate::unconfirmed::IDS.contains(&"3837:201b"));
     }
 
     #[test]

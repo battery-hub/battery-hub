@@ -11,7 +11,7 @@
 //! MCHOSE's own G7 MAX driver (www.mchose.com.cn/g7max, protocol "ms_pix_v2", read 2026-12-14,
 //! issue #511) asks the same, for the G7 Max on its receiver 41e4:1001 (and 1003, cable 1204, as
 //! MCHOSE's M HUB lists them): it reads after 20 ms, then up to 3 more times 300 ms apart, and
-//! takes bit 7 of the level as charging. (upgrade-electron cb69ce4)
+//! takes bit 7 of the level as charging. (upgrade-electron cb69ce4) Confirmed by its owner on 1001.
 
 use super::exchange::sleep_ms;
 use super::Driver;
@@ -124,7 +124,8 @@ mod tests {
         assert_eq!(parse_reply(&[0x03, 0, 0, 0, 0x02, 0, 40]), Some(Reading::new(40, false)));
         assert_eq!(parse_reply(&[0x03, 0, 0, 0, 0x02, 0, 0x80 | 40]), Some(Reading::new(40, true)));
         assert_eq!(parse_reply(&[0x03, 0, 0, 0, 0x02, 0, 0x80]), None);
-        for id in ["41e4:1001", "41e4:1003", "41e4:1204"] {
+        assert!(!crate::unconfirmed::IDS.contains(&"41e4:1001"), "its owner sees the level, 2026-12-21");
+        for id in ["41e4:1003", "41e4:1204"] {
             assert!(crate::unconfirmed::IDS.contains(&id), "{id}");
         }
     }

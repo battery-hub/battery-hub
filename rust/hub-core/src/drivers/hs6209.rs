@@ -1,6 +1,7 @@
 //! 2.4G mice on HS6209-chip receivers, all with the vendor collection 0xFFB5/0x0001 and 8-byte
 //! report B5, ported from src/main/hid/drivers/hs6209.js (upgrade-electron 028c888):
-//! 1EA7:0064 / 0066 / 0169 (issues #48, #447, #457, #395, #399), 32C2:0018 / 0064 / 0066 (#64,
+//! 1EA7:0064 / 0066 / 0169 (issues #48, #447, #457, #395, #399) and 0067 (#588: the same five
+//! collections as 32C2:0066, no reading seen from one yet), 32C2:0018 / 0064 / 0066 (#64,
 //! #47), Trust GXT 929 HELOX 145F:0326 (#302), UGREEN 2B89:0043 (#238).
 //!
 //! Command 01 asks for the mouse's status: B5 01 00 00 00 00 00 00 -> B5 01 01 <percent> ..
@@ -27,7 +28,7 @@ use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 pub struct Hs6209;
 
 pub const PRODUCTS: [(u16, &[u16]); 4] =
-    [(0x1ea7, &[0x0064, 0x0066, 0x0169]), (0x32c2, &[0x0012, 0x0018, 0x0064, 0x0066]), (0x145f, &[0x0326]), (0x2b89, &[0x0043])];
+    [(0x1ea7, &[0x0064, 0x0066, 0x0067, 0x0169]), (0x32c2, &[0x0012, 0x0018, 0x0064, 0x0066]), (0x145f, &[0x0326]), (0x2b89, &[0x0043])];
 const STATUS: [u8; 8] = [0xb5, 0x01, 0, 0, 0, 0, 0, 0];
 const REGISTERS: [u8; 8] = [0xb5, 0x05, 0, 0, 0, 0, 0, 0];
 const PLAIN_MS: u64 = 1500;
@@ -170,11 +171,16 @@ mod tests {
     // link flag tells off'
     #[test]
     fn command_01_gives_the_percent_at_byte_3_the_link_flag_tells_off() {
-        for (v, p) in [(0x1ea7, 0x0064), (0x1ea7, 0x0066), (0x1ea7, 0x0169), (0x32c2, 0x0012), (0x32c2, 0x0018), (0x32c2, 0x0066), (0x145f, 0x0326), (0x2b89, 0x0043)] {
+        for (v, p) in [(0x1ea7, 0x0064), (0x1ea7, 0x0066), (0x1ea7, 0x0067), (0x1ea7, 0x0169), (0x32c2, 0x0012), (0x32c2, 0x0018), (0x32c2, 0x0066), (0x145f, 0x0326), (0x2b89, 0x0043)] {
             assert_eq!(crate::drivers::detect(&device(v, p, "p")).map(|x| x.id()), Some("hs6209"), "{v:04x}:{p:04x}");
         }
         assert!(!matches(&test_device(0x1ea7, 0x0064, "", &[(0x01, 0x02)])));
         assert!(!matches(&device(0x1ea7, 0x0065, "p")));
+        // test/check-1222.test.js 'the 1ea7:0067 receiver is read as an HS6209 one, by its FFB5
+        // collection (#588)': an unrelated nRF52 product has the same id, without that collection
+        let nrf52 = test_device(0x1ea7, 0x0067, "", &[(0x01, 0x02), (0xff00, 0x50)]);
+        assert_ne!(crate::drivers::detect(&nrf52).map(|x| x.id()), Some("hs6209"));
+        assert!(crate::unconfirmed::IDS.contains(&"1ea7:0067"));
         assert_eq!(parse_frame(&[0xb5, 0x01, 0x01, 56, 27, 2, 14, 40]), Some(Parsed::Level(Reading::new(56, false)))); // PopGo sample
         assert_eq!(parse_frame(&[0xb5, 0x01, 0x01, 0, 0, 0, 0, 0]), None);
         assert_eq!(parse_frame(&[0xb5, 0x01, 0x01, 0x80 | 30, 0, 0, 0, 0]), Some(Parsed::Level(Reading::new(30, false))));

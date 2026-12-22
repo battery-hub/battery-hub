@@ -90,6 +90,7 @@ pub const IDS: &[&str] = &[
     "258a:201d", // Glorious Series 2 PRO cable (#423, sinowealth.js)
     "1ea7:0064", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
     "1ea7:0066", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
+    "1ea7:0067", // HS6209 receiver, same collections as 32c2:0066 (#588)
     "1ea7:0169", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
     "32c2:0012", // HS6209 receiver, Havit MS65WB (#543), B5 01 status like 32c2:0018
     "32c2:0018", // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
@@ -119,7 +120,6 @@ pub const IDS: &[&str] = &[
     "3554:f5f7", // Scyrox S-center mice (#506, Scyrox's S-center: level from the voltage)
     "3554:f515", // Scyrox S-center mice (#506, Scyrox's S-center: level from the voltage)
     "3554:f5f6", // Scyrox S-center mice (#506, Scyrox's S-center: level from the voltage)
-    "41e4:1001", // MCHOSE G7 Max (#511, MCHOSE's G7 MAX driver: feature report 3, 03 22 50 00 02 4F 81)
     "41e4:1003", // MCHOSE G7 Max (#511, MCHOSE's G7 MAX driver: feature report 3, 03 22 50 00 02 4F 81)
     "41e4:1204", // MCHOSE G7 Max (#511, MCHOSE's G7 MAX driver: feature report 3, 03 22 50 00 02 4F 81)
     "093a:822a", // Glorious Model O 2 Wireless cable (#502, Glorious CORE 2.1.24: listens for 06 FB <level> <charging>)
@@ -238,6 +238,7 @@ pub const IDS: &[&str] = &[
     "373b:11b5", // ATK NearLink mice/dongles (CHANGELOG, table.js 'Not confirmed on hardware'; unsure, README lists plain)
     "379a:0921", // Icefall PRO G375, I-CHIP (#297, table.js)
     "379a:a006", // HATOR HELLYBERRY HK75WL dongle (README, CHANGELOG, compx.js)
+    "3837:201b", // MCHOSE G87 V2 1K receiver (#591, M HUB: 13 4A 01 on ff02:0002, compx.js)
     "3837:3033", // MCHOSE G75 V2/G87 V2/K87S/K99 V3 2.4G receiver, command 5 (CHANGELOG, table.js; unsure, README lists it plain)
     "3837:4245", // MCHOSE G3 V2 / G3 V2 Pro receiver (#443, yjx.js)
     "3837:418c", // MCHOSE G3 V2 / G3 V2 Pro on its cable (#443, yjx.js)
@@ -348,7 +349,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 246);
+        assert_eq!(IDS.len(), 247);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 

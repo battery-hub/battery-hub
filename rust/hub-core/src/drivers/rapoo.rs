@@ -40,8 +40,8 @@ const VENDOR: u16 = 0x24ae;
 /// = 1 means byte 6 is the level, 0 that it isn't. MyFinder captured BB B0 01 40 06 01 58 (88 %)
 /// from an MT760 receiver (1870); the MT760PRO NearLink receiver 186a (issue #413) sent
 /// BB B0 02 00 00 01 31 01 at 49 % (owner: 50 %). The first VT9 PRO 4K's receiver 1205 (issue
-/// #466) sends it every few seconds: BB B0 51 00 19 01 63 at the owner's 99 %. Nothing is written
-/// to these (`LISTEN_ONLY`). Charging isn't known for this frame. Not confirmed on hardware.
+/// #466) sends it every few seconds while it moves: BB B0 51 00 19 01 63 at the owner's 99 %. Nothing
+/// is written to these (`LISTEN_ONLY`). Charging isn't known for this frame. Not confirmed on hardware.
 ///
 /// Rapoo's V700DIY keyboards push a third frame on the same channel, report 0xBD, about every 5 s:
 ///
@@ -72,13 +72,15 @@ const TIMEOUT: Duration = Duration::from_millis(4000);
 /// The VT3 MAX (1417, issue #285) sends report 7 only every 6-10 s while idle, as
 /// Wireless-Device-Battery-Monitor measured on one (rapoo.rs, issue #424 there), so it is heard
 /// longer. 186a: one frame in three ~10 s scan windows; 1905/1906: ~5 s.
-const SLOW_PUSHERS: [u16; 6] = [0x1417, 0x1414, 0x186a, 0x1905, 0x1906, 0x187b];
+const SLOW_PUSHERS: [u16; 7] = [0x1417, 0x1414, 0x186a, 0x1205, 0x1905, 0x1906, 0x187b];
 const SLOW_TIMEOUT: Duration = Duration::from_millis(10500);
 /// rapoo.js `RARE_PUSHERS`: the MT760PRO (186a) sends its level only now and then (issue #413: one
 /// frame while it was switched off and on during a scan, nothing for minutes on the card), and
 /// nothing asks it for one: Rapoo's own web driver only listens too (read 2026-12-09). Until it
-/// sends one, the card waits instead of failing.
-const RARE_PUSHERS: [u16; 2] = [0x186a, 0x187b];
+/// sends one, the card waits instead of failing. The first VT9 PRO 4K (1205, issue #466) sends
+/// nothing at all while it lies still (its first scan was empty; OpenMouse measured the same on a
+/// 1205): after the update to 2.1.2 its owner's card said "not answering". (upgrade-electron c30d71c)
+const RARE_PUSHERS: [u16; 3] = [0x186a, 0x187b, 0x1205];
 /// What a rare pusher says when nothing came: "waiting ..." is an expected failure (diagnostics),
 /// so the card keeps its last level.
 const WAITING: &str = "waiting for the mouse to send its level";
@@ -362,6 +364,11 @@ mod tests {
         assert_eq!(parse_status(&[0xbb, 0xb0, 0x51, 0x00, 0x19, 0x01, 0x63]), Some(Reading::level(99)));
         assert_eq!(parse_status(&[0xbc, 0x51, 0x06, 0x00, 0x19, 0x00, 0x7f, 0x00, 0x84, 0x01]), None);
         assert!(LISTEN_ONLY.contains(&0x1205));
+        // test/check-1222.test.js 'Rapoo VT9 PRO 4K 24ae:1205 is heard for longer than 4 s, and waits
+        // while the mouse lies still (#466)'
+        assert_eq!(listen_for(0x1205), Duration::from_millis(10500));
+        assert!(RARE_PUSHERS.contains(&0x1205));
+        assert_eq!(ask_request(0x1205), None, "nothing is written to it");
         assert!(crate::unconfirmed::IDS.contains(&"24ae:1205"));
     }
 
