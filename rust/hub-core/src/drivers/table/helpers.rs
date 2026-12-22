@@ -154,7 +154,7 @@
 //! **Tests.** Port the JS vectors as `(step.parse)(&frame, product_id, &Partial::default())` and
 //! `step.request.build(&Partial::default())`; `find_in(&entries, &device)` finds within your run.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use super::{Entry, Fields, Part, Partial, Request, Rule, Step, UsageRule, Via, Wake};
 pub use crate::drivers::exchange::{clamp_percent, from_voltage, js_round, pad, scale};
@@ -966,6 +966,79 @@ static DELUX_SEQ: AtomicU8 = AtomicU8::new(0);
 pub fn delux_request() -> Vec<u8> {
     let seq = DELUX_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
     pad(&[0x0c, 0x01, 0x20, 0x00, seq], 33)
+}
+
+/// JS `yxtSeq`: the sequence byte of [`yxt_request`] (module state).
+static YXT_SEQ: AtomicU32 = AtomicU32::new(0);
+
+/// table.js `yxtRequest`: YXT mice (vendor b6a4), as YXT's own web driver reads them
+/// (device.yxt-tech.com, ReadConnStaBatLev, read 2026-12-22; issue #593): feature report 6, 41 bytes
+/// with the id, on FF01/0001. Byte 3 = 81 (read CONNSTA_BATLEV), 4 a sequence number (1-255), 8 = 3
+/// (bytes wanted). (upgrade-electron ac4b0b5)
+pub fn yxt_request() -> Vec<u8> {
+    let seq = (YXT_SEQ.fetch_add(1, Ordering::Relaxed) % 255 + 1) as u8;
+    pad(&[0x06, 0x00, 0x00, 0x81, seq, 0x00, 0x00, 0x00, 0x03], 41)
+}
+
+/// table.js `yxtBattery`: 81 at 3, 0 at 5, 8 not 0, then 9 = the mouse is linked, 10 = level with bit 7
+/// for charging, 11 = the chip. MarcoVilera/peripheral-battery reads the WG9RD the same way;
+/// wushuai0802/myfinder-device-battery checked 40c1 on hardware (75 %).
+pub fn yxt_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    if f.len() < 12 || f[0] != 0x06 || f[3] != 0x81 || f[5] != 0x00 || f[8] == 0x00 {
+        return None;
+    }
+    if f[9..12] == [0, 0, 0] {
+        return None; // our own request read back, no answer yet
+    }
+    if f[9] == 0 {
+        return Some(OFFLINE);
+    }
+    let level = f[10] & 0x7f;
+    (1..=100).contains(&level).then(|| Part::new(level, f[10] & 0x80 != 0))
+}
+
+/// table.js `YXT_STEPS`.
+pub fn yxt_steps() -> Vec<Step> {
+    vec![Step {
+        request: Request::Dynamic(Box::new(|_| yxt_request())),
+        via: Via::Feature,
+        report_id: 0x06,
+        length: 41,
+        wait_ms: Some(120),
+        tries: Some(5),
+        parse: Box::new(yxt_battery),
+        ..Step::default()
+    }]
+}
+
+/// table.js `YXT_MICE`: `(cable, receiver, name)`, the mice in that driver's list. Its keyboards
+/// (4100/4101) are left out.
+pub const YXT_MICE: [(u16, u16, &str); 8] = [
+    (0x40a0, 0x40a1, "Fantech KANATA WIRELESS WG9RD"),
+    (0x4000, 0x4001, "YXT M100"),
+    (0x4002, 0x4003, "YXT M120"),
+    (0x4080, 0x4081, "YXT M200"),
+    (0x4090, 0x4091, "YXT M210"),
+    (0x40a2, 0x40a3, "YXT M320"),
+    (0x40b0, 0x40b1, "YXT M400"),
+    (0x40c0, 0x40c1, "YXT M450"),
+];
+
+/// The entries for [`YXT_MICE`]: receiver, then cable, per row. Asked a second time when nothing
+/// came: the 40c1 only answers after a first read of the report. Not confirmed on hardware.
+pub fn yxt_mice() -> Vec<Entry> {
+    let entry = |name: &str, family: &str, id: u16, wired: bool| Entry {
+        family: Some(family.to_string()),
+        wired,
+        channel: Some(vec![Rule::page(0xff01).usage(0x01)]),
+        steps: yxt_steps(),
+        fallback_steps: Some(yxt_steps()),
+        ..Entry::new(name, "mouse", 0xb6a4, &[id])
+    };
+    YXT_MICE
+        .iter()
+        .flat_map(|&(cable, receiver, name)| [entry(name, name, receiver, false), entry(&format!("{name} (cable)"), name, cable, true)])
+        .collect()
 }
 
 /// One [`ASUS_MICE`] row: `(wireless, cable, name, interface, 64-byte cable report, level in quarters)`.

@@ -587,6 +587,38 @@ mod tests {
         assert_eq!(dev.last_get, Some((0x0c, 33)));
     }
 
+    // test/check-1222.test.js 'Fantech WG9RD b6a4:40a1 is asked as YXT's own web driver asks it' (#593)
+    #[test]
+    fn fantech_wg9rd_is_asked_as_yxts_own_web_driver_asks_it_593() {
+        let d = device(0xb6a4, 0x40a1, "Fantech KANATA WIRELESS WG9RD 2.4GHz", &[
+            (1, 2, 0, "p0"), (1, 6, 0, "p1"), (0x0c, 1, 0, "p2"), (1, 0x80, 0, "p3"), (0xff00, 1, 0, "p4"), (0xff01, 1, 0, "p5"),
+        ]);
+        assert_eq!(crate::drivers::detect(&d).map(|d| d.id()), Some("tabled"));
+        let entry = table::find(&d).expect("the WG9RD entry");
+        assert_eq!(paths(&channels_for(&d, entry.channel.as_deref())), ["p5"]);
+        let answer = |state: [u8; 3]| pad(&[&[0x06, 0, 0, 0x81, 1, 0, 0, 0, 3][..], &state[..]].concat(), 41);
+        let echo = || answer([0, 0, 0]); // our request, before the answer is there
+        let read = |features: Vec<Vec<u8>>| {
+            let mut dev = Fake { features: features.into(), feature_length_only: Some(41), ..Default::default() };
+            let reading = read_channel(&mut dev, &channel("p5", 0xff01, 1, 0), entry, 0x40a1);
+            (reading.map(|r| (r.capacity, r.charging)), dev)
+        };
+        let (reading, dev) = read(vec![echo(), answer([1, 68, 2])]);
+        assert_eq!(reading, Ok((68, Some(false))));
+        assert_eq!(dev.last_get, Some((0x06, 41)), "Windows takes only the exact size");
+        assert_eq!(dev.features_sent[0].len(), 41);
+        assert_eq!((&dev.features_sent[0][..4], &dev.features_sent[0][5..9]), (&[6, 0, 0, 0x81][..], &[0, 0, 0, 3][..]));
+        assert_ne!(dev.features_sent[0][4], dev.features_sent[1][4], "a fresh sequence number");
+        assert_eq!(read(vec![echo(), answer([1, 0x80 | 45, 2])]).0, Ok((45, Some(true))));
+        assert_eq!(read(vec![answer([0, 0, 2])]).0, Err("mouse is off".to_string()));
+        // Nothing but our own request in the first round (5 tries): it is asked a second time.
+        let (reading, dev) = read((0..5).map(|_| echo()).chain([answer([1, 75, 2])]).collect());
+        assert_eq!(reading, Ok((75, Some(false))));
+        assert_eq!(dev.features_sent.len(), 4, "each round is asked again at the report's own size");
+        // A keyboard id of the same maker is not read.
+        assert!(table::find(&crate::device::test_device(0xb6a4, 0x4101, "", &[(0xff01, 1)])).is_none());
+    }
+
     #[test]
     fn a_fixed_request_is_sent_again_as_it_was() {
         let mut dev = Fake { features: VecDeque::from([vec![0x05, 0x90, 0x11, 40]]), feature_length_only: Some(8), ..Default::default() };

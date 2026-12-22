@@ -769,6 +769,10 @@ pub(super) fn entries() -> Vec<Entry> {
         g_wolves_new("G-Wolves HTXU (cable)", 0x5608, true, None),
         g_wolves_new("G-Wolves mouse (8K receiver)", 0x3817, false, Some("G-Wolves HTM Plus")),
         g_wolves_new("G-Wolves HTM Plus (cable)", 0x3808, true, Some("G-Wolves HTM Plus")),
+    ]);
+    // ...YXT_MICE.flatMap(...)
+    v.extend(yxt_mice());
+    v.extend(vec![
         // Delux M800 Pro / Kmart wireless mouse receiver and cable (fuyue521 misc_mice.cpp; OpenMouse's
         // kmart, confirmed on 5b2f): feature report 0C 01 20 00 <sequence> (the sequence must change),
         // level at 18, state at 19 (1 charging, 2 full). fuyue521 PollDeluxM800 checks the 0x20 echo.
@@ -1050,7 +1054,7 @@ mod tests {
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 92] = [
+    const NAMES: [&str; 108] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
@@ -1135,6 +1139,22 @@ mod tests {
         "G-Wolves HTXU (cable)",
         "G-Wolves mouse (8K receiver)",
         "G-Wolves HTM Plus (cable)",
+        "Fantech KANATA WIRELESS WG9RD",
+        "Fantech KANATA WIRELESS WG9RD (cable)",
+        "YXT M100",
+        "YXT M100 (cable)",
+        "YXT M120",
+        "YXT M120 (cable)",
+        "YXT M200",
+        "YXT M200 (cable)",
+        "YXT M210",
+        "YXT M210 (cable)",
+        "YXT M320",
+        "YXT M320 (cable)",
+        "YXT M400",
+        "YXT M400 (cable)",
+        "YXT M450",
+        "YXT M450 (cable)",
         "Delux M800 Pro",
         "Redragon M690 PRO",
         "Redragon M602-KS",
@@ -1168,9 +1188,10 @@ mod tests {
                 assert_eq!((global.name.as_str(), global.vendor_id), (e.name.as_str(), e.vendor_id), "entry {i}");
                 assert_eq!(global.product_ids, e.product_ids);
             }
-            // the YOGO 75 PRO's 64-byte frames (ATK HUB tries them when 32 gets no answer) and the Finalmouse's
-            // VBAT ask (98f7766) are the only fallbacks here
-            assert_eq!(e.fallback_steps.is_some(), ["ATK YOGO 75 PRO (dongle)", "Finalmouse UltralightX"].contains(&e.name.as_str()), "{}", e.name);
+            // the YOGO 75 PRO's 64-byte frames (ATK HUB tries them when 32 gets no answer), the Finalmouse's
+            // VBAT ask (98f7766) and the YXT mice's second ask (ac4b0b5) are the only fallbacks here
+            let fallback = e.vendor_id == 0xb6a4 || ["ATK YOGO 75 PRO (dongle)", "Finalmouse UltralightX"].contains(&e.name.as_str());
+            assert_eq!(e.fallback_steps.is_some(), fallback, "{}", e.name);
             assert!(!e.fallback_on_refusal && e.wake.is_none());
             assert!(!e.steps.is_empty());
         }

@@ -204,6 +204,24 @@ pub const IDS: &[&str] = &[
     "33e4:2708", // G-Wolves HTX Mini cable (mouse.fit old protocol 00 02 8F 00, table)
     "3554:fc0a", // Zebronics receiver: level only ever seen at 100 % (table.js, TaskbarVitals)
     "3537:100f", // GameSir Nova 2 Lite / Nova 2 / Nova Lite receiver and cable (README, CHANGELOG, table.js)
+    "046a:0330", // CHERRY XTRFY 1K mouse receiver (#594, kysona.rs)
+    "046a:0332", // CHERRY XTRFY M64 Wireless cable (kysona.rs)
+    "b6a4:40a1", // Fantech KANATA WIRELESS WG9RD receiver (#593, device.yxt-tech.com, table)
+    "b6a4:40a0", // Fantech KANATA WIRELESS WG9RD cable
+    "b6a4:4001", // YXT M100 receiver (same driver)
+    "b6a4:4000", // YXT M100 cable
+    "b6a4:4003", // YXT M120 receiver (same driver)
+    "b6a4:4002", // YXT M120 cable
+    "b6a4:4081", // YXT M200 receiver (same driver)
+    "b6a4:4080", // YXT M200 cable
+    "b6a4:4091", // YXT M210 receiver (same driver)
+    "b6a4:4090", // YXT M210 cable
+    "b6a4:40a3", // YXT M320 receiver (same driver)
+    "b6a4:40a2", // YXT M320 cable
+    "b6a4:40b1", // YXT M400 receiver (same driver)
+    "b6a4:40b0", // YXT M400 cable
+    "b6a4:40c1", // YXT M450 receiver (same driver)
+    "b6a4:40c0", // YXT M450 cable
     "260d:0042", // DAREU 2.4G receiver, TG firmware (#434, table.js, dr.dareu.com)
     "39a5:3ff1", // Misiom Alpha Pro through Misiom's audio driver (#421, SystemBatteries.cs, card id audio:39a5:3ff1)
     "37d7:6001", // Flydigi Controller Charging Dock 2 Pro (#373, controllers.js, Space Station 4.2.3.1)
@@ -349,7 +367,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 247);
+        assert_eq!(IDS.len(), 265);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 

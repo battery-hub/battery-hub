@@ -38,6 +38,9 @@ fn explicit(id: &str) -> Option<Family> {
         // CHERRY MX 3.0S Wireless (akko.js): dongle 00ea, cable 00e3
         "046a:00ea" => fam("family:CHERRY MX 3.0S Wireless", Some(false), false),
         "046a:00e3" => fam("family:CHERRY MX 3.0S Wireless", Some(true), false),
+        // CHERRY XTRFY 1K mouse receiver and the M64 Wireless on its cable (kysona.js)
+        "046a:0330" => fam("family:CHERRY XTRFY mice", Some(false), false),
+        "046a:0332" => fam("family:CHERRY XTRFY mice", Some(true), false),
         // ATK N9 PRO and N9 Ultra (atk-serial.js): dongle, cable
         "373b:11cb" => fam("family:ATK N9 PRO", Some(false), false),
         "373b:11ca" => fam("family:ATK N9 PRO", Some(true), false),
@@ -180,6 +183,19 @@ mod tests {
         // family the ASUS mice on their cable name
         assert_eq!(family_of(0x0b05, 0x1ace, "", Some("rog-omni")), Some(fam("family:ASUS ROG OMNI receiver", Some(false), false)));
         assert_eq!(family_of(0x0b05, 0x1b63, "", Some("tabled")).map(|f| f.key).as_deref(), Some("family:ASUS ROG OMNI receiver"));
+    }
+
+    // test/check-1222.test.js (#593, #594): the cables belong with their receivers
+    #[test]
+    fn cherry_xtrfy_and_yxt_cables_belong_with_their_receivers() {
+        let receiver = family_of(0x046a, 0x0330, "", Some("kysona")).unwrap();
+        let cable = family_of(0x046a, 0x0332, "", Some("kysona")).unwrap();
+        assert_eq!((receiver.cable, cable.cable), (Some(false), Some(true)));
+        assert_eq!(receiver.key, cable.key);
+        let receiver = family_of(0xb6a4, 0x40a1, "", Some("tabled")).unwrap();
+        let cable = family_of(0xb6a4, 0x40a0, "", Some("tabled")).unwrap();
+        assert_eq!(cable.cable, Some(true));
+        assert_eq!(receiver.key, cable.key);
     }
 
     // test/cable.test.js 'every "(cable)" entry in the table has a wireless partner in its family'
