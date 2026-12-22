@@ -167,20 +167,29 @@ devices for 1-2 weeks; fixes go into further betas.
   higher number (without the line: everyone). It holds back only the Electron app's updater: the betas'
   updater and a download by hand get 3.0.0 at once.
 
-### The Store package (to do; read from the Electron side 2026-12-22, nothing tried yet)
+### The Store package (the app is ready for it, 2026-12-23; no package built or tried yet)
 
 Same product and package identity as today (`packaging/store/identity.js` on upgrade-electron), so the
-Store updates the copies people have. The app has to know it runs from a package, and then:
+Store updates the copies people have. Done in the app (`app/src/msix.rs`; Windows says whether it runs from a
+package, so the package holds the same .exe as the installer), each to be seen working in a real package:
 
-- Its own updater stays off (the Store updates it). `updater.rs` goes by `package-manifest.json`, which the
-  package must not carry.
-- Start with Windows is the package's startup task `BatteryHubStartup`, not the Run key (`autostart.rs`). The
-  setting people have must carry over.
-- Notifications use the package's own app id (`toast.rs` registers one in the registry today).
+- Its own updater stays off, and the update button is hidden. The package carries `package-manifest.json`, as
+  the Electron one does, for Check for problems, which says "(Microsoft Store)" in its report.
+- Start with Windows is the package's startup task `BatteryHubStartup`, not the Run key. When Windows has it
+  switched off, the switch goes back and a notification leads to Windows' Startup settings. The task can't pass
+  `--hidden`, so with Start minimized on, every start is a hidden one (as in the Electron copy). The task keeps
+  its id, so what people chose should carry over.
+- Notifications use the package's own app id; their pictures are in the package's `LocalState`.
+
+Still open:
+
 - Settings: the Store's Electron app keeps `%APPDATA%\battery-hub` in the package's private folder. With the
   same identity the Rust app should find it there and copy it as usual. To be proven by a real update from
   the Electron package to the Rust one.
-- WebView2: a package can't run the installer's bootstrapper. Decide what a PC without it sees.
+- WebView2: a package can't run the installer's bootstrapper. A PC without it gets the app's own message with
+  a link to Microsoft's page (`page_missing`); see that it comes up from the package.
+- A PC with the beta and the Store's copy: the package can see the beta's `%APPDATA%\battery-hub-rust`, so the
+  Store's copy may start from the beta's settings instead of its own Electron ones.
 - The package itself: the manifest and the pictures in `packaging/store` can be used again; the build
   (`scripts/build-store.js`) is electron-builder's and needs a counterpart (makeappx).
 

@@ -283,6 +283,7 @@ mod tests {
         for text in [
             crate::electron::TITLE, crate::electron::BODY, crate::electron::CLOSE, crate::electron::KEEP,
             crate::updater::READY_TITLE, crate::updater::READY_BODY, crate::updater::INSTALL,
+            crate::STARTUP_OFF_TITLE, crate::STARTUP_OFF_BODY, crate::STARTUP_OPEN,
         ] {
             for lang in ["es", "zh", "he", "pt", "ru"] {
                 assert_ne!(translate(text, lang), text, "{lang}: {text}");

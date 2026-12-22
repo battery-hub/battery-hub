@@ -7,7 +7,8 @@
 //! (electron-updater's autoInstallOnAppQuit), without starting the app again.
 //!
 //! Only an installed copy looks (package-manifest.json beside the .exe, as Electron's isPackaged);
-//! a copy run from the build folder answers "dev", as an unpackaged Electron app does.
+//! a copy run from the build folder answers "dev", as an unpackaged Electron app does. The Microsoft
+//! Store's copy never looks: the Store updates it (msix.rs), and the page is told "store".
 //!
 //! Where it looks:
 //! - the final app: the newest release's latest.json (tauri.final.conf.json), the same release
@@ -140,7 +141,7 @@ fn github_error(status: u16) -> String {
 /// until an update is downloaded. A look that finds another one (the page's or the button's)
 /// running waits for it and goes by how that one went.
 pub fn schedule(app: &AppHandle) {
-    if !installed() {
+    if !installed() || crate::msix::is_store() {
         return;
     }
     let app = app.clone();
@@ -192,6 +193,9 @@ fn remind(app: &AppHandle) {
 
 /// app:check-updates. The answer comes through "update-event", as with electron-updater.
 pub fn check_now(app: &AppHandle) -> Value {
+    if crate::msix::is_store() {
+        return json!({ "status": "store", "version": VERSION });
+    }
     if !installed() {
         return json!({ "status": "dev", "version": VERSION });
     }

@@ -6,7 +6,11 @@
 //! Task Manager and Windows Settings switch an entry off without removing it (StartupApproved). A start
 //! leaves that alone and lets the app's own switch follow what Windows will really do (login-item.js);
 //! turning the switch on in the app allows it again.
+//!
+//! The Microsoft Store's copy has a startup task instead of the Run key (msix.rs). There Windows has the
+//! last word: one switched off in Task Manager can only be switched on again there.
 
+use crate::msix::{self, Startup};
 use crate::winreg;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -28,14 +32,30 @@ fn command(start_minimized: bool) -> Result<String, String> {
     Ok(format!("\"{}\"{}", exe.display(), if start_minimized { " --hidden" } else { "" }))
 }
 
-/// The switch in Settings was changed.
-pub fn apply(open_at_login: bool, start_minimized: bool) -> Result<(), String> {
-    write(&entry(), open_at_login, &command(start_minimized)?)
+/// The switch in Settings was changed. Returns what it should say now: in the Store's copy Windows may
+/// have refused to turn startup on.
+pub fn apply(open_at_login: bool, start_minimized: bool) -> Result<bool, String> {
+    if msix::is_store() {
+        return msix::startup_task(Some(open_at_login)).map(Startup::is_on);
+    }
+    write(&entry(), open_at_login, &command(start_minimized)?).map(|()| open_at_login)
 }
 
-/// At a start. Returns what the app's own switch should say.
+/// At a start. Returns what the app's own switch should say. The Store's copy only reads its task.
 pub fn sync(wanted: bool, start_minimized: bool) -> Result<bool, String> {
+    if msix::is_store() {
+        return msix::startup_task(None).map(Startup::is_on);
+    }
     follow(&entry(), wanted, &command(start_minimized)?)
+}
+
+/// Whether this start shows no window. Start minimized is about the start with Windows, which passes
+/// --hidden: opening the app by hand shows the window. The Store's startup task can't pass anything, so
+/// in the Store's copy every start is a hidden one while that setting is on. The installer passes --show;
+/// without tray icons a hidden start would leave nothing to open the window from.
+pub fn starts_hidden(args: &[String], tray_enabled: bool, start_minimized: bool, store: bool) -> bool {
+    let has = |arg: &str| args.iter().any(|a| a == arg);
+    !has("--show") && tray_enabled && (has("--hidden") || (store && start_minimized))
 }
 
 fn write(e: &Entry, open_at_login: bool, command: &str) -> Result<(), String> {
@@ -75,6 +95,19 @@ fn switched_off(approved: Option<&[u8]>) -> bool {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_stores_copy_hides_without_being_told_on_the_command_line() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let plain = args(&["app.exe"]);
+        let hidden = args(&["app.exe", "--hidden"]);
+        assert!(!starts_hidden(&plain, true, true, false), "opened by hand");
+        assert!(starts_hidden(&hidden, true, true, false), "with Windows");
+        assert!(starts_hidden(&plain, true, true, true), "the Store's startup task passes nothing");
+        assert!(!starts_hidden(&plain, true, false, true));
+        assert!(!starts_hidden(&hidden, false, true, true), "no tray icon to open it from");
+        assert!(!starts_hidden(&args(&["app.exe", "--hidden", "--show"]), true, true, true));
+    }
 
     #[test]
     fn an_entry_switched_off_in_windows_stays_off_until_the_app_turns_it_on() {

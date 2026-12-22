@@ -243,9 +243,15 @@ pub fn check_package(root: &Path, packaged: bool) -> Check {
     c
 }
 
-/// This version against the latest release (`latest` is what [`fetch_latest_version`] found).
-pub fn check_version(current: &str, latest: Res<String>) -> Check {
+/// This version against the latest release (`latest` is what [`fetch_latest_version`] found). The
+/// Microsoft Store hands a new version out a few days after GitHub, once Microsoft has checked it.
+pub fn check_version(current: &str, latest: Res<String>, from_store: bool) -> Check {
     match latest {
+        Ok(latest) if from_store && is_newer(&latest, current) => {
+            check("version", "Version", "warn", format!("You have {current}. The latest is {latest}."))
+                .side(PC)
+                .fix("Updates come from the Microsoft Store. Open it and check for updates.")
+        }
         Ok(latest) if is_newer(&latest, current) => check("version", "Version", "fail", format!("You have {current}. The latest is {latest}."))
             .side(PC)
             .fix("Update first: this problem may already be fixed."),
@@ -586,6 +592,8 @@ pub fn windows_release() -> String {
 pub struct Facts {
     pub version: String,
     pub packaged: bool,
+    /// The Microsoft Store's copy.
+    pub store: bool,
     pub system: System,
 }
 
@@ -594,7 +602,12 @@ pub fn format_report(checks: &[Check], verdict_title: &str, facts: &Facts, error
     let mut lines = vec![
         format!("Verdict: {verdict_title}"),
         String::new(),
-        format!("Battery Hub {}{}", facts.version, if facts.packaged { "" } else { " (from source)" }),
+        format!(
+            "Battery Hub {}{}{}",
+            facts.version,
+            if facts.packaged { "" } else { " (from source)" },
+            if facts.store { " (Microsoft Store)" } else { "" }
+        ),
         format!("Windows {} {}, {}", facts.system.windows, facts.system.arch, facts.system.runtime),
     ];
     if let Some(fp) = checks.iter().find(|c| c.id == "package").and_then(|c| c.fingerprint.as_ref()).filter(|f| !f.is_empty()) {
@@ -1024,6 +1037,8 @@ pub struct Deps<'a> {
     pub root: PathBuf,
     /// Installed with a file list (for the Rust app: a manifest beside the .exe).
     pub packaged: bool,
+    /// The Microsoft Store's copy.
+    pub store: bool,
     pub version: String,
     /// Where settings are saved.
     pub user_data: PathBuf,
@@ -1100,7 +1115,7 @@ pub fn run_checks(deps: &Deps) -> Health {
     let errors = read_log(&deps.log_file, deps.now);
     let mut checks = vec![
         check_package(&deps.root, deps.packaged),
-        check_version(&deps.version, fetch_latest_version(deps.fetcher)),
+        check_version(&deps.version, fetch_latest_version(deps.fetcher), deps.store),
         check_storage(&deps.user_data),
         check_device_reader(deps.enumerate),
         check_windows_access((deps.windows_self_test)()),
@@ -1109,7 +1124,7 @@ pub fn run_checks(deps: &Deps) -> Health {
     ];
     checks.extend(devices.iter().map(|d| check_device(d, deps.now)));
     let verdict = verdict_of(&checks);
-    let facts = Facts { version: deps.version.clone(), packaged: deps.packaged, system: deps.system.clone() };
+    let facts = Facts { version: deps.version.clone(), packaged: deps.packaged, store: deps.store, system: deps.system.clone() };
     let report = format_report(&checks, verdict.title, &facts, &split_forced_closes(&errors).crashes, &deps.home);
     let link = request_url(&report, URL_LIMIT);
     Health { checks, verdict, report, link }

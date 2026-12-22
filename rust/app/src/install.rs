@@ -218,8 +218,9 @@ pub fn migrate(o: &Options) -> i32 {
             .into_iter()
             .filter(|p| !installs.iter().any(|i| electron::is_inside(&p.exe, &i.dir)))
             .partition(|p| electron::from_the_store(&p.exe));
-        // The Microsoft Store's copy stays as it is, running too: its users stay on the Electron app
-        // for now. With both running, the app itself offers to close the other one (electron.rs watch).
+        // The Microsoft Store's copy stays as it is, running too: the Store updates it to 3.0.0 itself
+        // (msix.rs). While it is still the Electron app and both run, the app offers to close the other
+        // one (electron.rs watch).
         if !store.is_empty() {
             say(&format!("the Microsoft Store's Battery Hub is running ({} processes): left alone", store.len()));
         }

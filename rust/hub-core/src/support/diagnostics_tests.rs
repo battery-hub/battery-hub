@@ -27,6 +27,7 @@ fn ok_json(url: &str, body: Value) -> Res<Response> {
 struct Env {
     root: TempDir,
     packaged: bool,
+    store: bool,
     version: String,
     user_data: Option<PathBuf>,
     log_file: Option<PathBuf>,
@@ -46,6 +47,7 @@ impl Env {
         Env {
             root,
             packaged: true,
+            store: false,
             version: "1.3.1".into(),
             user_data: None,
             log_file: None,
@@ -64,6 +66,7 @@ impl Env {
         Deps {
             root: self.root.path().to_path_buf(),
             packaged: self.packaged,
+            store: self.store,
             version: self.version.clone(),
             user_data: self.user_data.clone().unwrap_or_else(|| self.root.path().to_path_buf()),
             log_file: self.log_file.clone().unwrap_or_else(|| self.root.path().join("no-such.log")),
@@ -310,7 +313,7 @@ fn sanitizing_keeps_what_is_not_personal() {
 }
 
 fn facts(version: &str, runtime: &str) -> Facts {
-    Facts { version: version.into(), packaged: true, system: System { windows: "10.0".into(), arch: "x64".into(), runtime: runtime.into() } }
+    Facts { version: version.into(), packaged: true, store: false, system: System { windows: "10.0".into(), arch: "x64".into(), runtime: runtime.into() } }
 }
 
 #[test]
@@ -507,6 +510,21 @@ fn an_old_version_is_called_out() {
     assert_eq!(version.status, "fail");
     assert_eq!(version.detail, "You have 1.3.1. The latest is 9.0.0.");
     assert_eq!(result.verdict.side, Some("pc"));
+}
+
+/// msix.test.js: a Store copy behind GitHub is told to update from the Store, as a warning.
+#[test]
+fn the_stores_copy_is_updated_from_the_store() {
+    let mut env = Env::healthy();
+    env.store = true;
+    let result = run(&env);
+    assert!(result.report.contains("Battery Hub 1.3.1 (Microsoft Store)\n"));
+    assert_eq!(result.checks.iter().find(|c| c.id == "version").unwrap().status, "ok");
+    env.fetcher = Box::new(|r: &Request| ok_json(r.url, json!({ "tag_name": "v1.3.2" })));
+    let result = run(&env);
+    let version = result.checks.iter().find(|c| c.id == "version").unwrap();
+    assert_eq!(version.status, "warn");
+    assert_eq!(version.fix.as_deref(), Some("Updates come from the Microsoft Store. Open it and check for updates."));
 }
 
 #[test]
@@ -1043,6 +1061,7 @@ fn this_pc() {
     let deps = Deps {
         packaged: exe_dir.join(package::MANIFEST).is_file(),
         root: exe_dir,
+        store: false,
         version: env!("CARGO_PKG_VERSION").into(),
         user_data: probe_dir.path().to_path_buf(),
         log_file: data.join("battery-hub.log"),

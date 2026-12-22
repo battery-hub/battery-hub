@@ -9,6 +9,7 @@ mod flyout;
 mod identity;
 mod install;
 mod lang;
+mod msix;
 mod support;
 mod taskbar;
 mod theme;
@@ -760,20 +761,52 @@ fn settings_get(state: State<Shared>) -> Value {
     Value::Object(state.settings())
 }
 
+const STARTUP_OFF_TITLE: &str = "Windows has startup turned off for Battery Hub.";
+const STARTUP_OFF_BODY: &str = "Turn Battery Hub on in Windows Settings > Apps > Startup.";
+const STARTUP_OPEN: &str = "Open Startup settings";
+
+/// Start with Windows, as the settings now say. Returns the settings: when Windows keeps the Store's copy
+/// off (switched off in Task Manager), the switch goes back at once and a notification says where to turn
+/// it on (main.js applyStartupTask).
+fn apply_autostart(app: &AppHandle, settings: Map<String, Value>) -> Map<String, Value> {
+    let b = |k: &str| settings.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let wanted = b("launchAtLogin");
+    let on = match autostart::apply(wanted, b("startMinimized")) {
+        Ok(on) => on,
+        Err(e) => {
+            applog::error(&format!("start with Windows failed: {e}"));
+            return settings;
+        }
+    };
+    if on == wanted {
+        return settings;
+    }
+    applog::info(&format!("start with Windows: asked for {wanted}, Windows says {on}"));
+    if wanted {
+        let on_click = Box::new(|action: Option<String>| {
+            if action.as_deref() == Some("startup") {
+                let _ = tauri_plugin_opener::open_url("ms-settings:startupapps", None::<&str>);
+            }
+        });
+        tell(app, STARTUP_OFF_TITLE, STARTUP_OFF_BODY, "app", &[(STARTUP_OPEN, "startup")], on_click);
+    }
+    let patch = Map::from_iter([("launchAtLogin".to_string(), json!(on))]);
+    app.state::<Shared>().store.lock().unwrap().set_settings(&patch)
+}
+
 #[tauri::command]
 fn settings_set(app: AppHandle, patch: Map<String, Value>) -> Value {
     let shared = app.state::<Shared>();
-    let after = shared.store.lock().unwrap().set_settings(&patch);
+    let mut after = shared.store.lock().unwrap().set_settings(&patch);
     let has = |k: &str| patch.contains_key(k);
+    // The Store's startup task knows nothing of Start minimized (autostart::starts_hidden).
+    if has("launchAtLogin") || (has("startMinimized") && !msix::is_store()) {
+        after = apply_autostart(&app, after);
+    }
     let b = |k: &str| after.get(k).and_then(Value::as_bool).unwrap_or(false);
 
     if has("theme") {
         apply_theme(&app);
-    }
-    if has("launchAtLogin") || has("startMinimized") {
-        if let Err(e) = autostart::apply(b("launchAtLogin"), b("startMinimized")) {
-            applog::error(&format!("start with Windows failed: {e}"));
-        }
     }
     if has("pollIntervalSec") {
         restart_poller(&app);
@@ -823,7 +856,8 @@ fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// updater.rs; a copy that isn't installed answers like an unpackaged Electron build ("dev").
+/// updater.rs; a copy that isn't installed answers like an unpackaged Electron build ("dev"), the
+/// Microsoft Store's "store" (the page then has no update button).
 #[tauri::command]
 fn app_check_updates(app: AppHandle) -> Value {
     updater::check_now(&app)
@@ -1017,7 +1051,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             applog::error(&format!("test alert failed: {e}"));
         }
     }
-    applog::info(&format!("app ready (v{}, Rust)", env!("CARGO_PKG_VERSION")));
+    applog::info(&format!("app ready (v{}, Rust{})", env!("CARGO_PKG_VERSION"), if msix::is_store() { ", Microsoft Store" } else { "" }));
 
     let mut store = Store::open(&dir.join("battery-hub.json"));
     if !identity::get().preview {
@@ -1083,13 +1117,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => applog::error(&format!("start with Windows failed: {e}")),
     }
 
-    // The installer opens the window whatever the startup setting. Started hidden, there is no
-    // window until it is opened from the tray; without tray icons a hidden start would leave
-    // nothing to open it from. Start minimized is about the start with Windows, which passes --hidden:
-    // opening the app by hand shows the window.
+    // Started hidden, there is no window until it is opened from the tray.
     let args: Vec<String> = std::env::args().collect();
-    let start_hidden = !args.iter().any(|a| a == "--show") && tray_enabled && args.iter().any(|a| a == "--hidden");
-    if !start_hidden {
+    if !autostart::starts_hidden(&args, tray_enabled, start_minimized, msix::is_store()) {
         create_main_window(&handle, true);
     }
 
