@@ -156,14 +156,39 @@ devices for 1-2 weeks; fixes go into further betas.
   3.0.0 carries its public half (`tauri.final.conf.json`) and is itself signed with the FIRST key, the
   one the betas check. Everything after 3.0.0 is signed with the second. `release.ps1` stops on the
   wrong one. A beta that skipped 3.0.0 can't take a later update by itself: it has to be downloaded once.
-- **Microsoft Store users stay on the Electron app for now.** 3.0.0's installer never closes or removes the
-  Store's copy; a Rust package for the Store comes later.
+- **The Microsoft Store gets 3.0.0 together with the release and the new website** (the user, later on
+  2026-12-22, in the website session; it replaces "Store users stay on the Electron app for now"). The
+  GitHub installer still never closes or removes the Store's copy: the Store updates that one itself.
+  Nothing of this is built yet; see "The Store package" below.
 - **The switch from a real Electron install** is tested in Windows Sandbox, through the Electron app's
   own updater, before 3.0.0 is published.
 - **Slowly.** 3.0.0 is offered to about 10 % of the Electron app's users first (`release.ps1 -Rollout 10`
   writes `stagingPercentage: 10` in `latest.yml`), then to more, by uploading `latest.yml` again with a
   higher number (without the line: everyone). It holds back only the Electron app's updater: the betas'
   updater and a download by hand get 3.0.0 at once.
+
+### The Store package (to do; read from the Electron side 2026-12-22, nothing tried yet)
+
+Same product and package identity as today (`packaging/store/identity.js` on upgrade-electron), so the
+Store updates the copies people have. The app has to know it runs from a package, and then:
+
+- Its own updater stays off (the Store updates it). `updater.rs` goes by `package-manifest.json`, which the
+  package must not carry.
+- Start with Windows is the package's startup task `BatteryHubStartup`, not the Run key (`autostart.rs`). The
+  setting people have must carry over.
+- Notifications use the package's own app id (`toast.rs` registers one in the registry today).
+- Settings: the Store's Electron app keeps `%APPDATA%\battery-hub` in the package's private folder. With the
+  same identity the Rust app should find it there and copy it as usual. To be proven by a real update from
+  the Electron package to the Rust one.
+- WebView2: a package can't run the installer's bootstrapper. Decide what a PC without it sees.
+- The package itself: the manifest and the pictures in `packaging/store` can be used again; the build
+  (`scripts/build-store.js`) is electron-builder's and needs a counterpart (makeappx).
+
+**Sending it.** `store.yml` runs on every full release and builds the ELECTRON package from the tag. This
+branch has no `store.yml`, so a 3.0.0 tag from here would send nothing; with the Electron one merged in it
+would send the wrong app. It needs a Rust version before the 3.0.0 tag. Certification takes days, so the
+package goes in before release day and waits for it (a publishing hold or date for this one release; the
+usual rule is to publish by itself). Submitting needs the user's own OK.
 
 ## Stage 4: switch-over release 3.0.0
 
