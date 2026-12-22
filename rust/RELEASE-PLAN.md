@@ -161,7 +161,14 @@ devices for 1-2 weeks; fixes go into further betas.
   GitHub installer still never closes or removes the Store's copy: the Store updates that one itself.
   Nothing of this is built yet; see "The Store package" below.
 - **The switch from a real Electron install** is tested in Windows Sandbox, through the Electron app's
-  own updater, before 3.0.0 is published.
+  own updater, before 3.0.0 is published. A first round passed on 2026-12-23 (8e48b8a built with the final
+  identity as 3.0.0-beta.2, unsigned; Electron 2.1.3 built here, its update address pointed at a local server):
+  installed when 2.1.3 is quit, and by "Restart and install"; back to 2.1.3 and forward again; Electron and the
+  beta side by side (the installer started by hand as the beta's updater starts it). Each time the old app, its
+  shortcuts and its start-with-Windows entry were replaced and every setting, device and history entry kept.
+  To be run again on the signed 3.0.0 files. Not covered: GitHub's own download and the staged rollout, a PC
+  without WebView2 (the Sandbox has it), real devices, the intro (skipped there, animations are off), Windows 10.
+  Scripts: `.claude/rust-targets/sandbox` in the main checkout (`test2.wsb` to `test4.wsb`).
 - **Slowly.** 3.0.0 is offered to about 10 % of the Electron app's users first (`release.ps1 -Rollout 10`
   writes `stagingPercentage: 10` in `latest.yml`), then to more, by uploading `latest.yml` again with a
   higher number (without the line: everyone). It holds back only the Electron app's updater: the betas'
