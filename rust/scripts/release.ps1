@@ -40,6 +40,9 @@ param(
   [switch]$BuildOnly,
   # Sign the installer now (one built with -BuildOnly).
   [switch]$Sign,
+  # -Channel final: how many of the Electron app's users are offered the update, in percent
+  # (electron-updater's stagingPercentage; each copy keeps its own place in the line).
+  [ValidateRange(1, 100)][int]$Rollout = 100,
   [string]$Repo = 'battery-hub/battery-hub'
 )
 $ErrorActionPreference = 'Stop'
@@ -154,7 +157,9 @@ if ($Channel -eq 'final') {
     "path: $setupName",
     "sha512: $sha512",
     "releaseDate: '$($now.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"))'"
-  ) -join "`n"
+  )
+  if ($Rollout -lt 100) { $yml += "stagingPercentage: $Rollout" }
+  $yml = $yml -join "`n"
   [IO.File]::WriteAllText((Join-Path $dist 'latest.yml'), "$yml`n", $utf8)
 
   # The branded installer around it, as scripts/build-installer.js makes it for the Electron app.

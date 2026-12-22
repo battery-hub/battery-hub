@@ -160,6 +160,10 @@ devices for 1-2 weeks; fixes go into further betas.
   Store's copy; a Rust package for the Store comes later.
 - **The switch from a real Electron install** is tested in Windows Sandbox, through the Electron app's
   own updater, before 3.0.0 is published.
+- **Slowly.** 3.0.0 is offered to about 10 % of the Electron app's users first (`release.ps1 -Rollout 10`
+  writes `stagingPercentage: 10` in `latest.yml`), then to more, by uploading `latest.yml` again with a
+  higher number (without the line: everyone). It holds back only the Electron app's updater: the betas'
+  updater and a download by hand get 3.0.0 at once.
 
 ## Stage 4: switch-over release 3.0.0
 
