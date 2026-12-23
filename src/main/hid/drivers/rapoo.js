@@ -7,6 +7,7 @@
 const { execFile } = require('child_process');
 const path = require('path');
 const session = require('../session');
+const listen = require('./listen');
 
 const VENDOR = 0x24ae;
 // 14a9 (VT9 Pro V2) and 4613 (the VT7 on its cable) push the same report 7 (HaloBattery rapoo.py,
@@ -160,21 +161,16 @@ async function readBattery(d) {
   const started = Date.now();
   const status = statusChannel(d);
   if (!status) throw new Error('no status channel');
-  const heard = [{ path: status.path, dev: await session.acquire(status.path) }];
-  for (const c of statusChannels(d)) {
-    if (c.path === status.path) continue;
-    try { heard.push({ path: c.path, dev: await session.acquire(c.path) }); } catch { /* the first one is enough */ }
-  }
+  const heard = await listen.open(statusChannels(d));
   // The mouse also reports on its own, so the newest report waiting is a reading too. A mouse that can be
   // asked is asked first: only the answer carries the charging state, and a pushed BB frame waiting in the
   // queue could be old (issue #413: a wrong level while it charged from the PC, where A HUB said charging).
-  const queued = [];
-  for (const { path: p, dev } of heard) queued.push(...(await session.readQueued(p, dev)).map(parseStatus).filter(Boolean));
+  const queued = await listen.queued(heard, parseStatus);
   const request = ASK.get(d.productId);
   if (request && process.platform === 'win32') {
     try { const answer = await ask(d, request); if (answer) return answer; } catch { /* not taken: use the frames */ }
   }
-  if (queued.length) return queued[queued.length - 1];
+  if (queued) return queued;
   const command = LISTEN_ONLY.has(d.productId) ? null : commandChannel(d);
   const out = command ? await session.acquire(command.path) : null;
   // Asking costs a PowerShell call per answer; the whole read stays well inside the worker's 20 s limit.
@@ -185,10 +181,8 @@ async function readBattery(d) {
       await session.write(command.path, out, UNLOCK);
       nextPoke = Date.now() + REPOKE_MS;
     }
-    for (const { path: p, dev } of heard) {
-      const reading = parseStatus(await session.read(p, dev, Math.round(100 / heard.length)));
-      if (reading) return reading;
-    }
+    const reading = await listen.next(heard, parseStatus);
+    if (reading) return reading;
   }
   // The MT760PRO (186a) sends its level only now and then (issue #413: one frame while it was switched off
   // and on during a scan, nothing for minutes on the card). Rapoo's web driver only listens; A HUB Office's

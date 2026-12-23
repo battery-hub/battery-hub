@@ -13,8 +13,10 @@ All notable changes to this project are documented here. Versions follow
   - Mice: G-Wolves, Pulsar, Ninjutso, Finalmouse Starlight X, Scyrox, VAXEE, Darmoshark, ZOWIE, RAWM, Rapoo, Keychron, Attack Shark, VGN, AULA, ASUS ROG, MSI, Alienware and Gigabyte.
   - Keyboards: AJAZZ and AULA on their cable, Royal Kludge, ATK, VGN, PMO, WOB Rainy75 V2, Lofree Hyzen, ASUS ROG, Razer and DAREU.
   - Controllers of GameSir, BEITONG, BIGBIG WON, LeadJoy, 8BitDo, Flydigi and Lenovo, Switch pads of other makers; wireless microphones of RODE, Hollyland and Maono.
+- Lunacy Another One mouse on its 2.4G dongle (093a:522c, issue #611): level and charging, from what the mouse sends by itself. Not confirmed on hardware yet.
 
 ### Fixed
+- A mouse whose receiver has two identical channels could stay on "waiting" for good, although Set up saw its level (Rapoo VT9 PRO 4K, issue #466): both channels are heard now, also for devices added with Set up. Not confirmed on hardware yet.
 - Keychron mice on the Keychron Link (3434:d030): Windows refused the read because the report is longer than Battery Hub asked for. Not confirmed on hardware yet.
 - NuPhy WH80 on its dongle: the level is read from the place an owner measured, and dongles that scramble their answer are understood. Not confirmed on hardware yet.
 - A headset or mouse that is asleep or off could show 0 % and put a drop to zero in its history (HyperX Cloud III Wireless, issue #601): some receivers answer for a sleeping device with zeros. A 0 % straight after a clearly higher level now counts as asleep or off, for every device, and false zeros already saved leave the chart with the next reading.

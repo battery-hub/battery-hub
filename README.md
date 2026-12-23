@@ -177,6 +177,7 @@ Battery Hub reads the devices below directly, plus any Bluetooth device that rep
 | RAWM | not confirmed yet: RAWM mice (SA-MH01, SA-SH01, ES21 and others) on the RAWM Receiver (1915:232a); also not confirmed yet: more RAWM receivers and cables |
 | Genesis | not confirmed yet: Zircon 660 Pro on its 2.4G dongle (331a:502e) |
 | LunaFury | not confirmed yet: TYPE33 on its 8K receiver (373e:0084) |
+| Lunacy | not confirmed yet: Another One mouse on its 2.4G dongle (093a:522c) |
 | MelGeek | keyboards on the MG-Dongle (0416:e324) |
 | Maono | not confirmed yet: PD100W mic through its Wireless Mic RX receiver (352f:0414); also not confirmed yet: PD200W, DGM20W |
 | Yealink | not confirmed yet: a headset on the BT51 Bluetooth dongle (6993:b204) |
