@@ -118,4 +118,15 @@ module.exports = [
   [0xb007, 0x1f, "deathadder v4 hyperspeed"],
   [0xb00a, 0x1f, "basilisk v3 pro 35k xbox edition wired"],
   [0xb00b, 0x1f, "basilisk v3 pro 35k xbox edition wireless"],
+  // Controllers, from Razer's own web app (products 2636, 2676, 2647, 4133, 4144); the V3 Pro was read on a real pad
+  // (T13nou/wolverine-v3-pro-battery). They number the report: see PADS in razer.js.
+  [0x0a4c, 0x1f, "wolverine v3 pro"],
+  [0x0a57, 0x1f, "wolverine v3 pro pc wired"],
+  [0x0a59, 0x1f, "wolverine v3 pro pc wireless"],
+  [0x0a74, 0x1f, "wolverine v4 pro wired"],
+  [0x0a78, 0x1f, "wolverine v4 pro wireless"],
+  [0x1025, 0x1f, "wolverine v3 pro playstation wired"],
+  [0x1027, 0x1f, "wolverine v3 pro playstation wireless"],
+  [0x1030, 0x1f, "raiju v3 pro signature wired"],
+  [0x1032, 0x1f, "raiju v3 pro signature wireless"],
 ];

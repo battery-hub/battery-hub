@@ -9,6 +9,13 @@ const DEVICES = require('./razer-devices');
 const RAZER = 0x1532;
 const REPORT_SIZE = 90;
 const REPORT_ID = 0x00;
+// Controllers take the same frame in a numbered report: 4 or 10, on interface 1 (Razer's rzDevice25Sage).
+const PADS = new Map([[0x0a4c, 4], [0x1025, 4], [0x1027, 4], [0x1030, 4], [0x1032, 4], [0x0a57, 10], [0x0a59, 10], [0x0a74, 10], [0x0a78, 10]]);
+const PADS_ON_CABLE = new Set([0x0a57, 0x0a74, 0x1025, 0x1030]);
+// A pad counts every question as use and would never fall asleep at the app's pace, so on its dongle it is asked
+// only this often; in between its last answer stands.
+const PAD_ASK_MS = 20 * 60 * 1000;
+const padReadings = new Map(); // logical id -> { at, reading }
 const CLASS_MISC = 0x07;
 const CMD_BATTERY = 0x80;
 const CMD_CHARGING = 0x84;
@@ -59,17 +66,17 @@ const FINAL_STATUS = {
 };
 const hex2 = (n) => n.toString(16).padStart(2, '0');
 
-async function ask(path, dev, transactionId, commandId, commandClass = CLASS_MISC, dataSize = 0x02) {
+async function ask(path, dev, transactionId, commandId, commandClass = CLASS_MISC, dataSize = 0x02, reportId = REPORT_ID) {
   let foreign = 0;
   let ours = false;
   let refused = false;
   let timeouts = 0;
   for (let send = 0; send < MAX_SENDS; send++) {
-    await session.sendFeatureReport(path, dev, [REPORT_ID, ...buildRequest(transactionId, commandId, commandClass, dataSize)]);
+    await session.sendFeatureReport(path, dev, [reportId, ...buildRequest(transactionId, commandId, commandClass, dataSize)]);
     let fresh = 0;
     for (let i = 0; i < READS_PER_SEND; i++) {
       await sleep(ANSWER_WAIT_MS);
-      const raw = await session.getFeatureReport(path, dev, REPORT_ID, REPORT_SIZE + 1);
+      const raw = await session.getFeatureReport(path, dev, reportId, REPORT_SIZE + 1);
       const report = raw.slice(1); // hidapi puts the report id first
       const status = report[0];
       if (status === STATUS_BUSY) continue;
@@ -133,6 +140,15 @@ async function readDocked(logicalDevice, channel, transactionId) {
   return model;
 }
 
+async function readPad(channel, transactionId, reportId) {
+  const dev = await session.acquire(channel.path);
+  const level = await ask(channel.path, dev, transactionId, CMD_BATTERY, CLASS_MISC, 0x02, reportId);
+  const charging = await ask(channel.path, dev, transactionId, CMD_CHARGING, CLASS_MISC, 0x02, reportId).then((a) => !!a[1], () => null);
+  // a charging pad can answer 0 as well
+  if (level[1] === 0) throw new Error(charging ? 'waiting for the device to send its level' : 'device is off');
+  return { capacity: Math.round((level[1] * 100) / 255), charging };
+}
+
 async function readFrom(channel, transactionId) {
   const dev = await session.acquire(channel.path);
   const level = await ask(channel.path, dev, transactionId, CMD_BATTERY);
@@ -153,13 +169,18 @@ const isMouse = (c) => c.usagePage === 0x01 && c.usage === 0x02;
 async function readBattery(logicalDevice) {
   const found = entry(logicalDevice.productId);
   if (!found) throw new Error('unsupported device');
+  const padReport = PADS.get(logicalDevice.productId);
+  const last = padReadings.get(logicalDevice.id);
+  if (last && !last.reading.charging && Date.now() - last.at < PAD_ASK_MS) return { ...last.reading };
   const known = logicalDevice.channels.find((c) => c.path === working.get(logicalDevice.id));
   const channels = known ? [known] : [...logicalDevice.channels]
+    .filter((c) => !padReport || c.interface === 1)
     .sort((a, b) => (a.interface - b.interface) || (isMouse(b) - isMouse(a)));
   let error = null;
   for (const channel of channels) {
     try {
-      const reading = await readFrom(channel, found[1]);
+      const reading = padReport ? await readPad(channel, found[1], padReport) : await readFrom(channel, found[1]);
+      if (padReport && !PADS_ON_CABLE.has(logicalDevice.productId)) padReadings.set(logicalDevice.id, { at: Date.now(), reading: { ...reading } });
       working.set(logicalDevice.id, channel.path);
       if (DOCKS.has(logicalDevice.productId)) {
         const model = await readDocked(logicalDevice, channel, found[1]).catch(() => null);
@@ -172,6 +193,7 @@ async function readBattery(logicalDevice) {
     }
   }
   working.delete(logicalDevice.id);
+  padReadings.delete(logicalDevice.id);
   throw error || new Error('no command channel');
 }
 

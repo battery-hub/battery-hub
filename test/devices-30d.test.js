@@ -6,7 +6,7 @@ const Module = require('node:module');
 
 class FakeDevice {
   constructor(answer, stream) { this.answer = answer; this.queue = [...(stream || [])]; this.sent = []; this.feature = []; }
-  async read() { return Buffer.from(this.queue.shift() || []); }
+  async read() { if (!this.queue.length) await new Promise((r) => setTimeout(r, 5)); return Buffer.from(this.queue.shift() || []); }
   async write(bytes) { this.sent.push(Array.from(bytes)); this.queue.push(...(this.answer(Array.from(bytes)) || [])); return bytes.length; }
   async sendFeatureReport(bytes) { this.sent.push(Array.from(bytes)); this.feature = this.answer(Array.from(bytes)) || []; if (Array.isArray(this.feature[0])) this.queue.push(...this.feature); return bytes.length; }
   async getFeatureReport() { return Buffer.from(this.feature); }

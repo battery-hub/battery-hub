@@ -14,8 +14,8 @@ const ATK = 0x373b;
 // link byte 9. Not confirmed on hardware.
 const PRODUCTS = new Set([0x10f0, 0x10f1, 0x1178, 0x100f, 0x1010]);
 // ATK X1, U2 Pro and A9 Pro (Holtek) on their cable, from ATK HUB 3.2.37, which looks at the link byte on dongles
-// only. Not confirmed on hardware.
-const CABLES = new Set([0x10d8, 0x10ec, 0x112d]);
+// only; and FGG's MADLIONS MAD G / MAD G Pro on theirs (FGG HUB). Not confirmed on hardware.
+const CABLES = new Set([0x10d8, 0x10ec, 0x112d, 0x100d, 0x10c6]);
 const GET_CONFIG = 0x82;
 const REPLY_MS = 1500;
 const READ_SLICE_MS = 100;

@@ -129,7 +129,7 @@ test('Telink 320f mice: a refused or "off" answer tries the next form, up to 04 
     : req[1] === 0x00 ? [0x04, 0x00, 0x00, 0x1a, 0x06, 0, 0, 0xff, 0, 0] : [0x04, 0x20, 0x00, 0x1a, 0x06, 0, 0, 0, 0, 0]);
   const t = await run(0x320f, telink);
   assert.deepEqual(t.result, { capacity: 93, charging: false });
-  assert.equal(t.sent.length, 3);
+  assert.equal(t.sent.length, 4); // the 2261 is asked the Havit MS966WB form first
   const a = await run(0x38ee, () => [0x04, 0x00, 0x00, 0x1a, 0x06, 0, 0, 0, 0, 0]);
   assert.equal(a.result, 'mouse is off'); // Akko's own receivers: a 0 still ends it
   assert.equal(a.sent.length, 1);

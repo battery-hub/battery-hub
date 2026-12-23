@@ -19,7 +19,8 @@ const MCHOSE_ALT = 0x5253; // the A7 Ultra's other vendor id, which M HUB matche
 const PRODUCT_IDS = new Set([0x1001, 0x4150, 0x4022, 0x100a, 0x100b, 0x100c, 0x1009,
   // the same mice on their cable (M HUB ryMouseFilters): AX5 V2, A7X Ultra, L7 Pro+, L7 Ultra+, A7 V2 Pro, Ultra,
   // Ultra+, Pro+, A7 Ultra (RE)
-  0x4010, 0x4011, 0x4015, 0x4016, 0x4018, 0x4019, 0x4021, 0x4023, 0x4110]);
+  0x4010, 0x4011, 0x4015, 0x4016, 0x4018, 0x4019, 0x4021, 0x4023, 0x4110,
+  0x401b]); // in M HUB's list with no model name
 const OTHER_IDS = new Set(['41e4:1101', '41e4:1102', '0bda:4762']);
 const PAGES = [0xff01, 0xff0b];
 const REPORT_ID = 0x11;

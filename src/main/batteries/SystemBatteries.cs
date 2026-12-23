@@ -166,7 +166,9 @@ static class Program
     static readonly Guid KSCATEGORY_AUDIO = new Guid("6994AD04-93EF-11D0-A3CC-00A0C9223196");
     static readonly Guid KSCATEGORY_DEVICECONTROL = new Guid("50894FA4-9206-4A91-8728-CF6F268F271D"); // O HUB's second choice
     const uint MISIOM_IOCTL = 0x002214D3;
-    static readonly string[][] MISIOM = { new[] { "39a5", "3ff1", "Misiom Alpha Pro" }, new[] { "3206", "7015", "Misiom Scorpio" } };
+    static readonly string[][] MISIOM = { new[] { "39a5", "3ff1", "Misiom Alpha Pro" }, new[] { "3206", "7015", "Misiom Scorpio" },
+        // the same request in Octans (misiom.c)
+        new[] { "39a5", "3d22", "Misiom Aries Ultra" }, new[] { "39a5", "3111", "Misiom Aries Ultra Base" }, new[] { "3a95", "3ee3", "Misiom Scorpio Base" } };
     static readonly Dictionary<string, DateTime> misiomAskedAt = new Dictionary<string, DateTime>();
     static readonly Dictionary<string, int> misiomLevel = new Dictionary<string, int>();
     static readonly Dictionary<string, bool> misiomOn = new Dictionary<string, bool>();

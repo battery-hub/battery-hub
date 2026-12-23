@@ -87,7 +87,8 @@ test('every "(cable)" entry in the table has a wireless partner in its family', 
     .filter((e) => !DEVICES.some((o) => !o.wired && key(o) === key(e)))
     .filter((e) => key(e) !== cable.familyOf({ vendorId: 0x1915, productId: 0xff10 }, 'darmoshark').key) // its receiver has a driver of its own
     .filter((e) => key(e) !== cable.familyOf({ vendorId: 0x0b05, productId: 0x1ace }, 'rog-omni').key) // so has the ROG OMNI receiver
-    .filter((e) => key(e) !== cable.familyOf({ vendorId: 0x0b05, productId: 0x1d54 }, 'rog-omni').key); // and the KD300's
+    .filter((e) => key(e) !== cable.familyOf({ vendorId: 0x0b05, productId: 0x1d54 }, 'rog-omni').key) // and the KD300's
+    .filter((e) => key(e) !== cable.familyOf({ vendorId: 0x3554, productId: 0xfa09 }, 'compx').key); // and AULA's F68's
   assert.deepEqual(lonely.map((e) => e.name), []);
 });
 

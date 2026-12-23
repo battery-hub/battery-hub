@@ -63,7 +63,10 @@ const VGN_KB = new Set(['391d:2a01', '391d:2a02', '258a:027b', '258a:024f', '258
   // own RK Keyboard Software V4.6 lists this receiver and reads it with this 13 4A 01 frame (level, then
   // state), though it keeps the level hidden by default. The owners' scans caught the 13 0A link push.
   // Not confirmed on hardware.
-  '258a:0150']);
+  '258a:0150',
+  // More Royal Kludge receivers in its web driver: 0233 (R108 Pro, R98 Pro V2, X87, A72), 01bb (R98 Pro, R87 Pro; also
+  // MCHOSE's G98 Pro, whose capture shows 13 4A 01 00 02 64 01). Not confirmed on hardware.
+  '258a:0233', '258a:01bb']);
 
 function matches(logicalDevice) {
   const { vendorId, productId } = logicalDevice;

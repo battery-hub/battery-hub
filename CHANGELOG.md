@@ -6,7 +6,17 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- About 1,200 new USB ids: hundreds of mice, keyboards, headsets, controllers and microphones, and many devices on their charging cable, so the card can show them charging. They come from the makers' own software and from other open projects. None of them is confirmed on hardware here yet, and the app says so; the full list is in the README.
+  - Razer Wolverine V3 Pro, V4 Pro and Raiju V3 Pro Signature controllers. On the dongle they are asked only every 20 minutes, because each question would keep the controller awake.
+  - Headsets and earbuds: JBL Quantum, Turtle Beach Stealth 700 Gen 3, Stealth Pro II and Atlas Air, Razer BlackShark for Xbox and PlayStation, Barracuda and Kraken, HyperX, SteelSeries, ASTRO A50 Gen 3, A50 X and A20 X, Jabra, Poly, EPOS, ROCCAT, Sony PULSE Explore, HATOR, HECATE, iKF, IQUNIX and ATK.
+  - Mice: G-Wolves, Pulsar, Ninjutso, Finalmouse Starlight X, Scyrox, VAXEE, Darmoshark, ZOWIE, RAWM, Rapoo, Keychron, Attack Shark, VGN, AULA, ASUS ROG, MSI, Alienware and Gigabyte.
+  - Keyboards: AJAZZ and AULA on their cable, Royal Kludge, ATK, VGN, PMO, WOB Rainy75 V2, Lofree Hyzen, ASUS ROG, Razer and DAREU.
+  - Controllers of GameSir, BEITONG, BIGBIG WON, LeadJoy, 8BitDo, Flydigi and Lenovo, Switch pads of other makers; wireless microphones of RODE, Hollyland and Maono.
+
 ### Fixed
+- Keychron mice on the Keychron Link (3434:d030): Windows refused the read because the report is longer than Battery Hub asked for. Not confirmed on hardware yet.
+- NuPhy WH80 on its dongle: the level is read from the place an owner measured, and dongles that scramble their answer are understood. Not confirmed on hardware yet.
 - A headset or mouse that is asleep or off could show 0 % and put a drop to zero in its history (HyperX Cloud III Wireless, issue #601): some receivers answer for a sleeping device with zeros. A 0 % straight after a clearly higher level now counts as asleep or off, for every device, and false zeros already saved leave the chart with the next reading.
 - HyperX Cloud III Wireless and Cloud II Core Wireless (issue #601): the zeros their dongle sends for a sleeping headset are no longer read as a level at all. The Cloud III, Cloud III S, Cloud II Core and Cloud Flight S are now also asked whether they are charging.
 - SteelSeries headsets that are switched off (Arctis 9, Arctis 7 2018, Arctis 7+, Nova 3P, Nova 5, Nova 7, Nova Pro Omni) could go on showing their last level, 0 % or 100 %, because the dongle repeats an old answer. Battery Hub now looks at the dongle's own link flag.

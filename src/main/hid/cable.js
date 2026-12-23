@@ -91,8 +91,9 @@ const EXPLICIT = new Map([
   ['0b05:1d54', { key: 'family:ASUS ProArt Keyboard KD300', cable: false }], // its receiver, rog-omni.js
   // ATK's Holtek mice on their cable (atk-holtek.js), VGN's Dragonfly mice on theirs (their receivers: gearhub.js),
   // and a MCHOSE A7e with its receiver (yjx.js)
-  ...['10d8', '10ec', '112d'].map((id) => [`373b:${id}`, { key: 'atkHoltek:373b', cable: true }]),
+  ...['10d8', '10ec', '112d', '100d', '10c6'].map((id) => [`373b:${id}`, { key: 'atkHoltek:373b', cable: true }]),
   ...['1004', '1008', '1015', '1028', '102f', '1048'].map((id) => [`391d:${id}`, { key: 'gearhub:391d', cable: true }]),
+  ['258a:019d', { key: 'compx:3554', cable: true }], // AULA F68 on its cable; its receiver is compx.js's
   ['3837:4012', { key: 'yjx:3837', cable: true }],
   ['3837:4013', { key: 'yjx:3837', cable: true }],
   ['3329:4b18', { key: 'family:Audeze Maxwell Xbox', cable: false }],

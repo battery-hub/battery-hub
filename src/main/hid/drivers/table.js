@@ -556,17 +556,58 @@ const PMO_STEPS = [
 const nuphyRefused = (f, cmd, productId) => productId === 0x2620 && f.length >= 3 && f[0] === 0xaa && f[1] === cmd && f[2] === 0xff;
 const NUPHY_NO_LEVEL = 'keyboard gives no battery level over its 2.4 GHz dongle';
 
+// The battery question of BY Tech's keyboard SDK in its plain form (see the VGN V98Pro V4 entry).
+const BYTECH_KEYBOARD = {
+  request: (() => { const r = pad([0x09, 0x87, 0x00, 0x00, 0x01, 0x00, 0x00], 64); r[63] = 0xff - (r.slice(0, 63).reduce((a, b) => a + b, 0) % 256); return r; })(),
+  parse(f) {
+    const o = f[0] === 0x09 ? 1 : 0;
+    if (f.length < o + 8 || f[o] !== 0x87 || f[o + 1] !== 0 || f[o + 3] !== 0x01 || f[o + 4] !== 0) return null;
+    if (f[o + 5] < 2 || f[o + 5] > 56 || f[o + 6] < 1 || f[o + 6] > 100) return null;
+    return { capacity: f[o + 6], charging: (f[o + 7] & 0xf0) !== 0 };
+  },
+};
+// Keychron's B3 06 (see the Ultra-Link 8K entry).
+const keychronMouse = {
+  request: pad([0xb3, 0x06], 64),
+  // Keychron Launcher also takes the receiver's pushed status, b6 e2 <mode> <linked> <charging> <level>
+  // (its "monitor-base" frame; #164's scan: b6 e2 01 01 00 55 = 85 %, the owner's level)
+  parse: (f) => (f.length >= 6 && f[0] === 0xb6 && f[1] === 0xe2
+    ? (f[3] !== 1 ? null : f[5] >= 1 && f[5] <= 100 ? { capacity: f[5], charging: f[4] !== 0 } : null)
+    : f.length < 21 || f[0] !== 0xb4 || f[1] !== 0x06 ? null
+    : (f[20] & 0x7f) === 0 || (f[20] & 0x7f) > 100 ? OFFLINE : { capacity: f[20] & 0x7f, charging: f[20] >= 0x80 }),
+};
+// Keychron's 1K mouse question (see the Keychron Link entry), at the report's real length and at the short one.
+const keychron1k = (length, extra) => ({
+  via: 'feature', request: pad([0x51, 0x06], 21), reportId: 0x51, length, wait: 200, tries: 4, ...extra,
+  parse: (f) => (f.length < 13 || f[0] !== 0x51 || f[1] !== 0x06 || f[11] < 1 || f[11] > 100 ? null
+    : { capacity: f[11], charging: (f[12] & 3) !== 0 }),
+});
+const KEYCHRON_1K = [keychron1k(1001, { optional: true }), keychron1k(21, { request: (reading = {}) => (reading.capacity ? null : pad([0x51, 0x06], 21)) })];
+// NuPhy's sum, over the bytes as sent.
+const nuphySum = (f) => (f.slice(4).reduce((a, b) => a + b, 0) & 0xff) === f[3];
 // NuPhy IO's GetFunc 05 reply for the battery byte at offset off (see the NuPhy entry):
-// AA 05 00 <sum> 01 <off lo> <off hi> 00 <value>.
+// AA 05 <key> <sum> 01 <off lo> <off hi> 00 <value XOR key>. The key is 0 on a cable; dongles may use one (MyFinder).
 function nuphyBattery(f, off = 0x20, productId) {
   if (nuphyRefused(f, 0x05, productId)) throw new Error(NUPHY_NO_LEVEL);
-  if (f.length < 9 || f[0] !== 0xaa || f[1] !== 0x05 || f[2] !== 0 || f[4] !== 1 || f[5] !== (off & 0xff) || f[6] !== (off >> 8) || f[7] !== 0) return null;
-  let sum = 0;
-  for (let i = 4; i < f.length; i++) sum += f[i];
-  if ((sum & 0xff) !== f[3]) return null;
-  const level = f[8] & 0x7f;
-  return level >= 1 && level <= 100 ? { capacity: level, charging: (f[8] & 0x80) !== 0 } : null;
+  if (f.length < 9 || f[0] !== 0xaa || f[1] !== 0x05 || f[4] !== 1 || f[5] !== (off & 0xff) || f[6] !== (off >> 8) || f[7] !== 0) return null;
+  if (!nuphySum(f)) return null;
+  const value = f[8] ^ f[2];
+  const level = value & 0x7f;
+  return level >= 1 && level <= 100 ? { capacity: level, charging: (value & 0x80) !== 0 } : null;
 }
+// GetBase (the current mode), then GetFunc for that mode's battery byte.
+const NUPHY_STEPS = [
+  {
+    request: [0x00, 0x55, 0x04, 0x00, 0x10, 0x10, 0x00, 0x00, 0x00],
+    parse(f, p) {
+      if (nuphyRefused(f, 0x04, p)) throw new Error(NUPHY_NO_LEVEL);
+      if (f.length < 9 || f[0] !== 0xaa || f[1] !== 0x04 || f[5] !== 0 || f[6] !== 0) return null;
+      const mode = f[8] ^ f[2];
+      return { _nuphyMode: mode <= 7 ? mode : 0 };
+    },
+  },
+  { request: (reading) => nuphyFuncRequest(nuphyOffset(reading)), parse: (f, p, reading) => nuphyBattery(f, nuphyOffset(reading), p) },
+];
 
 // MCHOSE QHW battery request (see the K87 V3 entry), with a running sequence byte.
 let qhwSeq = 0;
@@ -1874,15 +1915,7 @@ const DEVICES = [
     // some dongles may want the SDK's 8K framing (0x66 packets) instead. Not confirmed on hardware.
     name: 'VGN V98Pro V4 (2.4G dongle)', kind: 'keyboard', vendorId: 0x391d, productIds: [0x2a03, 0x2a04, 0x2a0a],
     channel: { usagePage: 0xff60, usage: 0x61 },
-    steps: [{
-      request: (() => { const r = pad([0x09, 0x87, 0x00, 0x00, 0x01, 0x00, 0x00], 64); r[63] = 0xff - (r.slice(0, 63).reduce((a, b) => a + b, 0) % 256); return r; })(),
-      parse(f) {
-        const o = f[0] === 0x09 ? 1 : 0;
-        if (f.length < o + 8 || f[o] !== 0x87 || f[o + 1] !== 0 || f[o + 3] !== 0x01 || f[o + 4] !== 0) return null;
-        if (f[o + 5] < 2 || f[o + 5] > 56 || f[o + 6] < 1 || f[o + 6] > 100) return null;
-        return { capacity: f[o + 6], charging: (f[o + 7] & 0xf0) !== 0 };
-      },
-    }],
+    steps: [BYTECH_KEYBOARD],
   },
   {
     // AJAZZ AF82 on its 2.4G dongle (05ac:024f, product "2.4G", maker DaKai; issue #81): as AJAZZ's own
@@ -1939,7 +1972,7 @@ const DEVICES = [
     // The receiver 0c45:fefa (AJAZZ AK820 / AK980 / SK98, Epomaker EK65 and TH65, GANSS GS3108T, AULA NOVA87, Langtu
     // T87) in AJAZZ's, Epomaker's and GANSS's driveall drivers: the same read, on the first of these pages. Not
     // confirmed on hardware.
-    name: 'AJAZZ, Epomaker, GANSS keyboards (SONiX 2.4G receiver)', kind: 'keyboard', vendorId: 0x0c45, productIds: [0xfefa],
+    name: 'AJAZZ, Epomaker, GANSS keyboards (SONiX 2.4G receiver)', family: 'AULA keyboards (SONiX)', kind: 'keyboard', vendorId: 0x0c45, productIds: [0xfefa],
     channel: [{ usagePage: 0xff68, usage: 0x61 }, { usagePage: 0xff80, usage: 0x01 }, { usagePage: 0xff60 }, { usagePage: 0xff00 }, { usagePage: 0xff01 }],
     steps: SONIX_INFO_STEPS,
   },
@@ -1980,21 +2013,30 @@ const DEVICES = [
     // The Node 75 and Node 100 on their cables (1030-103c, every layout NuPhy IO lists, read 2026-12-04;
     // issue #291) are keyboards to NuPhy IO, read the same way. Not yet confirmed.
     name: 'NuPhy keyboards (NuPhy IO)', kind: 'keyboard', vendorId: 0x19f5,
-    productIds: [0xa011, 0x8f01, 0x2620, 0x1030, 0x1031, 0x1032, 0x1033, 0x1034, 0x1035, 0x1036, 0x1037, 0x1038, 0x103a, 0x103b, 0x103c],
+    productIds: [0xa011, 0x2620, 0x1030, 0x1031, 0x1032, 0x1033, 0x1034, 0x1035, 0x1036, 0x1037, 0x1038, 0x103a, 0x103b, 0x103c],
     channel: { usagePage: 0x01, usage: null },
-    steps: [
-      {
-        request: [0x00, 0x55, 0x04, 0x00, 0x10, 0x10, 0x00, 0x00, 0x00],
-        parse(f, p) {
-          if (nuphyRefused(f, 0x04, p)) throw new Error(NUPHY_NO_LEVEL);
-          return f.length < 9 || f[0] !== 0xaa || f[1] !== 0x04 || f[5] !== 0 || f[6] !== 0 ? null
-            : { _nuphyMode: f[8] <= 7 ? f[8] : 0 };
-        },
-      },
-      { request: (reading) => nuphyFuncRequest(nuphyOffset(reading)), parse: (f, p, reading) => nuphyBattery(f, nuphyOffset(reading), p) },
-    ],
+    steps: NUPHY_STEPS,
     // The runner calls parse(frame, productId, reading): the offset is fixed here, not taken from it (PR #450).
     fallbackSteps: [{ request: nuphyFuncRequest(0x20), parse: (f, p) => nuphyBattery(f, 0x20, p) }],
+  },
+  {
+    // The WH80's dongle: when GetBase gets no answer, the block an owner measured (krisgfx9 docs/nuphy.md): 36 bytes
+    // from offset 40, the level at byte 40 of the answer. It says 100 while the cable is in, with no charging flag.
+    name: 'NuPhy WH80 (2.4G dongle)', kind: 'keyboard', vendorId: 0x19f5, productIds: [0x8f01],
+    channel: { usagePage: 0x01, usage: null },
+    steps: NUPHY_STEPS,
+    fallbackSteps: [{
+      request: [0x00, 0x55, 0x05, 0x00, 0x76, 0x36, 0x40, 0x00, 0x00],
+      parse: (f) => (f.length < 64 || f[0] !== 0xaa || f[1] !== 0x05 || f[4] !== 0x36 || f[5] !== 0x40 || f[6] !== 0 || !nuphySum(f) ? null : levelIn((f[40] ^ f[2]) & 0x7f, null)),
+    }],
+  },
+  {
+    // Royal Kludge keyboards (K99, R87 Pro V2, R98 Pro GT, R99, T87, T98) on their 19f5 dongles: Royal Kludge's web
+    // driver (drive.rkgaming.com) lists them on this same collection, and MyFinder reads the 8f0b (an RK T98) with
+    // NuPhy's frames, the data XORed with byte 2. Not confirmed on hardware here.
+    name: 'Royal Kludge keyboard (2.4G dongle)', kind: 'keyboard', vendorId: 0x19f5, productIds: [0x8f0b, 0x8f1f, 0x8f21, 0x8f22],
+    channel: { usagePage: 0x01, usage: null },
+    steps: NUPHY_STEPS,
   },
   {
     // AJAZZ AJ200 / AJ200P "NL AI" mice on their receivers (vendor 0x363c, issue #293), from OpenMouse
@@ -2045,7 +2087,9 @@ const DEVICES = [
     // A7 31, passed to the trackball, answers A7 31 <level> <charging>. A7 31 is only sent once a Nape Pro
     // is linked. d027 (issue #292) is a keyboard-and-mouse receiver like the Link-KM, so it is asked too.
     name: 'Keychron Nape Pro', kind: 'mouse', vendorId: 0x3434, productIds: [0xd026, 0xd027, 0x0440],
-    channel: { usagePage: 0xff60, usage: 0x61 },
+    channel: [{ usagePage: 0xff60, usage: 0x61 }, { usagePage: 0xffc1, usage: 0x01 }],
+    // With no Nape Pro linked, a mouse on the same receiver (krisgfx9 read an M6 and a BM25 on d026).
+    stepsOn: { 0xffc1: [keychronMouse] },
     steps: [
       { request: [0x00, 0xb2], parse: (f, productId) => (productId === 0x0440 ? {} : napeLinked(f)) },
       { request: [0x00, 0xa7, 0x31], parse: (f) => (f.length < 4 || f[0] !== 0xa7 || f[1] !== 0x31 || f[2] < 1 || f[2] > 100 ? null : { capacity: f[2], charging: f[3] === 1 }) },
@@ -2113,7 +2157,7 @@ const DEVICES = [
     // NovaPro there) and myfinder-device-battery gamesir.py (same bytes, 103E named "GameSir Super Nova").
     // GameSir Connect itself was only read for the Nova 2 Lite (T4N2). The report 06 frames that come by
     // themselves (the controller's state, as in the owner's scan) don't echo 0A 01 and are not taken.
-    name: 'GameSir Super Nova', kind: 'controller', vendorId: 0x3537, productIds: [0x103e],
+    name: 'GameSir Super Nova', kind: 'controller', vendorId: 0x3537, productIds: [0x103e, 0x1050, 0x100e], // 1050 Tarantula Pro, 100e NovaPro on its cable
     channel: { usagePage: 0xffa0, usage: 0x01 },
     steps: [{
       request: pad([0x07, 0x03, 0x0a, 0x01], 32),
@@ -2274,7 +2318,7 @@ const DEVICES = [
   })),
   ...[[0x3434, 'Keychron Ultra-Link 8K', [0xd028, 0xd029, 0xd05a, // d029: Link-KM Type C
       // the 8K mice on their cable: M6, M5, M3, M3 Mini, M2, M4, M1, M2 Mini, M7 (krisgfx9 read d064 and d060)
-      0xd064, 0xd060, 0xd062, 0xd048, 0xd049, 0xd050, 0xd051, 0xd052, 0xd053, 0xd054, 0xd055, 0xd056, 0xd06d]], [0x362d, 'SKN Ultra-Link 8K', [0xd028]],
+      0xd064, 0xd060, 0xd062, 0xd048, 0xd049, 0xd050, 0xd051, 0xd052, 0xd053, 0xd054, 0xd055, 0xd056, 0xd06d]], [0x362d, 'SKN Ultra-Link 8K', [0xd028]], [0x362d, 'Lemokey G1', [0xd033]], // d033: on its cable (csutcliff's keychron-battery-dkms)
     // Keychron's Wireless Link-KM 362d:d107 (Type A, issue #342) / d108 (Type C): the Launcher always uses this
     // 8K mouse protocol when 0xFFC1/0x0001 is there (read 2026-12-13). Not confirmed on hardware.
     [0x362d, 'Keychron Link-KM', [0xd107, 0xd108]],
@@ -2288,15 +2332,7 @@ const DEVICES = [
     name, kind: 'mouse', vendorId, productIds,
     // the JD Jingzao JZM5 behind d107 answers on 008C (JZM5-Battery, measured; issue #342)
     channel: productIds.includes(0xd107) ? [{ usagePage: 0xffc1, usage: 0x01 }, { usagePage: 0x008c, usage: 0x01 }] : { usagePage: 0xffc1, usage: 0x01 },
-    steps: [{
-      request: pad([0xb3, 0x06], 64),
-      // Keychron Launcher also takes the receiver's pushed status, b6 e2 <mode> <linked> <charging> <level>
-      // (its "monitor-base" frame; #164's scan: b6 e2 01 01 00 55 = 85 %, the owner's level)
-      parse: (f) => (f.length >= 6 && f[0] === 0xb6 && f[1] === 0xe2
-        ? (f[3] !== 1 ? null : f[5] >= 1 && f[5] <= 100 ? { capacity: f[5], charging: f[4] !== 0 } : null)
-        : f.length < 21 || f[0] !== 0xb4 || f[1] !== 0x06 ? null
-        : (f[20] & 0x7f) === 0 || (f[20] & 0x7f) > 100 ? OFFLINE : { capacity: f[20] & 0x7f, charging: f[20] >= 0x80 }),
-    }],
+    steps: [keychronMouse],
   })),
   {
     // Razer BlackShark V3 and V3 Pro, cable and dongle (issue #21). openrazer PR 2794 (from Synapse
@@ -3066,7 +3102,7 @@ const DEVICES = [
     // AA 10 (start), then AA 30 (power_info). A reply echoes the request code at bytes 5-6, byte 2 = FF is an
     // error, and its data starts at byte 8: the level (capped at 100), then 2 = charging. ATK HUB tries a
     // 64-byte frame when 32 gets no answer. Not confirmed on hardware.
-    name: 'ATK YOGO 75 PRO (dongle)', kind: 'keyboard', vendorId: 0x373b, productIds: [0x11ff],
+    name: 'ATK YOGO 75 PRO (dongle)', family: 'ATK YOGO 75', kind: 'keyboard', vendorId: 0x373b, productIds: [0x11ff, 0x1200],
     channel: { usagePage: 0xff60, usage: 0x61 },
     steps: [
       { request: pad([0x00, 0xaa, 0x10, 0, 0, 0, 0x01, 0x00], 33), parse: atkEvisionStart },
@@ -3102,13 +3138,15 @@ const DEVICES = [
     // protocol: feature report 0x51 06 (20 data bytes), 200 ms, then GetFeature 0x51: 06 <version 2> <vid 2>
     // <pid 2> .. <mode at 10> <level at 11> <state at 12, non-zero charging>. Keychron keyboards on the Link
     // have no battery command (Keychron's QMK firmware), so they give no reading. Not confirmed on hardware.
-    name: 'Keychron mouse (Keychron Link)', kind: 'mouse', vendorId: 0x3434, productIds: [0xd030, 0xd031],
+    // The report is 1001 bytes long there, so Windows refuses a shorter read (krisgfx9, on a real M3); the short one
+    // stays as the second try. The cables of the M3, M1, M3 Mini, M2, M2 Mini, M6 and M7 take the same command.
+    name: 'Keychron mouse (Keychron Link)', family: 'Keychron 1K mouse', kind: 'mouse', vendorId: 0x3434, productIds: [0xd030, 0xd031],
     channel: { usagePage: 0x008c, usage: 0x0001 },
-    steps: [{
-      via: 'feature', request: pad([0x51, 0x06], 21), reportId: 0x51, length: 21, wait: 200, tries: 4,
-      parse: (f) => (f.length < 13 || f[0] !== 0x51 || f[1] !== 0x06 || f[11] < 1 || f[11] > 100 ? null
-        : { capacity: f[11], charging: (f[12] & 3) !== 0 }),
-    }],
+    steps: KEYCHRON_1K,
+  },
+  {
+    name: 'Keychron 1K mouse (cable)', family: 'Keychron 1K mouse', kind: 'mouse', wired: true, vendorId: 0x3434,
+    productIds: [0xd033, 0xd035, 0xd036, 0xd03b, 0xd03d, 0xd03f, 0xd044], channel: { usagePage: 0x008c, usage: 0x0001 }, steps: KEYCHRON_1K,
   },
   {
     // ATK "Waizowl" mice (ATK's web hub, class Qr; vendor driver decoded, not hardware-confirmed): report
@@ -3480,6 +3518,7 @@ const DEVICES = [
   },
   ...require('./table-more')({
     OFFLINE, levelIn, nordicRequest, nordicBattery, vaxeeStep, ninjutsoSteps: NINJUTSO_STEPS, finalmouseBattery, pulsarSteps: PULSAR_FUSION2_STEPS, gwolvesOld, gwolvesNew,
+    sonixSteps: SONIX_INFO_STEPS, pmoReply, atkEvisionStart, atkEvisionPower, bytechKeyboard: BYTECH_KEYBOARD,
   }),
   ...require('./table-audio')({ OFFLINE, levelIn, jabraStep, eposCrc, maonoBattery, mchoseStatus, hecate }),
 ];

@@ -3,7 +3,8 @@
 const { pad } = require('./exchange');
 const { percentOf } = require('./zowie');
 
-module.exports = ({ OFFLINE, levelIn, nordicRequest, nordicBattery, vaxeeStep, ninjutsoSteps, finalmouseBattery, pulsarSteps, gwolvesOld, gwolvesNew }) => {
+module.exports = ({ OFFLINE, levelIn, nordicRequest, nordicBattery, vaxeeStep, ninjutsoSteps, finalmouseBattery, pulsarSteps, gwolvesOld, gwolvesNew,
+  sonixSteps, pmoReply, atkEvisionStart, atkEvisionPower, bytechKeyboard }) => {
   const charging = (reading) => (reading && reading.capacity ? { ...reading, charging: true } : reading);
   const onCable = (step) => ({ ...step, parse: (...args) => charging(step.parse(...args)) });
 
@@ -141,10 +142,98 @@ module.exports = ({ OFFLINE, levelIn, nordicRequest, nordicBattery, vaxeeStep, n
     via: 'feature-input', request: pad([0x00, 0x82], 9),
     parse: (f) => (f.length < 10 || f[0] !== 0x82 ? null : f[9] !== 1 ? OFFLINE : levelIn(f[8] & 0x7f, f[8] >= 0x80)),
   };
+  // AJAZZ's SONiX keyboards on their cable (ajazz.driveall.cn): the whole device info in one 48-byte packet, level at 25,
+  // charging at 26 (MyFinder read the 8039 so); on 32-byte reports in two packets, as on the dongles.
+  const sonixCable = {
+    request: pad([0x00, 0xaa, 0x10, 0x30, 0, 0, 0, 0x01], 65),
+    parse: (f) => (f.length < 27 || f[0] !== 0x55 || f[1] !== 0x10 || f[3] || f[4] ? null : levelIn(f[25], f[26] === 1 || f[26] === 2)),
+  };
+  const SONIX_PAGES = [{ usagePage: 0xff68 }, { usagePage: 0xff80 }, { usagePage: 0xff60 }, { usagePage: 0xff00 }, { usagePage: 0xff01 }, { usagePage: 0xff1b }];
+  // AJAZZ's mice on SONiX chips (the same driver): A0 = the mouse's info, 24 the mode, 25 the level, 26 charging. It
+  // sends 55 FB 02 <charging> <level> by itself.
+  const sonixMouse = (length, data, last) => ({
+    request: pad([0x00, 0xaa, 0xa0, data, 0, 0, 0, last], length),
+    parse: (f) => (f.length < 5 || f[0] !== 0x55 ? null
+      : f[1] === 0xfb && f[2] === 0x02 ? levelIn(f[4], f[3] === 1)
+        : f.length < 27 || f[1] !== 0xa0 ? null : levelIn(f[25], f[26] === 1)),
+  });
+  const SONIX_MOUSE = { steps: [sonixMouse(65, 0x38, 1)], fallbackSteps: [sonixMouse(33, 0x18, 0)], fallbackOnRefusal: true };
+  // ATK's "HFD" keyboards (ATK HUB): AA FD asks a receiver whether the keyboard is there, 02 96 24 the level.
+  const hfdLink = { request: pad([0x00, 0xaa, 0xfd], 33), parse: (f) => ((f[0] !== 0xaa && f[0] !== 0x55) || f[1] !== 0xfd ? null : f[2] === 1 ? {} : f[2] === 2 ? OFFLINE : null) };
+  const hfdLevel = { request: pad([0x00, 0x02, 0x96, 0x24], 33), parse: (f) => (f.length < 5 || f[0] !== 0x02 || f[1] !== 0x96 || f[2] !== 0x24 ? null : levelIn(f[3], f[4] !== 0)) };
+  // VGN's mice on BY Tech's SDK (hub.vgnlab.com, vendor-bytech): the hello, then 08 02 = status, sums included. 5 mode,
+  // 6 linked, 7 level with charging on top; bit 7 of byte 4 is an error, bit 4 of byte 3 another frame form.
+  const bytechMouse = [
+    { request: [0x08, 0xfd, 0x00, 0xfa], optional: true, timeoutMs: 400, parse: (f) => (f[0] === 0x08 && f[1] === 0xfd ? {} : null) },
+    {
+      request: [0x08, 0x02, 0x00, 0x00, 0x00, 0xf5],
+      parse(f) {
+        if (f.length < 7 || f[0] !== 0x08 || (f[1] !== 0x29 && f[2] !== 0) || (f[3] & 0x10)) return null;
+        if (f[1] === 0x29 && f[2] === 0x05) return levelIn(f[5] & 0x7f, f[5] >= 0x80);
+        if (f[1] !== 0x02 || (f[4] & 0x80) || f.length < 8) return null;
+        return f[6] !== 1 ? OFFLINE : levelIn(f[7] & 0x7f, f[7] >= 0x80);
+      },
+    },
+  ];
+  // PMO's keyboards on their cable (krisgfx9, on a Wave 75): the dongle's frames, 64 bytes long. The charging byte
+  // stayed 0 on a charging keyboard; on this cable it charges anyway.
+  const pmoCable = [
+    { request: pad([0x00, 0xaa, 0x10, 0, 0, 0x38], 65), parse: (f) => (pmoReply(f, 0x10) ? {} : null) },
+    { request: pad([0x00, 0xaa, 0x30, 0, 0, 0x18], 65), parse: (f) => (pmoReply(f, 0x30) ? levelIn(f[8], true) : null) },
+    { request: pad([0x00, 0xaa, 0x11, 0, 0, 0x38], 65), noReply: true, wait: 30, parse: () => null },
+  ];
+  // WOB Rainy75 V2 (three projects): BE BB 06 <level> <state> ED about every 5 seconds. They differ on state 1; 2 is
+  // charging in all of them.
+  const rainyV2 = {
+    via: 'listen', timeoutMs: 6000,
+    parse: (f) => (f.length < 6 || f[0] !== 0xbe || f[1] !== 0xbb || ![0x06, 0x00, 0x0a, 0x0e].includes(f[2]) || f[5] !== 0xed ? null : levelIn(f[3], f[4] === 2)),
+  };
+  // Lofree Hyzen (Lofree's own web driver; f-hub and HaloBattery have the full frames): 01 starts, AA = is the
+  // keyboard there, 1A = the level at 8, 02 ends. No charging flag.
+  const hyzen = (command) => pad([0x04, 0x00, 0x00, command], 32);
+  const hyzenReply = (f, command) => f.length >= 9 && f[0] === 0x04 && f[3] === command;
+  const hyzenSteps = (receiver) => [
+    { request: hyzen(0x01), noReply: true, wait: 30, parse: () => null },
+    ...(receiver ? [{ request: hyzen(0xaa), parse: (f) => (!hyzenReply(f, 0xaa) ? null : f[8] ? {} : OFFLINE) }] : []),
+    { request: hyzen(0x1a), parse: (f) => (hyzenReply(f, 0x1a) ? levelIn(f[8], receiver ? null : true) : null) },
+    { request: hyzen(0x02), noReply: true, wait: 30, parse: () => null },
+  ];
+  // Attack Shark X3 Air and R1 PRO (the maker's web driver, "ch585"): report 3, <model> 40|41 <state> <level>, sent by
+  // the mouse; 3 = charging. Nobody has shown yet that it comes without that page open.
+  const ch585 = (model) => ({ via: 'listen', parse: (f) => (f.length < 5 || f[0] !== 0x03 || !model.includes(f[1]) || (f[2] !== 0x40 && f[2] !== 0x41) ? null : levelIn(f[4], f[3] === 3)) });
+  // AULA F68 on its cable (AULA's and MCHOSE's hubs send the same): 87 = read, level at 8, high nibble of 9 = charging.
+  const aulaF68 = {
+    via: 'feature', request: pad([0x06, 0x87, 0x00, 0x00, 0x01, 0x00, 0x02], 520), reportId: 0x06, length: 520, wait: 50, tries: 4,
+    parse: (f) => (f.length < 10 || f[0] !== 0x06 ? null : levelIn(f[8], (f[9] >> 4) === 1)),
+  };
+  const keyboard = (name, vendorId, productIds, channel, steps, extra = {}) => ({ name, kind: 'keyboard', vendorId, productIds, channel, steps, ...extra });
+  const FF60 = { usagePage: 0xff60, usage: 0x61 };
   const mouse = (name, vendorId, productIds, channel, steps, extra = {}) => ({ name, kind: 'mouse', vendorId, productIds, channel, steps, ...extra });
   const cable = (family) => ({ family, wired: true });
 
   return [
+    keyboard('AJAZZ, AULA, Epomaker keyboards (SONiX) (cable)', 0x0c45, [0x8009, 0x800a, 0x800d, 0x800f, 0x8029, 0x8033, 0x8039, 0x8043, 0x8044, 0x8045, 0x8046, 0x8049,
+      0x8050, 0x8051, 0x8052, 0x8053, 0x8054, 0x8070, 0x8099, 0x809b, 0x80a0, 0x80b0, 0x80b1, 0x80b2], SONIX_PAGES, [sonixCable],
+    { fallbackSteps: sonixSteps, fallbackOnRefusal: true, ...cable('AULA keyboards (SONiX)') }),
+    mouse('AJAZZ mouse (SONiX receiver)', 0x0c45, [0xfef8], SONIX_PAGES, SONIX_MOUSE.steps, { ...SONIX_MOUSE, family: 'AJAZZ mouse (SONiX)' }),
+    mouse('AJAZZ mouse (SONiX) (cable)', 0x0c45, [0xfb00, 0xfb01], SONIX_PAGES, SONIX_MOUSE.steps, { ...SONIX_MOUSE, ...cable('AJAZZ mouse (SONiX)') }),
+    // BY Tech keyboards read with the V98Pro V4's question (VGN HUB's and ATK HUB's lists).
+    ...[['VGN V87Pro V2', 0x391d, 0x2a06, 0x2015], ['VGN V108Pro', 0x391d, 0x2a08, 0x2018], ['ATK V75X Ultra', 0x373b, 0x124b, 0x1247]].flatMap(([name, vendorId, dongle, wired]) => [
+      keyboard(name, vendorId, [dongle], FF60, [bytechKeyboard]), keyboard(`${name} (cable)`, vendorId, [wired], FF60, [bytechKeyboard], cable(name))]),
+    ...[['Dragonfly F1 V2 SE+', 0x1a2e, 0x1033], ['Dragonfly F1 V2 Pro+', 0x1a37, 0x103e], ['Dragonfly 3 Plus', 0x1a4a, 0x1059], ['Dragonfly M3 SE+', 0x1a44, 0x1053]].flatMap(([name, receiver, wired]) => [
+      mouse(`VGN ${name}`, 0x391d, [receiver], { usagePage: 0xff04, usage: 0x01 }, bytechMouse),
+      mouse(`VGN ${name} (cable)`, 0x391d, [wired], { usagePage: 0xff04, usage: 0x01 }, bytechMouse, cable(`VGN ${name}`))]),
+    keyboard('ATK YOGO 75 (cable)', 0x373b, [0x119b, 0x119c], FF60, [
+      { request: pad([0x00, 0xaa, 0x10, 0, 0, 0, 0x01], 33), parse: atkEvisionStart }, { request: pad([0x00, 0xaa, 0x30, 0, 0, 0, 0x02], 33), parse: atkEvisionPower }], cable('ATK YOGO 75')),
+    keyboard('ATK A87 PRO, A98, A98 Pro', 0x373b, [0x111f, 0x114e, 0x1152], FF60, [hfdLink, hfdLevel]),
+    keyboard('ATK A87 PRO, A98, A98 Pro (cable)', 0x373b, [0x111e, 0x114d, 0x1151], FF60, [hfdLevel], cable('ATK A87 PRO, A98, A98 Pro')),
+    keyboard('PMO keyboard (cable)', 0x36b0, [0x3009, 0x3004, 0x302b, 0x3012], FF60, pmoCable, cable('PMO keyboard (2.4G receiver)')),
+    keyboard('WOB Rainy75 V2', 0x36b0, [0x3071], FF60, [rainyV2]), keyboard('WOB Rainy75 V2 (cable)', 0x36b0, [0x3075], FF60, [rainyV2], cable('WOB Rainy75 V2')),
+    keyboard('Lofree Hyzen', 0x388d, [0x0025], { usagePage: 0xff1c, usage: 0x92 }, hyzenSteps(true)),
+    keyboard('Lofree Hyzen (cable)', 0x388d, [0x0024, 0x0029], { usagePage: 0xff1c, usage: 0x92 }, hyzenSteps(false), cable('Lofree Hyzen')),
+    keyboard('AULA F68 (cable)', 0x258a, [0x019d], { usagePage: 0xff00, usage: 0x01 }, [aulaF68], { family: 'AULA F68', wired: true }),
+    mouse('Attack Shark X3 Air, R1 PRO', 0x1a86, [0xfa60], undefined, [ch585([0x53, 0x51])]),
+    mouse('Attack Shark X3 Air, R1 PRO (cable)', 0x1a86, [0xfab2, 0xfab1], undefined, [ch585([0x53, 0x51])], cable('Attack Shark X3 Air, R1 PRO')),
     soraV2Entry('Ninjutso Sora V2', [0xae1c, 0xae8c, 0xae8a], false),
     soraV2Entry('Ninjutso Sora V2', [0xae11, 0xae12, 0xae13, 0xae14, 0xae15, 0xae16], true),
     soraV2Entry('Sprime PM1', [0xac1c, 0xad8c], false), soraV2Entry('Sprime PM1', [0xac11, 0xac12, 0xac13], true),
@@ -178,9 +267,12 @@ module.exports = ({ OFFLINE, levelIn, nordicRequest, nordicBattery, vaxeeStep, n
       0x0802, 0x0803, 0x0806, 0x0807, 0x0808, 0x0809, 0x080a, 0x0811, 0x0812, 0x0814, 0x0815, 0x0816, 0x0817, 0x0818, 0x0819], NORDIC, [darmosharkV2], cable('Darmoshark')),
     mouse('Waizowl TRIAINA 8K', 0x1915, [0x3301], NORDIC, [triaina(0x41, 0xde)]),
     mouse('Waizowl TRIAINA 8K (cable)', 0x1915, [0x3302], NORDIC, [onCable(triaina(0x01, 0x1e))], cable('Waizowl TRIAINA 8K')),
+    mouse('Lemokey LM7 Air', 0x362d, [0xd041], NORDIC, [{ request: nordicRequest(0x01, 0x1e), parse: nordicBattery }]),
     // Keychron's 4K mice (Keychron Launcher; krisgfx9 read d038): the same frame.
     mouse('Keychron 4K mouse', 0x3434, [0xd038], NORDIC, [{ request: nordicRequest(0x41, 0xde), parse: nordicBattery }]),
-    mouse('Keychron 4K mouse (cable)', 0x3434, [0xd03c, 0xd037, 0xd041, 0xd040, 0xd045, 0xd046], NORDIC, [{ request: nordicRequest(0x01, 0x1e), parse: nordicBattery }], cable('Keychron 4K mouse')),
+    mouse('Keychron 4K mouse (cable)', 0x3434, [0xd03c, 0xd037, 0xd041, 0xd040, 0xd045, 0xd046,
+      0xd077, 0x2801], NORDIC, // d077 G3 Air, 2801 LM7 Air
+      [{ request: nordicRequest(0x01, 0x1e), parse: nordicBattery }], cable('Keychron 4K mouse')),
     aulaMice('AULA mice (AULA Receiver)', 0x38a6, [0x28f9, 0x28fd, 0x28e9, 0x2ee4, 0x2ee8, 0x2f1a, 0x2f04], false),
     aulaMice('AULA V3 Ultra B', 0x384c, [0x1258], false),
     aulaMice('AULA mice (cable)', 0x38a6, [0x28f7, 0x28fb, 0x2f1e, 0x28ff, 0x28e7, 0x2ee0, 0x2ef4, 0x2ef6, 0x2efc, 0x2efe, 0x2ef2, 0x2eee, 0x28e8, 0x2f08, 0x2f20, 0x2f0a,

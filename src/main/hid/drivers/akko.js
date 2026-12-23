@@ -42,11 +42,20 @@ const BURST_STEP_MS = 150;
 const timing = { gapMs: 2600 };
 const isKeyboard = (d) => /keyboard|kbd/i.test(d.product || '');
 
-// Read by the table instead: Rapoo's VT2 ULTRA V2 has its own command on this collection.
-const NOT_AKKO = 0x24ae;
+// Read by the table instead: Rapoo's VT2 ULTRA V2 and Lofree's Hyzen have their own commands on this collection.
+const NOT_AKKO = new Set([0x24ae, 0x388d]);
+// Havit MS966WB (320f:2261, cable 222e): the summed form with 02 at byte 32, on the full 64-byte report
+// (havit-ms966wb-battery-monitor); FE or FF at byte 3 or 7 of the answer = asleep.
+const HAVIT = new Set([0x2261, 0x222e]);
+const REQUEST_HAVIT = pad([0x04, 0x20, 0x00, 0x1a, 0x06], 64);
+REQUEST_HAVIT[32] = 0x02;
+function parseHavit(f) {
+  if (f.length >= 10 && f[0] === 0x04 && [f[3], f[7]].some((b) => b === 0xfe || b === 0xff)) return { offline: true };
+  return parseReply(f);
+}
 
 function matches(logicalDevice) {
-  return logicalDevice.vendorId !== NOT_AKKO && !!channelOf(logicalDevice);
+  return !NOT_AKKO.has(logicalDevice.vendorId) && !!channelOf(logicalDevice);
 }
 
 function parseReply(f) {
@@ -79,6 +88,15 @@ async function mouseRead(channel, d) {
     : d.vendorId === LENOVO ? LENOVO_FORMS
     : d.vendorId === TELINK ? [REQUEST, REQUEST_SUMMED, REQUEST_SHORT] : [REQUEST, REQUEST_SUMMED];
   let off = null;
+  if (d.vendorId === TELINK && HAVIT.has(d.productId)) {
+    try {
+      const r = await exchange(channel, REQUEST_HAVIT, parseHavit, 2000);
+      if (r.capacity) return r;
+      off = r; // another maker's mouse on this receiver may still answer the forms below (issue #11)
+    } catch (e) {
+      if (!/^timeout/.test(e.message)) throw e;
+    }
+  }
   for (const request of forms) {
     let r;
     try {
