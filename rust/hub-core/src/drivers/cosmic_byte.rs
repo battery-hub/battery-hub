@@ -17,6 +17,14 @@
 //! A cable frame is the "waiting" error below (JS throws "charging on its cable" since ba2d6f5): as the dongle card's cable member
 //! that makes the poller show the last level as charging (poller `commit_plugged_in`), and
 //! "waiting" counts as the device's normal life, not a failure.
+//!
+//! Lunacy Another One (PixArt 093a:522c, issue #611; upgrade-electron ea694f7): the same push. Its owner's Set up
+//! profile reads report 9 on FF05:0001, byte 1, as 0-100 and showed the right level (39 %). With 80 added it is
+//! charging: OpenMouse followed an Incott mouse on this PixArt receiver through a whole charge (09 5F = 95 %,
+//! 09 E1 = 97 % charging), and three more projects read it so. Lunacy publishes no program for it. Other makers
+//! share the id with another layout (byte 1 charging, byte 2 the level) or other commands, so only this product
+//! name is taken, and nothing is written to it. Byte 2 is <DPI stage 0-5><polling 0-6>. The built-in read isn't
+//! confirmed on hardware.
 
 use std::collections::HashSet;
 use std::ffi::{CStr, CString};
@@ -29,6 +37,9 @@ use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 const VENDOR: u16 = 0x248a;
 pub const RECEIVER: u16 = 0x5b4a;
 pub const CABLE: u16 = 0x5b49;
+const PIXART: u16 = 0x093a;
+const PIXART_8K: u16 = 0x522c;
+const LUNACY: &str = "lunacy another one";
 const LISTEN_MS: u64 = 2500;
 const HELLO: [u8; 9] = [0x09, 0x81, 0x01, 0, 0, 0, 0, 0, 0];
 /// The error for a frame from the mouse on its cable: it charges, and gives no level there.
@@ -40,6 +51,13 @@ static GREETED: LazyLock<Mutex<HashSet<CString>>> = LazyLock::new(|| Mutex::new(
 
 fn channel_of(d: &LogicalDevice) -> Option<&Channel> {
     d.channels.iter().find(|c| c.usage_page == 0xff05 && c.usage == 0x01)
+}
+
+/// JS `/^lunacy another one\b/i` on the product name.
+fn is_lunacy(d: &LogicalDevice) -> bool {
+    let name = d.product.to_ascii_lowercase();
+    let named = name.strip_prefix(LUNACY).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
+    d.vendor_id == PIXART && d.product_id == PIXART_8K && named
 }
 
 /// What one input report 9 says.
@@ -58,6 +76,19 @@ pub fn parse_push(f: &[u8], product_id: u16) -> Option<Push> {
         return None;
     }
     Some(if product_id == CABLE { Push::Charging } else { Push::Level(f[1]) })
+}
+
+/// JS `parseLunacy(f)`: byte 1 the level, with 80 added while it charges.
+pub fn parse_lunacy(f: &[u8]) -> Option<Reading> {
+    let &[0x09, state, second, ..] = f else { return None };
+    let (level, charging) = (state & 0x7f, state >= 0x80);
+    if !(1..=100).contains(&level) {
+        return None;
+    }
+    if charging && (second >> 4 > 5 || second & 0x0f > 6) {
+        return None; // a command's echo is 09 8x too
+    }
+    Some(Reading::new(level, charging))
 }
 
 fn reading_of(push: Push) -> Res<Reading> {
@@ -91,22 +122,24 @@ impl Io for Hid {
 }
 
 /// The last valid frame already queued; else 09 81 01 once per collection (a refusal is ignored),
-/// then listen up to 2.5 s.
+/// then listen up to 2.5 s. Lunacy's mouse is only listened to.
 fn read_with(io: &mut impl Io, d: &LogicalDevice, greeted: &Mutex<HashSet<CString>>) -> Res<Reading> {
     let ch = channel_of(d).ok_or_else(|| "no battery channel".to_string())?;
     let path = ch.path.as_c_str();
+    let lunacy = is_lunacy(d);
+    let parse = |f: &[u8]| if lunacy { parse_lunacy(f).map(Ok) } else { parse_push(f, d.product_id).map(reading_of) };
     io.acquire(path)?;
-    if let Some(push) = io.read_queued(path)?.iter().rev().find_map(|f| parse_push(f, d.product_id)) {
-        return reading_of(push);
+    if let Some(reading) = io.read_queued(path)?.iter().rev().find_map(|f| parse(f)) {
+        return reading;
     }
-    let first = greeted.lock().map(|mut g| g.insert(ch.path.clone())).unwrap_or(false);
+    let first = !lunacy && greeted.lock().map(|mut g| g.insert(ch.path.clone())).unwrap_or(false);
     if first {
         let _ = io.send_feature_report(path, &HELLO); // the push comes anyway
     }
     let deadline = Instant::now() + Duration::from_millis(LISTEN_MS);
     while Instant::now() < deadline {
-        if let Some(push) = parse_push(&io.read(path, 100)?, d.product_id) {
-            return reading_of(push);
+        if let Some(reading) = parse(&io.read(path, 100)?) {
+            return reading;
         }
     }
     Err(NOTHING.into())
@@ -120,7 +153,8 @@ impl Driver for CosmicByte {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        d.vendor_id == VENDOR && (d.product_id == RECEIVER || d.product_id == CABLE) && channel_of(d).is_some()
+        let aether = d.vendor_id == VENDOR && (d.product_id == RECEIVER || d.product_id == CABLE);
+        (aether || is_lunacy(d)) && channel_of(d).is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
@@ -214,6 +248,31 @@ mod tests {
         let mut io = Fake { frames: VecDeque::from([frame(55)]), ..Fake::default() };
         assert_eq!(read_with(&mut io, &aether(RECEIVER), &greeted), Ok(Reading::new(55, false)));
         assert!(io.features.is_empty(), "not again on the same collection");
+    }
+
+    // test/check-1223 'Lunacy Another One 093a:522c (#611): report 9 on FF05, byte 1 the level, only listened to'
+    #[test]
+    fn lunacy_another_one_is_read_by_name_and_only_listened_to() {
+        let named = |product: &str| test_device(PIXART, PIXART_8K, product, &[(0xff05, 1)]);
+        let push = |level, second| vec![0x09, level, second, 8, 0, 0x1f, 0x1f, 1];
+        let d = named("Lunacy Another One");
+        assert_eq!(detect(&d).map(|x| x.id()), Some("cosmic-byte"));
+        let greeted = Mutex::new(HashSet::new());
+        let mut io = Fake { queued: vec![push(39, 0x10)], ..Fake::default() };
+        assert_eq!(read_with(&mut io, &d, &greeted), Ok(Reading::new(39, false)), "its owner saw 39 %");
+        let mut io = Fake { frames: VecDeque::from([vec![], push(39, 0x10)]), ..Fake::default() };
+        assert_eq!(read_with(&mut io, &d, &greeted), Ok(Reading::new(39, false)));
+        assert!(io.features.is_empty() && greeted.lock().unwrap().is_empty(), "nothing is written to it");
+        assert_eq!(parse_lunacy(&push(0xe1, 0x10)), Some(Reading::new(97, true)), "OpenMouse's charge cycle");
+        for f in [push(0, 0x10), push(0x80, 0x10), push(101, 0x10), push(0xe5, 0x10), push(0x89, 0xff), vec![0x09], vec![0x05, 39, 0x10]] {
+            assert_eq!(parse_lunacy(&f), None, "{f:02x?}");
+        }
+        // Incott, AULA SC900 and others share the id and may use another layout
+        for name in ["Incott 8K Receiver", "LB-M9PRO", "", "Lunacy Another Ones"] {
+            assert!(detect(&named(name)).is_none(), "{name}");
+        }
+        assert!(CosmicByte.matches(&named("LUNACY Another One 8K")));
+        assert!(crate::unconfirmed::IDS.contains(&"093a:522c"));
     }
 
     #[test]
