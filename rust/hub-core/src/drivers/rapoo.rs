@@ -15,8 +15,7 @@ use std::ffi::CStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use super::tabled::HidPort;
-use super::Driver;
+use super::{listen, Driver};
 use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
 const VENDOR: u16 = 0x24ae;
@@ -114,17 +113,6 @@ fn status_channels(d: &LogicalDevice) -> Vec<&Channel> {
     } else {
         listed
     }
-}
-
-/// One turn of listening: each collection for its share of READ_SLICE_MS, until one gives a level.
-fn hear<P: HidPort + ?Sized>(hid: &mut P, heard: &[&CStr]) -> Res<Option<Reading>> {
-    let slice = READ_SLICE_MS / i32::try_from(heard.len().max(1)).unwrap_or(1);
-    for path in heard {
-        if let Some(r) = parse_status(&hid.read(path, slice.max(1))?) {
-            return Ok(Some(r));
-        }
-    }
-    Ok(None)
 }
 
 fn command_channel(d: &LogicalDevice) -> Option<&Channel> {
@@ -242,11 +230,6 @@ pub fn parse_status(f: &[u8]) -> Option<Reading> {
     Some(Reading::new(f[8], f[7] & 0x02 != 0))
 }
 
-/// The newest usable report among those that queued up since the last poll.
-fn newest(frames: &[Vec<u8>]) -> Option<Reading> {
-    frames.iter().rev().find_map(|f| parse_status(f))
-}
-
 fn listen_for(product_id: u16) -> Duration {
     if SLOW_PUSHERS.contains(&product_id) {
         SLOW_TIMEOUT
@@ -273,25 +256,15 @@ impl Driver for Rapoo {
     /// listen, writing the unlock on the command collection (when there is one) every second.
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
         let started = Instant::now();
-        let status = status_channel(d).ok_or_else(|| "no status channel".to_string())?;
-        let status_path = status.path.as_c_str();
-        hid.acquire(status_path)?;
-        let mut heard = vec![status_path];
-        for c in status_channels(d) {
-            let path = c.path.as_c_str();
-            // the first one is enough
-            if path != status_path && hid.acquire(path).is_ok() {
-                heard.push(path);
-            }
+        let status = status_channels(d);
+        if status.is_empty() {
+            return Err("no status channel".into());
         }
+        let mut heard = listen::open(hid, status.into_iter().map(|c| c.path.as_c_str()))?;
         // A mouse that can be asked is asked first: only the answer carries the charging state, and a
         // pushed BB frame waiting in the queue could be old (issue #413: a wrong level while it charged
         // from the PC, where A HUB said charging). (upgrade-electron 20af38c)
-        let mut waiting = Vec::new();
-        for path in &heard {
-            waiting.extend(hid.read_queued(path)?);
-        }
-        let queued = newest(&waiting);
+        let queued = listen::queued(hid, &mut heard, parse_status)?;
         if let Some(request) = ask_request(d.product_id).filter(|_| cfg!(windows)) {
             if let Ok(Some(r)) = ask(hid, d, request) {
                 return Ok(r); // not taken: use the frames
@@ -314,7 +287,7 @@ impl Driver for Rapoo {
                     next_poke = Instant::now() + REPOKE;
                 }
             }
-            if let Some(r) = hear(hid, &heard)? {
+            if let Some(r) = listen::next(hid, &mut heard, parse_status, READ_SLICE_MS)? {
                 return Ok(r);
             }
         }
@@ -330,6 +303,7 @@ mod tests {
     use super::*;
     use crate::device::test_device;
     use crate::drivers::detect;
+    use crate::drivers::tabled::HidPort;
 
     // test/more-drivers.test.js on upgrade-electron.
     #[test]
@@ -478,8 +452,9 @@ mod tests {
         let twice = test_device(VENDOR, 0x1205, "", &[(0xff00, 2), (0xff00, 2), (0xff00, 0x0e)]);
         let heard: Vec<&CStr> = status_channels(&twice).iter().map(|c| c.path.as_c_str()).collect();
         assert_eq!(heard, [c"p0", c"p1"]);
-        assert_eq!(hear(&mut Second, &heard), Ok(Some(Reading::level(94))));
-        assert_eq!(hear(&mut Second, &heard[..1]), Ok(None));
+        let hear = |heard: &[&CStr]| listen::next(&mut Second, &mut heard.to_vec(), parse_status, READ_SLICE_MS);
+        assert_eq!(hear(&heard), Ok(Some(Reading::level(94))));
+        assert_eq!(hear(&heard[..1]), Ok(None));
         // a receiver without ff00:0002 is still heard on its control collection
         assert_eq!(status_channels(&test_device(VENDOR, 0x187b, "", &[(0xff00, 0x0e)])).len(), 1);
     }
@@ -489,6 +464,20 @@ mod tests {
         let a = vec![0x07, 0x21, 1, 0, 0, 0, 0, 0, 50];
         let b = vec![0x07, 0x21, 1, 0, 0, 0, 0, 0x02, 49];
         let junk = vec![0x07, 0x21, 1, 0, 0, 0, 0, 0, 1];
+        /// The frames that queued up on the one collection.
+        struct Queue(Vec<Vec<u8>>);
+        impl listen::Ears for Queue {
+            fn acquire(&mut self, _: &CStr) -> Res<()> {
+                Ok(())
+            }
+            fn read_queued(&mut self, _: &CStr) -> Res<Vec<Vec<u8>>> {
+                Ok(self.0.clone())
+            }
+            fn read(&mut self, _: &CStr, _: i32) -> Res<Vec<u8>> {
+                Ok(Vec::new())
+            }
+        }
+        let newest = |frames: &[Vec<u8>]| listen::queued(&mut Queue(frames.to_vec()), &mut vec![c"p"], parse_status).unwrap();
         assert_eq!(newest(&[a.clone(), b.clone(), junk.clone()]), Some(Reading::new(49, true)));
         assert_eq!(newest(&[b, a]), Some(Reading::new(50, false)));
         assert_eq!(newest(&[junk]), None);

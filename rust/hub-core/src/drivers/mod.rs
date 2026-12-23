@@ -40,6 +40,7 @@ pub mod inzone_serial;
 pub mod kraken_serial;
 pub mod kysona;
 pub mod lightspeed;
+pub mod listen;
 pub mod logitech_f2;
 pub mod mchose;
 pub mod mchose_mouse;

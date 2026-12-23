@@ -21,8 +21,8 @@ use std::ffi::CStr;
 use std::time::Instant;
 
 use super::exchange::js_round;
-use super::Driver;
-use crate::{Hid, LogicalDevice, Profile, Reading, Res};
+use super::{listen, Driver};
+use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
 /// How long input mode waits for the calibrated report (hid-client.js allows a generic read 12 s).
 const INPUT_TIMEOUT_MS: u64 = 8000;
@@ -72,10 +72,7 @@ fn matching(frame: &[u8], profile: &Profile) -> Option<Reading> {
 
 /// The calls the read makes on hid.rs's [`Hid`] (session.js in the JS), plus a clock, so the read
 /// can be tested against a scripted device.
-trait Session {
-    fn acquire(&mut self, path: &CStr) -> Res<()>;
-    fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>>;
-    fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>>;
+trait Session: listen::Ears {
     /// node-hid's own `dev.write` (generic.js writes the trigger on the handle, not through
     /// session.js): a refused write leaves the handle open.
     fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize>;
@@ -91,7 +88,7 @@ struct Live<'h> {
     started: Instant,
 }
 
-impl Session for Live<'_> {
+impl listen::Ears for Live<'_> {
     fn acquire(&mut self, path: &CStr) -> Res<()> {
         self.hid.acquire(path)
     }
@@ -101,6 +98,9 @@ impl Session for Live<'_> {
     fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>> {
         self.hid.read(path, timeout_ms)
     }
+}
+
+impl Session for Live<'_> {
     fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
         self.hid.write_keeping_handle(path, bytes)
     }
@@ -117,17 +117,15 @@ impl Session for Live<'_> {
 
 const TIMEOUT: &str = "timeout waiting for device response";
 
-/// generic.js `readInput`.
-fn read_input<S: Session>(s: &mut S, path: &CStr, profile: &Profile) -> Res<Reading> {
-    // The handle stays open between polls, so a frame broadcast since the last one is waiting.
+/// generic.js `readInput`. The scan that made the profile heard every channel, so all collections with the
+/// profile's page and usage are heard here too, not only the first (issue #466; upgrade-electron ea694f7).
+fn read_input<S: Session>(s: &mut S, device: &LogicalDevice, channel: &Channel, profile: &Profile) -> Res<Reading> {
+    let twins = device.channels.iter().filter(|c| c.usage_page == channel.usage_page && c.usage == channel.usage);
+    let mut heard = listen::open(s, std::iter::once(channel).chain(twins).map(|c| c.path.as_c_str()))?;
+    let parse = |frame: &[u8]| matching(frame, profile);
+    // The handles stay open between polls, so a frame broadcast since the last one is waiting.
     // The newest one counts.
-    let mut latest = None;
-    for frame in s.read_queued(path)? {
-        if let Some(reading) = matching(&frame, profile) {
-            latest = Some(reading);
-        }
-    }
-    if let Some(reading) = latest {
+    if let Some(reading) = listen::queued(s, &mut heard, parse)? {
         return Ok(reading);
     }
 
@@ -135,13 +133,14 @@ fn read_input<S: Session>(s: &mut S, path: &CStr, profile: &Profile) -> Res<Read
     // own and reject writes ("Cannot write to hid device"), so a failed trigger must NOT abort the
     // read. It goes out again on the next poll: the handle stays open either way.
     if let Some(trigger) = &profile.trigger {
-        let _ = s.write(path, trigger);
+        for path in &heard {
+            let _ = s.write(path, trigger);
+        }
     }
 
     let deadline = s.now_ms() + INPUT_TIMEOUT_MS;
     while s.now_ms() < deadline {
-        let frame = s.read(path, READ_SLICE_MS)?;
-        if let Some(reading) = matching(&frame, profile) {
+        if let Some(reading) = listen::next(s, &mut heard, parse, READ_SLICE_MS)? {
             return Ok(reading);
         }
     }
@@ -154,11 +153,11 @@ fn read_with<S: Session>(s: &mut S, device: &LogicalDevice, profile: Option<&Pro
     let channel = device
         .find_channel(profile.usage_page, profile.usage)
         .ok_or_else(|| "calibrated channel not present on this device".to_string())?;
+    if profile.report_kind != "feature" {
+        return read_input(s, device, channel, profile);
+    }
     let path = channel.path.as_c_str();
     s.acquire(path)?;
-    if profile.report_kind != "feature" {
-        return read_input(s, path, profile);
-    }
 
     // node-hid refuses a 0-byte feature read before asking the device, and session.js drops the
     // handle on any feature failure. Only a hand-edited profile has no readLength.
@@ -190,6 +189,7 @@ impl Driver for Generic {
 mod tests {
     use std::collections::VecDeque;
 
+    use super::listen::Ears;
     use super::*;
     use crate::device::test_device;
     use crate::hid::{ERR_GET_FEATURE, ERR_READ, ERR_WRITE};
@@ -209,7 +209,7 @@ mod tests {
         clock: u64,
     }
 
-    impl Session for Fake {
+    impl Ears for Fake {
         fn acquire(&mut self, path: &CStr) -> Res<()> {
             self.acquired.push(path.to_string_lossy().into_owned());
             Ok(())
@@ -230,6 +230,9 @@ mod tests {
             self.clock += timeout_ms as u64;
             self.reads.pop_front().unwrap_or(Ok(Vec::new()))
         }
+    }
+
+    impl Session for Fake {
         fn write(&mut self, _path: &CStr, bytes: &[u8]) -> Res<usize> {
             self.writes.push(bytes.to_vec());
             if self.write_error {
@@ -413,6 +416,82 @@ mod tests {
         assert_eq!(read(&mut fake, &mouse(), &profile), Err(ERR_GET_FEATURE.into()));
         fake.feature = Some(Ok(vec![5, 1, 0, 0, 0, 0, 44]));
         assert_eq!(read(&mut fake, &mouse(), &profile).unwrap().capacity, 44);
+    }
+
+    // ---- test/check-1223.test.js: two collections with the same page and usage (#466) ----
+
+    /// A receiver with several collections: what each one's reads give (an empty frame: nothing yet).
+    #[derive(Default)]
+    struct Receiver {
+        reads: Vec<VecDeque<Vec<u8>>>,
+        no_open: Option<usize>,
+        broken: Vec<usize>,
+        acquired: Vec<usize>,
+        written: Vec<usize>,
+        clock: u64,
+    }
+
+    /// Collection "p1" is number 1.
+    fn number(path: &CStr) -> usize {
+        path.to_str().unwrap()[1..].parse().unwrap()
+    }
+
+    impl Ears for Receiver {
+        fn acquire(&mut self, path: &CStr) -> Res<()> {
+            self.acquired.push(number(path));
+            if self.no_open == Some(number(path)) { Err("cannot open device".into()) } else { Ok(()) }
+        }
+        fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>> {
+            let frame = self.read(path, 0)?;
+            Ok(if frame.is_empty() { Vec::new() } else { vec![frame] })
+        }
+        fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>> {
+            self.clock += timeout_ms as u64;
+            if self.broken.contains(&number(path)) {
+                return Err(ERR_READ.into());
+            }
+            Ok(self.reads.get_mut(number(path)).and_then(VecDeque::pop_front).unwrap_or_default())
+        }
+    }
+
+    impl Session for Receiver {
+        fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
+            self.written.push(number(path));
+            Ok(bytes.len())
+        }
+        fn get_feature_report(&mut self, _path: &CStr, _report_id: u8, _length: usize) -> Res<Vec<u8>> {
+            unreachable!("an input profile")
+        }
+        fn drop_handle(&mut self, _path: &CStr) {}
+        fn now_ms(&mut self) -> u64 {
+            self.clock
+        }
+    }
+
+    #[test]
+    fn every_collection_with_the_profiles_page_and_usage_is_heard() {
+        // #466's own scan, the mouse at 99 %
+        let scanned = || vec![0xbb, 0xb0, 0x51, 0x00, 0x19, 0x01, 0x63];
+        let profile = Profile { usage_page: 0xff00, usage: Some(2), report_id: 0xbb, byte_offset: 6, ..input_profile() };
+        let twice = test_device(0x24ae, 0x1205, "Rapoo Gaming Device", &[(0xff00, 2), (0xff00, 2), (0xff00, 0x0e)]);
+        let read = |mut r: Receiver| (read_with(&mut r, &twice, Some(&profile)).map(|x| x.capacity), r);
+        let on = |reads: &[&[Vec<u8>]]| Receiver { reads: reads.iter().map(|f| f.iter().cloned().collect()).collect(), ..Receiver::default() };
+
+        assert_eq!(read(on(&[&[], &[scanned()]])).0, Ok(99), "waiting on the second one");
+        assert_eq!(read(on(&[&[], &[vec![], scanned()]])).0, Ok(99), "sent while listening");
+        // one that can't be opened or read doesn't spoil the other
+        assert_eq!(read(Receiver { no_open: Some(1), ..on(&[&[vec![], scanned()]]) }).0, Ok(99));
+        assert_eq!(read(Receiver { broken: vec![1], ..on(&[&[vec![], scanned()]]) }).0, Ok(99));
+        assert_eq!(read(Receiver { broken: vec![0], ..on(&[&[], &[vec![], scanned()]]) }).0, Ok(99));
+        assert_eq!(read(Receiver { broken: vec![0, 1], ..Receiver::default() }).0, Err(ERR_READ.into()));
+        // another usage isn't the profile's
+        let (reading, r) = read(on(&[&[scanned()], &[], &[vec![0xbb, 0xb0, 0x51, 0, 0x19, 1, 12]]]));
+        assert_eq!((reading, r.acquired), (Ok(99), vec![0, 1]));
+        // the trigger goes to each of them, and silence still ends after 8 s
+        let nudged = Profile { trigger: Some(vec![0; 3]), ..profile.clone() };
+        let mut silent = Receiver::default();
+        assert_eq!(read_with(&mut silent, &twice, Some(&nudged)), Err(TIMEOUT.into()));
+        assert_eq!((silent.written, silent.clock), (vec![0, 1], INPUT_TIMEOUT_MS));
     }
 
     // ---- beyond the JS tests ----
