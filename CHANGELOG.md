@@ -29,6 +29,9 @@ All notable changes to this project are documented here. Versions follow
 - A Steam Controller (2026) in any of its puck's four slots is found, not only in the first. A ROG keyboard on ASUS's SPEEDNOVA receiver (0b05:1ad0) is read, not only a mouse. The Waizowl OGM 8K and Razer Lancehead Wireless answer where they showed as not answering.
 - These come from a check of every supported device in every state, against the makers' own software, other projects' recordings and owners' scans; most of them are not confirmed on hardware yet.
 
+### Changed
+- Confirmed by their owners: two Logitech devices on one Bolt receiver (046d:c548), an MX Keys S and an MX Master 3S, each on its own card.
+
 ## [2.1.3] - 2026-12-22
 
 ### Added
