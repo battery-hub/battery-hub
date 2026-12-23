@@ -3,7 +3,7 @@
 //! of `...asusMice()` sit where the JS spreads them).
 
 use super::helpers::*;
-use super::{re, Entry, Fields, Part, Partial, Request, Rule, Step, Via};
+use super::{re, Entry, Fields, Part, Partial, Rule, Step, Via};
 
 /// JBL Quantum's read-only feature report 0x68: 1 = headset on, else off.
 /// EVGA X20 (issue #518), as EVGA Unleash RGB 1.0.28.0 reads it (EDispNetLib.dll
@@ -199,7 +199,8 @@ fn g_wolves_old(family: &str, product_ids: &[u16], link: u8, wired: bool) -> Ent
 
 /// G-Wolves' getBatPer reply: A1 .. .. 02 .. 83 <charging> <level %>, with or without a byte before it.
 fn g_wolves_bat_per(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
-    let i = [0, 1].into_iter().find(|&o| f.get(o) == Some(&0xa1) && f.get(o + 3) == Some(&0x02) && f.get(o + 5) == Some(&0x83))?;
+    // the driver takes both A1 and A2
+    let i = [0, 1].into_iter().find(|&o| matches!(f.get(o), Some(0xa1 | 0xa2)) && f.get(o + 3) == Some(&0x02) && f.get(o + 5) == Some(&0x83))?;
     if f.len() < i + 8 {
         return None;
     }
@@ -236,7 +237,7 @@ pub(super) fn entries() -> Vec<Entry> {
                     if f.len() < 14 || f[0] != 0x07 || f[1] != 0x01 || f[2] != 0x01 || f[3] != 0x10 {
                         return None;
                     }
-                    if f[8] != 0x03 || f[9] != 0x0a || f[10] != 0x1a || f[12] < 2 {
+                    if f[5] != 0x02 || f[8] != 0x03 || f[9] != 0x0a || f[10] != 0x1a || f[12] < 2 || f[11] >= f[12] {
                         return None;
                     }
                     let level = js_round(f64::from(f[11]) / (f64::from(f[12]) - 1.0) * 100.0);
@@ -514,7 +515,7 @@ pub(super) fn entries() -> Vec<Entry> {
                         None
                     }
                 }),
-                pulsar_fusion2(0x83, |v| Some(Part::charging(v == 1))),
+                pulsar_fusion2(0x83, |v| Some(Part::charging(v == 1))).optional(),
             ],
             ..Entry::new(
                 "Pulsar Xlite V4, X3, Feinmann (Fusion2)",
@@ -570,7 +571,7 @@ pub(super) fn entries() -> Vec<Entry> {
             steps: vec![Step::new(vec![0x00, 0xaa, 0x01], |f, _, _| {
                 if f.len() < 3 {
                     None
-                } else if f[0] == 0 || f[0] > 100 {
+                } else if f[0] == 0 || f[0] > 100 || (f[0] == 0x40 && f[1] == 0xff) {
                     Some(OFFLINE)
                 } else {
                     Some(Part::new(f[0], f[2] != 0))
@@ -583,7 +584,7 @@ pub(super) fn entries() -> Vec<Entry> {
             wired: true,
             channel: Some(vec![Rule::any().interface(0)]),
             steps: vec![Step::new(vec![0x00, 0xaa, 0x01], |f, _, _| {
-                if f.len() < 3 || f[0] == 0 || f[0] > 100 {
+                if f.len() < 3 || f[0] == 0 || f[0] > 100 || (f[0] == 0x40 && f[1] == 0xff) {
                     None
                 } else {
                     Some(Part::new(f[0], f[2] != 0))
@@ -613,14 +614,25 @@ pub(super) fn entries() -> Vec<Entry> {
         Entry {
             channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
             steps: hyperx_alpha2_steps(),
-            ..Entry::new("HyperX Pulsefire Haste 2 Wireless", "mouse", HP, &[0x0f98, 0x0d97, 0x0ab5])
+            // a waking mouse can leave the first question unanswered (krisgfx9 #376)
+            fallback_steps: Some(hyperx_alpha2_steps()),
+            ..Entry::new("HyperX Pulsefire Haste 2 Wireless", "mouse", HP, &[0x0f98, 0x0ab5])
+        },
+        // On its cable (0d97) 52 01 answers 0 although the mouse is there (OpenMouse
+        // hyperx-pulsefire-haste-2-s.md, krisgfx9 #376), so only the battery is asked.
+        Entry {
+            wired: true,
+            channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
+            steps: hyperx_alpha2_steps().split_off(1),
+            ..Entry::new("HyperX Pulsefire Haste 2 Wireless (cable)", "mouse", HP, &[0x0d97])
         },
         // HyperX Pulsefire Dart (santeri3700's reverse engineering, from captures): the heartbeat 00 51,
         // answered 51 00 00 03 <percent> <charging 1 / full 2>. 16e1 is the dongle, 16e2 the cable.
         Entry {
             channel: Some(vec![Rule::page(0xff00), Rule::page(0xff13)]),
             steps: vec![Step::new(pad(&[0x00, 0x51], 65), |f, _, _| {
-                if f.len() < 6 || f[0] != 0x51 || f[4] < 1 || f[4] > 100 {
+                // 51 00 02 EC 05 comes while the dongle has no level: not 5 %
+                if f.len() < 6 || f[..4] != [0x51, 0, 0, 0x03] || f[4] < 1 || f[4] > 100 {
                     None
                 } else {
                     Some(Part::new(f[4], f[5] == 1))
@@ -676,7 +688,7 @@ pub(super) fn entries() -> Vec<Entry> {
             channel: Some(vec![Rule::page(0xff05)]),
             steps: vec![
                 vaxee_step(0x0b, |v| (1..=20).contains(&v).then(|| Part::level(v * 5))),
-                vaxee_step(0x10, |v| Some(Part::charging(v != 0))),
+                vaxee_step(0x10, |v| Some(Part::charging(v != 0))).optional(),
             ],
             ..Entry::new("VAXEE wireless", "mouse", 0x3057, &[0x1001, 0x1002, 0x2001, 0x2002])
         },
@@ -713,7 +725,7 @@ pub(super) fn entries() -> Vec<Entry> {
                     (1..=100).contains(&level).then(|| Part::new(level, f[11] & 0x80 != 0))
                 },
             )],
-            ..Entry::new("DARKRIM SHADOW", "mouse", 0x3654, &[0x6901])
+            ..Entry::new("DARKRIM SHADOW", "headset", 0x3654, &[0x6901])
         },
         // Ninjutso Sora V3 (OpenMouse's ninjutso codecs; HaloBattery: both links matched NinjaForce):
         // feature report 6, 16 bytes; 06 12 = level, 06 11 = charging; the value at byte 8.
@@ -778,22 +790,9 @@ pub(super) fn entries() -> Vec<Entry> {
         // level at 18, state at 19 (1 charging, 2 full). fuyue521 PollDeluxM800 checks the 0x20 echo.
         Entry {
             channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
-            steps: vec![Step {
-                request: Request::Dynamic(Box::new(|_| delux_request())),
-                via: Via::Feature,
-                report_id: 0x0c,
-                length: 33,
-                wait_ms: Some(50),
-                tries: Some(4),
-                parse: Box::new(|f, _, _| {
-                    if f.len() < 20 || f[0] != 0x0c || f[2] != 0x20 || f[18] < 1 || f[18] > 100 {
-                        None
-                    } else {
-                        Some(Part::new(f[18], f[19] == 1))
-                    }
-                }),
-                ..Step::default()
-            }],
+            steps: vec![delux_step()],
+            // the first answer can be empty until it is asked again (OpenMouse, M800Control)
+            fallback_steps: Some(vec![delux_step()]),
             ..Entry::new("Delux M800 Pro", "mouse", 0x248a, &[0x5b2f, 0x5b2e])
         },
         // Redragon M690 PRO receiver (OpenMouse redragon, verified on firmware 2.95/2.97; BrimDeck):
@@ -812,7 +811,8 @@ pub(super) fn entries() -> Vec<Entry> {
                     } else {
                         Some(OFFLINE)
                     }
-                }),
+                })
+                .with_wait(60),
                 m690_step(pad(&[0x05, 0x90], 8), redragon_power),
             ],
             ..Entry::new("Redragon M690 PRO", "mouse", 0x258a, &[0x002f])
@@ -820,19 +820,25 @@ pub(super) fn entries() -> Vec<Entry> {
         // Redragon M602-KS and other mice on the same SinoWealth receiver id (258a:002f, issue #271).
         // Redragon's own M602-KS software (Redragon_M602KS_Software.exe, Cfg.ini PID 002E / PID2 002F;
         // read 2026-12-05) asks only the status: SetFeature 05 90 00.. (8 bytes), 20 ms, GetFeature
-        // report 5. It never asks 05 80. Confirmed by its owner (issue #271, upgrade-electron 4b74364).
+        // report 5. It never asks 05 80. The level is confirmed by its owner (issue #271, upgrade-electron
+        // 4b74364); with the mouse off the receiver may go on giving the last one, but no scan shows that
+        // state yet.
         Entry {
             channel: Some(vec![Rule::page(0xff00).usage(0x01).interface(1)]),
             steps: vec![m690_step(pad(&[0x05, 0x90], 8), redragon_power)],
             ..Entry::new("Redragon M602-KS", "mouse", 0x258a, &[0x002f])
         },
+        // The answer has no command in it: a 16-bit level and the charging byte (19 00 00 = 25 %). 40 FF is
+        // a SteelSeries dongle without its mouse; anything else out of shape belongs to another question.
         Entry {
             channel: Some(vec![Rule::any().interface(3)]),
-            steps: vec![Step::new(vec![0x00, 0xaa, 0x01], |f, _, _| {
+            steps: vec![Step::new(vec![0x00, 0xaa, 0x01], |f, product_id, _| {
                 if f.len() < 3 {
                     None
-                } else if f[0] > 100 {
+                } else if f[0] > 100 || f[1] == 0xff {
                     Some(OFFLINE)
+                } else if f[0] == 0 || f[1] != 0 || (product_id == 0x1830 && f[2] > 1) {
+                    None
                 } else {
                     Some(Part::new(f[0], f[2] != 0))
                 }
@@ -841,7 +847,9 @@ pub(super) fn entries() -> Vec<Entry> {
         },
         Entry {
             channel: Some(vec![Rule::any().interface(3)]),
-            steps: vec![Step::new(vec![0x00, 0xd2], aerox_battery)],
+            steps: vec![Step::new(vec![0x00, 0xd2], aerox_mouse(0xd2))],
+            // asked again: with GG open one question can get lost
+            fallback_steps: Some(vec![Step::new(vec![0x00, 0xd2], aerox_mouse(0xd2))]),
             ..Entry::new(
                 "SteelSeries Aerox and Prime Wireless",
                 "mouse",
@@ -852,7 +860,8 @@ pub(super) fn entries() -> Vec<Entry> {
         Entry {
             wired: true,
             channel: Some(vec![Rule::any().interface(3)]),
-            steps: vec![Step::new(vec![0x00, 0x92], aerox_battery)],
+            steps: vec![Step::new(vec![0x00, 0x92], aerox_mouse(0x92))],
+            fallback_steps: Some(vec![Step::new(vec![0x00, 0x92], aerox_mouse(0x92))]),
             ..Entry::new(
                 "SteelSeries Aerox and Prime Wireless (cable)",
                 "mouse",
@@ -877,25 +886,21 @@ pub(super) fn entries() -> Vec<Entry> {
         // Fractal Design Scape headset on its dongle 36bc:0001 (issue #566), from Fractal's own Adjust Pro web
         // app (WebHID, classes BTDongle and Headset, read 2026-12-20): output report 2 = <device> <command> on
         // the FF00/0001 collection, answered on input report 2 as <device> <command> <status 0> <data>.
-        // 11 21 = the dongle's state (data[3] 1 = headset connected); F1 21 = the headset's state through the
-        // dongle, battery % at data[14]. Adjust Pro has no charging flag. Not confirmed on hardware yet.
+        // F1 21 = the headset's state through the dongle: battery % at data[14], 1 at data[18] while the
+        // headset is linked, 1 at data[22] on its cable. The dongle's own 11 21 "connected" byte flaps with
+        // the radio (scapectl, on hardware), so it isn't asked. Not confirmed on hardware here yet.
         // (upgrade-electron 98f7766)
         Entry {
             channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
-            steps: vec![
-                Step::new(vec![0x02, 0x11, 0x21], |f, _, _| {
-                    if f.len() < 5 || f[0] != 0x02 || f[1] != 0x11 || f[2] != 0x21 || f[3] != 0 {
-                        None
-                    } else if f[4] == 1 {
-                        Some(Part::empty())
-                    } else {
-                        Some(OFFLINE)
-                    }
-                }),
-                Step::new(vec![0x02, 0xf1, 0x21], |f, _, _| {
-                    (f.len() >= 16 && f[0] == 0x02 && f[1] == 0xf1 && f[2] == 0x21 && f[3] == 0 && f[15] <= 100).then(|| Part::level(f[15]))
-                }),
-            ],
+            steps: vec![Step::new(vec![0x02, 0xf1, 0x21], |f, _, _| {
+                if f.len() < 20 || f[..4] != [0x02, 0xf1, 0x21, 0] {
+                    return None;
+                }
+                if f[19] != 1 {
+                    return Some(OFFLINE); // off, out of range or on its stand
+                }
+                (1..=100).contains(&f[15]).then(|| Fields { capacity: Some(f[15]), charging: f.get(23).map(|&c| c == 1), ..Fields::default() }.into())
+            })],
             ..Entry::new("Fractal Design Scape", "headset", 0x36bc, &[0x0001])
         },
     ]);
@@ -922,7 +927,9 @@ fn finalmouse_battery(f: &[u8], _product_id: u16, reading: &Partial) -> Option<P
         0x24 if len >= 1 => (f[4] == 0).then_some(OFFLINE),
         0x25 if len >= 1 => Some(Fields::note("_charging", i64::from(f[4] == 1)).into()),
         0x26 if len >= 1 => {
-            if f[4] <= 100 {
+            if len >= 3 && f.get(4..7) == Some(&[0, 0, 0]) {
+                None // no level and no voltage: not read yet
+            } else if f[4] <= 100 {
                 Some(with_charging(Fields::level(f[4])).into())
             } else if len >= 3 && f.len() >= 7 {
                 from_mv(u16::from_le_bytes([f[5], f[6]]))
@@ -1054,7 +1061,7 @@ mod tests {
     }
 
     /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 108] = [
+    const NAMES: [&str; 109] = [
         "Poly BT600 (Voyager headsets)",
         "JBL Quantum 810, 910",
         "JBL Quantum 350, 360X Wireless",
@@ -1102,7 +1109,7 @@ mod tests {
         "ASUS ROG Keris II Origin (cable)",
         "ASUS ROG Keris Wireless AimPoint",
         "ASUS ROG Keris Wireless AimPoint (cable)",
-        "ASUS ASUS MD200",
+        "ASUS MD200",
         "ASUS ProArt MD301",
         "ASUS ProArt MD301 (cable)",
         "ASUS ROG Spatha X",
@@ -1117,6 +1124,7 @@ mod tests {
         "ASUS ROG Harpe II Ace (receiver)",
         "ASUS ROG Raikiri II",
         "HyperX Pulsefire Haste 2 Wireless",
+        "HyperX Pulsefire Haste 2 Wireless (cable)",
         "HyperX Pulsefire Dart",
         "MSI VERSA PRO Wireless",
         "NZXT Lift Elite Wireless",
@@ -1189,8 +1197,17 @@ mod tests {
                 assert_eq!(global.product_ids, e.product_ids);
             }
             // the YOGO 75 PRO's 64-byte frames (ATK HUB tries them when 32 gets no answer), the Finalmouse's
-            // VBAT ask (98f7766) and the YXT mice's second ask (ac4b0b5) are the only fallbacks here
-            let fallback = e.vendor_id == 0xb6a4 || ["ATK YOGO 75 PRO (dongle)", "Finalmouse UltralightX"].contains(&e.name.as_str());
+            // VBAT ask (98f7766) and a second ask of the YXT mice (ac4b0b5), the Haste 2, the Delux M800 and
+            // the Aerox mice (6a35aab) are the only fallbacks here
+            let twice = [
+                "ATK YOGO 75 PRO (dongle)",
+                "Finalmouse UltralightX",
+                "HyperX Pulsefire Haste 2 Wireless",
+                "Delux M800 Pro",
+                "SteelSeries Aerox and Prime Wireless",
+                "SteelSeries Aerox and Prime Wireless (cable)",
+            ];
+            let fallback = e.vendor_id == 0xb6a4 || twice.contains(&e.name.as_str());
             assert_eq!(e.fallback_steps.is_some(), fallback, "{}", e.name);
             assert!(!e.fallback_on_refusal && e.wake.is_none());
             assert!(!e.steps.is_empty());
@@ -1212,7 +1229,7 @@ mod tests {
         assert_eq!(req(&poly[1]).len(), 64);
         assert_eq!(req(&poly[2])[5], 0x20);
         assert_eq!(&req(&poly[3])[..11], &[0x07, 0x01, 0x01, 0x10, 0x06, 0x20, 0x00, 0x00, 0x02, 0x0a, 0x1a]);
-        // count 1 is too few steps; 2 of 3 rounds to 100, a level past the count clamps
+        // count 1 is too few steps; a level past the count is another answer
         let mut r = reply.clone();
         r[12] = 1;
         assert_eq!(p(&poly[3], &r), None);
@@ -1220,8 +1237,7 @@ mod tests {
         r[11] = 2;
         assert_eq!(p(&poly[3], &r), Some(Part::new(67, true)));
         r[11] = 9;
-        r[13] = 0;
-        assert_eq!(p(&poly[3], &r), Some(Part::new(100, false)));
+        assert_eq!(p(&poly[3], &r), None);
         assert_eq!(p(&poly[3], &reply[..13]), None);
 
         let quantum = &find(&all, 0x0ecb, 0x2069).steps;
@@ -1456,25 +1472,28 @@ mod tests {
         assert!(crate::unconfirmed::IDS.contains(&"361d:0100"));
     }
 
-    // test/check-1219 'Fractal Design Scape dongle 36bc:0001 (#566): 02 11 21 connected, 02 F1 21 battery at data[14]'
+    // test/check-1219 'Fractal Design Scape dongle 36bc:0001 (#566): 02 F1 21 battery at data[14], link at data[18], charging at data[22]'
     #[test]
-    fn fractal_design_scape_asks_the_dongle_then_the_headset() {
+    fn fractal_design_scape_asks_the_headset_through_the_dongle() {
         let dev = test_device(0x36bc, 0x0001, "", &[(0x000c, 1), (0xff13, 1), (0x000b, 5), (0xff00, 1)]);
         let e = crate::drivers::table::find(&dev).unwrap();
         assert_eq!((e.name.as_str(), e.kind), ("Fractal Design Scape", "headset"));
         assert_eq!(crate::drivers::detect(&dev).map(|d| d.id()), Some("tabled"));
-        let (s1, s2) = (&e.steps[0], &e.steps[1]);
-        assert_eq!(req(s1), [0x02, 0x11, 0x21]);
-        assert_eq!(p(s1, &[0x02, 0x11, 0x21, 0x00, 0x01, 0, 0, 0]), Some(Part::empty()));
-        assert_eq!(p(s1, &[0x02, 0x11, 0x21, 0x00, 0x00, 0, 0, 0]), Some(OFFLINE));
-        assert_eq!(p(s1, &[0x02, 0x11, 0x21, 0x01, 0x01]), None, "status not OK");
-        assert_eq!(req(s2), [0x02, 0xf1, 0x21]);
+        assert_eq!(e.steps.len(), 1, "the dongle's own 11 21 link byte flaps, so it is not asked");
+        let s = &e.steps[0];
+        assert_eq!(req(s), [0x02, 0xf1, 0x21]);
         let mut f = vec![0u8; 64];
         f[..3].copy_from_slice(&[0x02, 0xf1, 0x21]);
-        f[15] = 100;
-        assert_eq!(p(s2, &f), Some(Part::level(100)));
+        assert_eq!(p(s, &f), Some(OFFLINE), "not linked");
+        (f[15], f[19]) = (100, 1);
+        assert_eq!(p(s, &f), Some(Part::new(100, false)));
+        assert_eq!(p(s, &f[..20]), Some(Part::level(100)), "no charging byte");
+        f[23] = 1;
+        assert_eq!(p(s, &f), Some(Part::new(100, true)));
         f[15] = 0xff;
-        assert_eq!(p(s2, &f), None);
+        assert_eq!(p(s, &f), None);
+        f[3] = 1;
+        assert_eq!(p(s, &f), None, "status not OK");
         assert!(crate::unconfirmed::IDS.contains(&"36bc:0001"));
     }
 
@@ -1558,6 +1577,16 @@ mod tests {
         d_reply[18] = 70;
         d_reply[19] = 1;
         assert_eq!(p(delux, &d_reply), Some(Part::new(70, true)));
+        // test/states-1223.test.js 'Delux M800: the 100 % it says on the charger does not replace the
+        // level' (the remembered level is one for the app, so only this test reads it)
+        let at = |level: u8, state: u8| {
+            let mut f = d_reply.clone();
+            (f[18], f[19]) = (level, state);
+            f
+        };
+        assert_eq!(p(delux, &at(53, 0)), Some(Part::new(53, false)));
+        assert_eq!(p(delux, &at(100, 1)), Some(Part::new(53, true)));
+        assert_eq!(p(delux, &at(100, 2)), Some(Part::new(100, false)));
         d_reply[2] = 0x21; // fuyue521 PollDeluxM800 checks the 0x20 echo
         assert_eq!(p(delux, &d_reply), None);
         let m690 = &find_named(&all, 0x258a, 0x002f, "M690-PRO").steps;

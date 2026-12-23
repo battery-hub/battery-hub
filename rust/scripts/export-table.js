@@ -42,6 +42,7 @@ const step = (s) => ({
   wait: s.wait ?? 50,
   tries: s.tries || 4,
   timeout: s.timeoutMs || 1500,
+  optional: !!s.optional,
 });
 
 const out = DEVICES.map((e) => ({

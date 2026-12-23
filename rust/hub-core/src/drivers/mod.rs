@@ -154,6 +154,9 @@ pub fn by_id(id: &str) -> &'static dyn Driver {
 }
 
 #[cfg(test)]
+mod states_1223;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

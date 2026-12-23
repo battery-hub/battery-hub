@@ -230,6 +230,9 @@ pub struct Step {
     pub tries: Option<u32>,
     /// `timeoutMs` (default 1500).
     pub timeout_ms: Option<u64>,
+    /// `optional: true`: the step may stay unanswered or be refused; what the other steps read still
+    /// counts.
+    pub optional: bool,
 }
 
 impl Default for Step {
@@ -247,6 +250,7 @@ impl Default for Step {
             wait_ms: None,
             tries: None,
             timeout_ms: None,
+            optional: false,
         }
     }
 }
@@ -265,6 +269,7 @@ impl Step {
             wait_ms: None,
             tries: None,
             timeout_ms: None,
+            optional: false,
         }
     }
 
@@ -324,6 +329,12 @@ impl Step {
     /// Sets `timeoutMs`.
     pub fn with_timeout(mut self, timeout_ms: u64) -> Self {
         self.timeout_ms = Some(timeout_ms);
+        self
+    }
+
+    /// `optional: true`.
+    pub fn optional(mut self) -> Self {
+        self.optional = true;
         self
     }
 
@@ -546,6 +557,7 @@ mod tests {
             json!({
                 "via": via, "request": request, "noReply": s.no_reply, "reportId": s.report_id, "reportIds": s.report_ids, "length": s.length,
                 "wait": s.wait_ms.unwrap_or(50), "tries": s.tries.filter(|t| *t != 0).unwrap_or(4), "timeout": s.timeout_ms.filter(|t| *t != 0).unwrap_or(1500),
+                "optional": s.optional,
             })
         };
         steps.iter().map(one).collect()

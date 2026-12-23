@@ -12,21 +12,10 @@ fn cloud_flight_step() -> Step {
             return None;
         }
         let mv = (u32::from(f[3]) << 8) | u32::from(f[4]);
-        Some(Fields::new(from_voltage(f64::from(mv), &CLOUD_FLIGHT_CURVE), mv > CLOUD_FLIGHT_CHARGING_MV).with_voltage(mv).into())
-    })
-}
-
-/// HyperX Cloud III and Cloud II Core: 66 89, 52 bytes; the reply echoes 66 89, level at byte 4
-/// (above 100 = off).
-fn cloud3_step() -> Step {
-    Step::new(pad(&[0x66, 0x89], 52), |f: &[u8], _: u16, _: &Partial| {
-        if f.len() < 5 || f[0] != 0x66 || f[1] != 0x89 {
-            None
-        } else if f[4] > 100 {
-            Some(OFFLINE)
-        } else {
-            Some(Part::level(f[4]))
+        if mv < 3000 {
+            return None; // no live cell: another message, or no headset behind the dongle
         }
+        Some(Fields::new(from_voltage(f64::from(mv), &CLOUD_FLIGHT_CURVE), mv > CLOUD_FLIGHT_CHARGING_MV).with_voltage(mv).into())
     })
 }
 
@@ -64,7 +53,7 @@ pub(super) fn entries() -> Vec<Entry> {
         Entry {
             channel: Some(vec![Rule::page(0xff43).usage(0x0202).interface(3)]),
             steps: vec![Step::new(vec![0x06, 0x12], |f, _, _| {
-                if f.len() < 4 {
+                if f.len() < 4 || f[0] != 0x06 || f[1] != 0x12 {
                     None
                 } else if f[2] == 0x01 {
                     Some(OFFLINE)
@@ -76,15 +65,37 @@ pub(super) fn entries() -> Vec<Entry> {
         },
         Entry {
             channel: Some(vec![Rule::page(0xff43).usage(0x0202).interface(5)]),
-            steps: vec![Step::new(vec![0x06, 0x18], |f, _, _| (f.len() >= 3).then(|| Part::level(clamp_percent(f[2].into()))))],
-            ..Entry::new("SteelSeries Arctis 7", "headset", STEELSERIES, &[0x1252, 0x1260, 0x1280, 0x12ad])
+            steps: vec![arctis7_level()],
+            ..Entry::new("SteelSeries Arctis 7", "headset", STEELSERIES, &[0x1252, 0x1260, 0x1280])
+        },
+        // The 2018 dongle keeps the last level while the headset is off, so the link is asked first:
+        // 06 14 -> 06 14 03 = linked (Linux hid-steelseries, HaloBattery). A dongle that doesn't answer it
+        // is read as before.
+        Entry {
+            family: Some("SteelSeries Arctis 7".into()),
+            channel: Some(vec![Rule::page(0xff43).usage(0x0202).interface(5)]),
+            steps: vec![
+                Step::new(vec![0x06, 0x14], |f, _, _| {
+                    if f.len() < 3 || f[0] != 0x06 || f[1] != 0x14 {
+                        None
+                    } else if f[2] == 0x03 {
+                        Some(Part::empty())
+                    } else {
+                        Some(OFFLINE)
+                    }
+                })
+                .with_timeout(600)
+                .optional(),
+                arctis7_level(),
+            ],
+            ..Entry::new("SteelSeries Arctis 7 (2018)", "headset", STEELSERIES, &[0x12ad])
         },
         Entry {
             channel: Some(vec![NOVA_CHANNEL]),
             steps: vec![Step::new(STATUS_REQUEST.to_vec(), |f, _, _| {
-                if f.len() < 4 {
+                if f.len() < 4 || f[0] != 0xb0 {
                     None
-                } else if f[1] == 0x01 {
+                } else if f[1] == 0x01 || f[1] == 0x02 {
                     Some(OFFLINE)
                 } else {
                     Some(Part::new(scale(f[2].into(), 0.0, 4.0), f[3] == 0x01))
@@ -94,8 +105,14 @@ pub(super) fn entries() -> Vec<Entry> {
         },
         Entry {
             channel: Some(vec![Rule::any().interface(0)]),
+            // AA 01 = linked. 55 is no status and 03 the last one kept, both with the headset off
+            // (Linux hid-steelseries, Arctis-Sound-Manager arctis_9.yaml).
             steps: vec![Step::new(vec![0x00, 0x20], |f, _, _| {
                 if f.len() < 5 {
+                    None
+                } else if f[0] == 0x55 || f[0] == 0x03 || (f[0] == 0xaa && f[1] != 0x01) {
+                    Some(OFFLINE)
+                } else if f[0] != 0xaa {
                     None
                 } else if f[4] == 0xff {
                     Some(OFFLINE)
@@ -135,7 +152,7 @@ pub(super) fn entries() -> Vec<Entry> {
                     None
                 } else if f[15] == 0x01 {
                     Some(OFFLINE)
-                } else if f[6] > 8 {
+                } else if f[6] > 8 || (f[6] == 0 && f[15] == 0) {
                     None
                 } else {
                     Some(Part::new(scale(f[6].into(), 0.0, 8.0), f[15] == 0x02))
@@ -178,18 +195,31 @@ pub(super) fn entries() -> Vec<Entry> {
         // HeadsetControl PR #519); 0b92 is only in HyperHeadset's list.
         Entry {
             channel: Some(vec![Rule::page(0xff13).usage(0x01)]),
-            steps: vec![Step::new(
-                pad(&[0x06, 0x00, 0x02, 0x00, 0x9a, 0x00, 0x00, 0x68, 0x4a, 0x8e, 0x0a, 0x00, 0x00, 0x00, 0xbb, 0x02], 62),
-                |f, _, _| {
-                    if f.len() < 8 || f[0] == 0x0a || f[2] != 0xbb || f[3] != 0x02 {
-                        None
-                    } else if f[7] == 0 || f[7] > 100 {
-                        Some(OFFLINE)
-                    } else {
-                        Some(Part::level(f[7]))
-                    }
-                },
-            )],
+            steps: vec![
+                Step::new(
+                    pad(&[0x06, 0x00, 0x02, 0x00, 0x9a, 0x00, 0x00, 0x68, 0x4a, 0x8e, 0x0a, 0x00, 0x00, 0x00, 0xbb, 0x02], 62),
+                    |f, _, _| {
+                        if f.len() < 8 || f[0] == 0x0a || f[2] != 0xbb || f[3] != 0x02 {
+                            None
+                        } else if f[7] == 0 || f[7] > 100 {
+                            Some(OFFLINE)
+                        } else {
+                            Some(Part::level(f[7]))
+                        }
+                    },
+                ),
+                Step::new(
+                    pad(&[0x06, 0x00, 0x02, 0x00, 0x9a, 0x00, 0x00, 0x68, 0x4a, 0x8e, 0x0a, 0x00, 0x00, 0x00, 0xbb, 0x03], 62),
+                    |f, _, _| {
+                        if f.len() < 5 || f[0] == 0x0a || f[2] != 0xbb || f[3] != 0x03 {
+                            return None;
+                        }
+                        hyperx_charging(f[4])
+                    },
+                )
+                .with_timeout(400)
+                .optional(),
+            ],
             ..Entry::new("HyperX Cloud Flight S", "headset", KINGSTON, &[0x16ea, 0x16eb, 0x1718, 0x0b92])
         },
         // From auto94's HyperX-Cloud-2-Battery-Monitor (MainForm.cpp, tested on the Core on Windows):
@@ -198,33 +228,44 @@ pub(super) fn entries() -> Vec<Entry> {
         // 0fcc: other receiver (HaloBattery, HyperBatteryMonitor).
         Entry {
             channel: Some(vec![Rule::page(0xff13).usage(0x01)]),
-            steps: vec![cloud3_step()],
+            steps: hyperx_cloud3_steps(),
             ..Entry::new("HyperX Cloud III Wireless", "headset", HP, &[0x05b7, 0x0c9d, 0x0fcc])
         },
         // 0795 is the id it has while charging (HaloBattery #155, answers too); 069f is only in HyperHeadset.
         Entry {
-            steps: vec![cloud3_step()],
+            steps: hyperx_cloud3_steps(),
             ..Entry::new("HyperX Cloud II Core Wireless", "headset", HP, &[0x0995, 0x0795, 0x069f])
         },
         // Same project: 0c 02 03 01 00 06 on collection 0x01C0/0x0001, level at byte 6, 0xff while off
         // (issue #33). 02cc: HaloBattery #106, 89 % = NGENUITY.
         Entry {
             channel: Some(vec![Rule::page(0x01c0).usage(0x01)]),
-            steps: vec![Step::new(pad(&[0x0c, 0x02, 0x03, 0x01, 0x00, 0x06], 52), |f, _, _| {
-                if f.len() < 7 || f[0] != 0x0c || f[5] != 0x06 {
-                    None
-                } else if f[6] > 100 {
-                    Some(OFFLINE)
-                } else {
-                    Some(Part::level(f[6]))
-                }
-            })],
+            steps: vec![
+                // a level of 0 with nothing behind it is our own question handed back
+                Step::new(pad(&[0x0c, 0x02, 0x03, 0x01, 0x00, 0x06], 52), |f, _, _| {
+                    if f.len() < 7 || f[0] != 0x0c || f[5] != 0x06 || f[6..].iter().take(3).all(|&b| b == 0) {
+                        None
+                    } else if f[6] > 100 {
+                        Some(OFFLINE)
+                    } else {
+                        Some(Part::level(f[6]))
+                    }
+                }),
+                Step::new(pad(&[0x0c, 0x02, 0x03, 0x01, 0x00, 0x48], 52), |f, _, _| {
+                    if f.len() < 7 || f[0] != 0x0c || f[5] != 0x48 {
+                        return None;
+                    }
+                    hyperx_charging(f[6])
+                })
+                .with_timeout(400)
+                .optional(),
+            ],
             ..Entry::new("HyperX Cloud III S Wireless", "headset", HP, &[0x06be, 0x02cc])
         },
         Entry {
             channel: Some(vec![Rule::page(0xff90).usage(0x0303).interface(0)]),
             steps: vec![
-                cloud2_step(0x02, |f| Some(Part::level(clamp_percent(f[7].into()))), 52),
+                cloud2_step(0x02, cloud2_level, 52),
                 cloud2_step(0x03, |f| Some(Part::charging(f[4] == 1)), 52),
             ],
             ..Entry::new("HyperX Cloud II Wireless", "headset", HP, &[0x0696])
@@ -238,7 +279,7 @@ pub(super) fn entries() -> Vec<Entry> {
         Entry {
             channel: Some(vec![Rule::page(0xff90).usage(0x0303)]),
             steps: vec![
-                cloud2_step(0x02, |f| Some(Part::level(clamp_percent(f[7].into()))), 20),
+                cloud2_step(0x02, cloud2_level, 20),
                 cloud2_step(0x03, |f| Some(Part::charging(f[4] == 1)), 20),
             ],
             ..Entry::new("HyperX Cloud II Wireless (HP)", "headset", HP, &[0x018b])
@@ -270,7 +311,7 @@ pub(super) fn entries() -> Vec<Entry> {
         Entry {
             channel: Some(vec![Rule::page(0xff90).usage(0x0303)]),
             steps: vec![
-                cloud2_step(0x02, |f| Some(Part::level(clamp_percent(f[7].into()))), 20),
+                cloud2_step(0x02, cloud2_level, 20),
                 cloud2_step(0x03, |f| Some(Part::charging(f[4] == 1)), 20),
             ],
             ..Entry::new("HyperX Cloud Stinger 2 Wireless", "headset", HP, &[0x0d93])
@@ -351,7 +392,7 @@ pub(super) fn entries() -> Vec<Entry> {
             family: Some("Corsair wireless mice".into()),
             wired: true,
             channel: Some(vec![Rule::page(0xff42).usage(0x01)]),
-            steps: vec![Step::new(pad(&[0x00, 0x00, 0x01, 0x01, 0x02, 0x0f], 65), slipstream_v2(0x00))],
+            steps: vec![Step::new(pad(&[0x00, 0x00, 0x01, 0x01, 0x02, 0x0f], 65), slipstream_v2(0x00, bragi_battery))],
             ..Entry::new("Corsair NIGHTSWORD v2 (cable)", "mouse", 0x1b1c, &[0x2b1c])
         },
         // Corsair wireless keyboards on their cable (OpenLinkHub k70coretklWU, k100airWU, k70pmWU and
@@ -491,10 +532,11 @@ pub(super) fn entries() -> Vec<Entry> {
         Entry {
             channel: Some(vec![Rule::page(0xff32)]),
             steps: vec![Step::new(pad(&[0x02, 0x0c, 0x03, 0x00, 0x06, 0x0c], 64), |f, _, _| {
-                if f.len() < 9 || f[0] != 0x02 || f[1] != 0x0c || f[4] != 0x06 {
+                // length 3 is our own question handed back
+                if f.len() < 9 || f[0] != 0x02 || f[1] != 0x0c || f[2] <= 3 || f[4] != 0x06 || f[6] > 100 {
                     None
                 } else {
-                    Some(Part::new(clamp_percent(f[6].into()), f[8] != 0))
+                    Some(Part::new(f[6], f[8] != 0))
                 }
             })],
             ..Entry::new("Astro A50 Gen 5", "headset", LOGITECH, &[0x0b1c])
@@ -634,9 +676,9 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_of_its_ids() {
         let mine = entries();
-        assert_eq!(mine.len(), 36);
+        assert_eq!(mine.len(), 37);
         assert_eq!(mine[0].name, "SteelSeries Arctis 1");
-        assert_eq!(mine[35].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
+        assert_eq!(mine[36].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
         for e in &mine {
             assert!(!e.steps.is_empty() && !e.kind.is_empty(), "{}", e.name);
             for s in e.steps.iter().chain(e.fallback_steps.iter().flatten()) {
@@ -673,23 +715,23 @@ mod tests {
         assert_eq!(entry(0x1038, 0x12b3).channel.as_ref().unwrap()[0].interface, Some(3));
         let a7 = &entry(0x1038, 0x1252).steps[0];
         assert_eq!(req(a7), vec![0x06, 0x18]);
-        assert_eq!(parse(a7, &[0, 0, 150]), Some(Part::level(100)));
-        assert_eq!(parse(a7, &[0, 0]), None);
+        assert_eq!(parse(a7, &[0x06, 0x18, 150]), Some(Part::level(100)));
+        assert_eq!(parse(a7, &[0x06, 0x18]), None);
         let plus = &entry(0x1038, 0x220e).steps[0];
         assert_eq!(req(plus), vec![0x00, 0xb0]);
-        assert_eq!(parse(plus, &frame(&[0, 0, 3, 1])), Some(Part::new(75, true)));
-        assert_eq!(parse(plus, &frame(&[0, 0, 2, 0])), Some(Part::new(50, false)));
-        assert!(offline(parse(plus, &frame(&[0, 1, 3, 1]))));
+        assert_eq!(parse(plus, &frame(&[0xb0, 3, 3, 1])), Some(Part::new(75, true)));
+        assert_eq!(parse(plus, &frame(&[0xb0, 3, 2, 0])), Some(Part::new(50, false)));
+        assert!(offline(parse(plus, &frame(&[0xb0, 1, 3, 1]))));
     }
 
     // protocols.test.js 'Arctis Nova 7 reads levels and percent by model, and knows when the headset is off'
     #[test]
     fn arctis_nova_7_reads_levels_and_percent_by_model() {
         let p = &entry(0x1038, 0x2202).steps[0].parse;
-        assert_eq!(p(&frame(&[0, 0, 3, 3]), 0x2202, &none()), Some(Part::new(75, false)));
-        assert_eq!(p(&frame(&[0, 0, 0x64, 1]), 0x227e, &none()), Some(Part::new(100, true)));
-        assert_eq!(p(&frame(&[0, 0, 41, 3]), 0x227e, &none()), Some(Part::new(41, false)));
-        assert!(offline(p(&frame(&[0, 0, 0, 0]), 0x2202, &none())));
+        assert_eq!(p(&frame(&[0xb0, 3, 3, 3]), 0x2202, &none()), Some(Part::new(75, false)));
+        assert_eq!(p(&frame(&[0xb0, 3, 0x64, 1]), 0x227e, &none()), Some(Part::new(100, true)));
+        assert_eq!(p(&frame(&[0xb0, 3, 41, 3]), 0x227e, &none()), Some(Part::new(41, false)));
+        assert!(offline(p(&frame(&[0xb0, 0, 0, 0]), 0x2202, &none())));
     }
 
     // protocols.test.js 'Arctis 9 maps its raw range onto a percentage'
@@ -697,10 +739,10 @@ mod tests {
     fn arctis_9_maps_its_raw_range_onto_a_percentage() {
         let s = &entry(0x1038, 0x12c2).steps[0];
         assert_eq!(req(s), vec![0x00, 0x20]);
-        assert_eq!(parse(s, &frame(&[0, 0, 0, 0x64, 0])), Some(Part::new(0, false)));
-        assert_eq!(parse(s, &frame(&[0, 0, 0, 0x9a, 1])), Some(Part::new(100, true)));
-        assert_eq!(parse(s, &frame(&[0, 0, 0, 0x7f, 1])).unwrap().fields().unwrap().charging, Some(true));
-        assert!(offline(parse(s, &frame(&[0, 0, 0, 0x7f, 0xff]))));
+        assert_eq!(parse(s, &frame(&[0xaa, 1, 0, 0x64, 0])), Some(Part::new(0, false)));
+        assert_eq!(parse(s, &frame(&[0xaa, 1, 0, 0x9a, 1])), Some(Part::new(100, true)));
+        assert_eq!(parse(s, &frame(&[0xaa, 1, 0, 0x7f, 1])).unwrap().fields().unwrap().charging, Some(true));
+        assert!(offline(parse(s, &frame(&[0xaa, 1, 0, 0x7f, 0xff]))));
     }
 
     // headsets-2026-11-27.test.js 'HyperX, Corsair and SteelSeries ids join their families'
@@ -993,10 +1035,10 @@ mod tests {
     fn astro_a50_gen_5_matches_on_the_command() {
         let s = &entry(0x046d, 0x0b1c).steps[0];
         assert_eq!(req(s), pad(&[0x02, 0x0c, 0x03, 0x00, 0x06, 0x0c], 64));
-        assert_eq!(parse(s, &frame(&[0x02, 0x0c, 0x03, 0x00, 0x06, 0x0c, 88, 0, 1])), Some(Part::new(88, true)));
-        assert_eq!(parse(s, &frame(&[0x02, 0x0c, 0x03, 0x00, 0x06, 0x0c, 88, 0, 0])), Some(Part::new(88, false)));
-        assert_eq!(parse(s, &frame(&[0x02, 0x0c, 0x03, 0x00, 0x07, 0x0c, 88, 0, 1])), None);
-        assert_eq!(parse(s, &[0x02, 0x0c, 0x03, 0x00, 0x06, 0x0c, 88, 0]), None);
+        assert_eq!(parse(s, &frame(&[0x02, 0x0c, 0x06, 0x00, 0x06, 0x0c, 88, 0, 1])), Some(Part::new(88, true)));
+        assert_eq!(parse(s, &frame(&[0x02, 0x0c, 0x06, 0x00, 0x06, 0x0c, 88, 0, 0])), Some(Part::new(88, false)));
+        assert_eq!(parse(s, &frame(&[0x02, 0x0c, 0x06, 0x00, 0x07, 0x0c, 88, 0, 1])), None);
+        assert_eq!(parse(s, &[0x02, 0x0c, 0x06, 0x00, 0x06, 0x0c, 88, 0]), None);
     }
 
     // protocols.test.js 'MCHOSE 2.4G keyboards read the func config block (command 5), on the

@@ -160,10 +160,10 @@ fn bytech_87_level(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Par
 }
 
 /// GET_DEVICE_INFO 55 10 reply, first packet (address 0): level info[17] (byte 25), charging
-/// info[18] == 1 (byte 26). AULA MINI60 HE and the SONiX 0c45:fefc receiver.
+/// info[18] (byte 26) 1 or 2. AULA MINI60 HE and the SONiX 0c45:fefc receiver.
 fn device_info_first(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     (f.len() > 26 && f[0] == 0x55 && f[1] == 0x10 && f[3] == 0 && f[4] == 0 && (1..=100).contains(&f[25]))
-        .then(|| Part::new(f[25], f[26] == 1))
+        .then(|| Part::new(f[25], f[26] == 1 || f[26] == 2))
 }
 
 /// JS `SONIX_INFO_STEPS`: AJAZZ's GET_DEVICE_INFO on SONiX 2.4G receivers (ajazz.driveall.cn and its
@@ -298,7 +298,7 @@ pub(super) fn entries() -> Vec<Entry> {
             })],
             ..Entry::new("MSI VERSA 300 Elite Wireless", "mouse", 0x0db0, &[0x9e22])
         },
-        // Waizowl OGM 8K receiver (issue #169): the Nordic framing of Darmoshark's N5, whose frames all
+        // Waizowl OGM 8K receiver (issue #169): the Nordic framing of Darmoshark's N5, whose requests
         // sum to 0xA1; the frame the scan caught, 1f 00 81 01, does too. 41 00 81 01 asks for the base
         // info; the level is at byte 6, or at 11 when bytes 6-7 are 15 19.
         // 1915:0723 is the Darmoshark N5 receiver, the same frames (HaloBattery #430, 63 %).
@@ -370,7 +370,7 @@ pub(super) fn entries() -> Vec<Entry> {
                     return None;
                 }
                 let level = f[o + 25];
-                (1..=100).contains(&level).then(|| Part::new(level, f[o + 26] == 0x01))
+                (1..=100).contains(&level).then(|| Part::new(level, f[o + 26] == 0x01 || f[o + 26] == 0x02))
             })]),
             ..Entry::new("GANSS GS3104T-PRO (2.4G dongle)", "keyboard", 0x05ac, &[0x024f])
         },
@@ -881,7 +881,9 @@ mod tests {
         g[26] = 1;
         assert_eq!((fallback.parse)(&g, 0x024f, &p()), Some(Part::new(60, true)));
         g[26] = 2;
-        assert_eq!((fallback.parse)(&g, 0x024f, &p()), Some(Part::new(60, false)), "charging only on 1");
+        assert_eq!((fallback.parse)(&g, 0x024f, &p()), Some(Part::new(60, true)));
+        g[26] = 0;
+        assert_eq!((fallback.parse)(&g, 0x024f, &p()), Some(Part::new(60, false)));
         assert_eq!((fallback.parse)(&[0x55, 0, 0, 0], 0x024f, &p()), None);
     }
 
@@ -999,7 +1001,8 @@ mod tests {
         reply[63] = 0xa1u8.wrapping_sub(reply[..63].iter().fold(0u8, |a, b| a.wrapping_add(*b)));
         assert_eq!((ogm.parse)(&reply, 0x0728, &p()), Some(Part::level(40)), "15 19: the level at byte 11");
         reply[63] = reply[63].wrapping_add(1);
-        assert_eq!((ogm.parse)(&reply, 0x0728, &p()), None);
+        // an answer's bytes needn't add up (HaloBattery PR #613)
+        assert_eq!((ogm.parse)(&reply, 0x0728, &p()), Some(Part::level(40)));
         // test/mice-2026-11-27: the Darmoshark N5 receiver shares the entry
         assert_eq!(get(0x1915, 0x0723, "").name, "Waizowl OGM 8K");
 

@@ -154,7 +154,7 @@
 //! **Tests.** Port the JS vectors as `(step.parse)(&frame, product_id, &Partial::default())` and
 //! `step.request.build(&Partial::default())`; `find_in(&entries, &device)` finds within your run.
 
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI16, AtomicU32, AtomicU8, Ordering};
 
 use super::{Entry, Fields, Part, Partial, Request, Rule, Step, UsageRule, Via, Wake};
 pub use crate::drivers::exchange::{clamp_percent, from_voltage, js_round, pad, scale};
@@ -285,24 +285,27 @@ pub const NOVA_CHANNEL: Rule = Rule { usage_page: Some(0xffc0), usage: UsageRule
 /// Nova 7 models that report the level as 0-4 steps instead of percent.
 pub const NOVA_DISCRETE_LEVELS: [u16; 6] = [0x2202, 0x2206, 0x220a, 0x223a, 0x227a, 0x22a4];
 
-/// Nova 3P, Nova 5: byte 1 = link (02 = off), 3 = percent, 4 = charging.
+/// Nova 3P, Nova 5: byte 1 = link (3 = the headset is on), 3 = percent, 4 = charging.
+///
+/// The dongles also push messages of their own (B9 link, BB, B7) on some models, so an answer must
+/// repeat its question. With the headset off the dongle repeats the last level.
 pub fn nova_wireless(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
-    if f.len() < 5 {
+    if f.len() < 5 || f[0] != 0xb0 {
         return None;
     }
-    if f[1] == 0x02 {
+    if f[1] != 0x03 {
         return Some(OFFLINE);
     }
     Some(Part::new(clamp_percent(f[3].into()), f[4] == 0x01))
 }
 
 /// Nova 7: byte 2 the level (0-4 steps on [`NOVA_DISCRETE_LEVELS`], else percent), byte 3 the
-/// state (0 off, 1 or 2 charging).
+/// state (0 off, 1 or 2 charging). The link byte 1 says 1 or 2 with the headset off.
 pub fn nova7(f: &[u8], product_id: u16, _reading: &Partial) -> Option<Part> {
-    if f.len() < 4 {
+    if f.len() < 4 || f[0] != 0xb0 {
         return None;
     }
-    if f[3] == 0x00 {
+    if f[1] == 0x01 || f[1] == 0x02 || f[3] == 0x00 {
         return Some(OFFLINE);
     }
     let capacity = if NOVA_DISCRETE_LEVELS.contains(&product_id) {
@@ -311,6 +314,19 @@ pub fn nova7(f: &[u8], product_id: u16, _reading: &Partial) -> Option<Part> {
         clamp_percent(f[2].into())
     };
     Some(Part::new(capacity, f[3] == 0x01 || f[3] == 0x02))
+}
+
+/// table.js `arctis7Level`: 06 18, the level at byte 2; 0 = the headset is off.
+pub fn arctis7_level() -> Step {
+    Step::new(vec![0x06, 0x18], |f, _, _| {
+        if f.len() < 3 || f[0] != 0x06 || f[1] != 0x18 {
+            None
+        } else if f[2] == 0 {
+            Some(OFFLINE)
+        } else {
+            Some(Part::level(clamp_percent(f[2].into())))
+        }
+    })
 }
 
 // ---- Logitech headsets: HID++ long report asking for the battery voltage ----
@@ -362,7 +378,7 @@ pub const PRO_X_WIRELESS_CURVE: [(f64, f64); 21] = [(4102.0, 100.0), (4046.0, 95
 pub fn hidpp_voltage_step(command: [u8; 2], points: &[(f64, f64)]) -> Step {
     let points = points.to_vec();
     Step::new(pad(&[0x11, 0xff, command[0], command[1]], 20), move |f, _, _| {
-        if f.len() < 7 || f[0] != 0x11 || points.is_empty() {
+        if f.len() < 7 || (f[0] != 0x11 && f[0] != 0x10) || points.is_empty() {
             return None;
         }
         if f[2] == 0xff {
@@ -386,6 +402,51 @@ pub const KINGSTON: u16 = 0x0951;
 /// The Cloud Flight reports more than this while it charges.
 pub const CLOUD_FLIGHT_CHARGING_MV: u32 = 0x100b;
 pub const CLOUD_FLIGHT_CURVE: [(f64, f64); 6] = [(3975.0, 100.0), (3900.0, 80.0), (3800.0, 50.0), (3700.0, 25.0), (3648.0, 8.0), (0.0, 0.0)];
+
+/// table.js `hyperxCharging`: the charging answers of HyperX's dongles, 1 charging, 2 full. A 0 looks
+/// the same as our own question handed back, so it isn't taken for an answer and charging stays unknown.
+pub fn hyperx_charging(state: u8) -> Option<Part> {
+    match state {
+        1 => Some(Part::charging(true)),
+        2 => Some(Part::charging(false)),
+        _ => None,
+    }
+}
+
+/// table.js `hyperxCloud3Steps`, the Cloud III and Cloud II Core: 66 89 gives <mV hi> <mV lo> <level>
+/// at bytes 2-4 (above 100 = off). While the headset is asleep or off the dongle answers 66 89 00 00 00
+/// (issue #601), and it can send the same frame before the real answer, so it is skipped: with nothing
+/// after it the headset isn't answering. 66 8A asks for charging.
+pub fn hyperx_cloud3_steps() -> Vec<Step> {
+    vec![
+        Step::new(pad(&[0x66, 0x89], 52), |f, _, _| {
+            if f.len() < 5 || f[0] != 0x66 || f[1] != 0x89 || f[2..5] == [0, 0, 0] {
+                None
+            } else if f[4] > 100 {
+                Some(OFFLINE)
+            } else {
+                Some(Part::level(f[4]))
+            }
+        }),
+        Step::new(pad(&[0x66, 0x8a], 52), |f, _, _| {
+            if f.len() < 3 || f[0] != 0x66 || (f[1] != 0x8a && f[1] != 0x0c) {
+                return None;
+            }
+            hyperx_charging(f[2])
+        })
+        .with_timeout(400)
+        .optional(),
+    ]
+}
+
+/// table.js `cloud2Level`: the Cloud II's level answer has the cell's millivolts at bytes 5-6; all zero
+/// is no reading.
+pub fn cloud2_level(f: &[u8]) -> Option<Part> {
+    if f.len() < 8 || f[5..8] == [0, 0, 0] || f[7] > 100 {
+        return None;
+    }
+    Some(Part::level(f[7]))
+}
 
 /// The Cloud II Wireless request 06 FF BB <command> 00, padded to `length` (JS default 52; the
 /// Cloud Stinger 2 Wireless takes 20). The reply echoes 06 FF BB <command>; `parse` gets the frame.
@@ -437,9 +498,9 @@ pub fn bragi_step(prefix: &[u8], target: u8, property: u8, parse: impl Fn(u16) -
 }
 
 /// The battery is property 0x0f, in tenths of a percent. The reply doesn't repeat the property, so
-/// a value outside 1-1000 (another program's answer) is skipped, as HeadsetControl does.
+/// a value outside 10-1000 (another program's answer, e.g. a charging state) is skipped.
 pub fn bragi_battery(value: u16) -> Option<Part> {
-    (1..=1000).contains(&value).then(|| Part::level(clamp_percent(js_round(f64::from(value) / 10.0) as i64)))
+    (10..=1000).contains(&value).then(|| Part::level(clamp_percent(js_round(f64::from(value) / 10.0) as i64)))
 }
 
 /// OpenLinkHub's framing for Corsair mouse and keyboard dongles and for those devices on their
@@ -492,6 +553,23 @@ pub fn aerox_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<P
     Some(Part::new(level as u8, f[1] & 0x80 != 0))
 }
 
+/// table.js `aeroxMouse`: a mouse's answer repeats its command `echo`; 40 FF is the dongle saying the
+/// mouse is away (rivalcfg #187). The rest is SteelSeries GG's own traffic on the same channel: 61 ..
+/// and AA .. answers, <command> 00 acks (steel-mouse issue 23, OpenMouse docs/steelseries-testing.md).
+pub fn aerox_mouse(echo: u8) -> impl Fn(&[u8], u16, &Partial) -> Option<Part> + Send + Sync + 'static {
+    move |f: &[u8], product_id: u16, reading: &Partial| {
+        if f.len() < 2 {
+            None
+        } else if f[0] == 0x40 && f[1] == 0xff {
+            Some(OFFLINE)
+        } else if f[0] != echo {
+            None
+        } else {
+            aerox_battery(f, product_id, reading)
+        }
+    }
+}
+
 /// Razer's headset frame (report 2, 64 bytes, XOR of bytes 0-61 in byte 62). Domain 0x80 asks a
 /// receiver for the headset behind it; 0x00 asks a headset on its own cable (JS default 0x80).
 pub fn razer_headset_request(command: u8, domain: u8) -> Vec<u8> {
@@ -518,6 +596,26 @@ pub fn razer_media_tek(domain: u8) -> Step {
         }
         Some(if f[13] == 0 || f[13] > 100 { OFFLINE } else { Part::level(f[13]) })
     })
+}
+
+/// table.js `razerCharging`: class 0x2A of the same frame, 1 = on the cable and charging, 0 = not.
+pub fn razer_charging(domain: u8) -> Step {
+    Step::new(razer_headset_request(0x2a, domain), move |f, _, _| {
+        if f.len() < 14
+            || f[0] != 0x02
+            || (f[2] & 0xe0) != 0x60
+            || (f[9] != domain && f[9] != 0x80)
+            || f[10] != 0x2a
+            || (f[11] != 0x01 && f[11] != 0x02)
+            || f[12] != 0x01
+            || f[13] > 1
+        {
+            return None;
+        }
+        Some(Part::charging(f[13] == 1))
+    })
+    .with_timeout(600)
+    .optional()
 }
 
 /// The "Avnera" feature exchange of several headset dongles: a request sent as feature report 0xFF,
@@ -598,6 +696,9 @@ pub fn jabra_step(dst: u8) -> Step {
         }
         if f[5] == 0xfe {
             return [0xf3, 0xf4, 0xf5].contains(&f[6]).then_some(OFFLINE);
+        }
+        if f[5] != 0x12 || f[6] != 0x02 {
+            return None;
         }
         (1..=100).contains(&f[8]).then(|| Part::new(f[8], f[7] & 0x01 != 0))
     })
@@ -731,15 +832,25 @@ pub fn mchose_status(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<P
     if f[3] == 26 {
         return Some(OFFLINE);
     }
-    if f[3] < 2 || f[3] > 4 {
+    if f[3] < 2 || f[3] > 4 || f[2] < 1 {
         return None;
     }
     Some(Part::new(clamp_percent(f[2].into()), f[3] == 3))
 }
 
+/// table.js `bragiCharge`: the charging property 0x10, 1 charging, 2 on battery, 3 full.
+pub fn bragi_charge(value: u16) -> Option<Part> {
+    match value {
+        1 => Some(Part::charging(true)),
+        2 | 3 => Some(Part::charging(false)),
+        _ => None,
+    }
+}
+
 /// The parser of a Corsair Slipstream V2 reply from `endpoint`: <endpoint> .. 01 02 <status> <lo>
-/// <hi>, tenths of a percent (status other than 0 = off).
-pub fn slipstream_v2(endpoint: u8) -> impl Fn(&[u8], u16, &Partial) -> Option<Part> + Send + Sync + 'static {
+/// <hi> (status other than 0 = off); `parse` gets the value (the battery in tenths of a percent,
+/// [`bragi_battery`], or [`bragi_charge`]).
+pub fn slipstream_v2(endpoint: u8, parse: fn(u16) -> Option<Part>) -> impl Fn(&[u8], u16, &Partial) -> Option<Part> + Send + Sync + 'static {
     move |f: &[u8], _product_id: u16, _reading: &Partial| {
         if f.len() < 7 || f[0] != endpoint || f[2] != 0x01 || f[3] != 0x02 {
             return None;
@@ -747,7 +858,7 @@ pub fn slipstream_v2(endpoint: u8) -> impl Fn(&[u8], u16, &Partial) -> Option<Pa
         if f[4] != 0x00 {
             return Some(OFFLINE);
         }
-        bragi_battery(u16::from(f[5]) | (u16::from(f[6]) << 8))
+        parse(u16::from(f[5]) | (u16::from(f[6]) << 8))
     }
 }
 
@@ -875,7 +986,7 @@ pub fn lofree_steps() -> Vec<Step> {
     ]
 }
 
-/// The Nordic framing of Darmoshark's N5 and the OGM: every frame sums to 0xA1. `kind` is the JS
+/// The Nordic framing of Darmoshark's N5 and the OGM: a request sums to 0xA1. `kind` is the JS
 /// `type` (0x41 base info on the receiver, 0x01 on the cable), `last` the byte that makes the sum.
 pub fn nordic_request(kind: u8, last: u8) -> Vec<u8> {
     let mut r = pad(&[0x00, kind, 0x00, 0x81, 0x01], 64);
@@ -884,11 +995,10 @@ pub fn nordic_request(kind: u8, last: u8) -> Vec<u8> {
 }
 
 /// The base-info reply of the Nordic framing: the level at byte 6, or at 11 when bytes 6-7 are 15 19.
+/// An answer doesn't have to sum to 0xA1 (41 00 8c 01 00 00 1d .. at 29 %, HaloBattery PR #613; the
+/// maker's hub never checks it), and byte 3 is 1 or 3.
 pub fn nordic_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
-    if f.len() < 64 || (f[0] & 0x3f) != 0x01 || f[3] != 0x01 {
-        return None;
-    }
-    if f[..64].iter().fold(0u8, |a, b| a.wrapping_add(*b)) != 0xa1 {
+    if f.len() < 64 || (f[0] & 0x3f) != 0x01 || (f[3] != 0x01 && f[3] != 0x03) {
         return None;
     }
     let level = if f[6] == 0x15 && f[7] == 0x19 { f[11] } else { f[6] };
@@ -908,10 +1018,11 @@ pub fn aerox3_gen2(opcode: u8) -> impl Fn(&[u8], u16, &Partial) -> Option<Part> 
 }
 
 /// VAXEE wireless dongles (ryanlewis/mousebatt protocol.rs, stuffz/mouse-battery-monitor;
-/// HaloBattery vaxee.py): feature report 0E A5 <command> 01 01; `parse` gets the value at byte 5.
+/// HaloBattery vaxee.py): feature report 0E A5 <command> 01 01; `parse` gets the value at byte 5. 03 at
+/// byte 3 acknowledges a write.
 pub fn vaxee_step(command: u8, parse: impl Fn(u8) -> Option<Part> + Send + Sync + 'static) -> Step {
     feature_step(pad(&[0x0e, 0xa5, command, 0x01, 0x01], 64), 0x0e, 64, 100, 3, move |f, _, _| {
-        if f.len() < 6 || f[0] != 0x0e || f[1] != 0xa5 || f[2] != command {
+        if f.len() < 6 || f[0] != 0x0e || f[1] != 0xa5 || f[2] != command || f[3] == 0x03 {
             None
         } else {
             parse(f[5])
@@ -966,6 +1077,39 @@ static DELUX_SEQ: AtomicU8 = AtomicU8::new(0);
 pub fn delux_request() -> Vec<u8> {
     let seq = DELUX_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
     pad(&[0x0c, 0x01, 0x20, 0x00, seq], 33)
+}
+
+/// JS `deluxLevel`: the last level before the charger, -1 for none yet (module state).
+static DELUX_LEVEL: AtomicI16 = AtomicI16::new(-1);
+
+/// table.js `deluxBattery`: the level at 18, the state at 19 (1 charging, 2 full). On the charger these
+/// mice say 100 whatever the level is (53 % -> 100 a minute later, HaloBattery #792), so the last level
+/// from before the cable stays until the mouse says it is full.
+pub fn delux_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    if f.len() < 20 || f[0] != 0x0c || f[2] != 0x20 || f[18] < 1 || f[18] > 100 {
+        return None;
+    }
+    if f[19] == 1 && f[18] == 100 {
+        if let Ok(level) = u8::try_from(DELUX_LEVEL.load(Ordering::Relaxed)) {
+            return Some(Part::new(level, true));
+        }
+    }
+    DELUX_LEVEL.store(f[18].into(), Ordering::Relaxed);
+    Some(Part::new(f[18], f[19] == 1))
+}
+
+/// table.js `deluxStep`.
+pub fn delux_step() -> Step {
+    Step {
+        request: Request::Dynamic(Box::new(|_| delux_request())),
+        via: Via::Feature,
+        report_id: 0x0c,
+        length: 33,
+        wait_ms: Some(50),
+        tries: Some(4),
+        parse: Box::new(delux_battery),
+        ..Step::default()
+    }
 }
 
 /// JS `yxtSeq`: the sequence byte of [`yxt_request`] (module state).
@@ -1063,7 +1207,7 @@ pub const ASUS_MICE: &[AsusMouseRow] = &[
     (None, Some(0x1c0c), "ROG Keris II Origin", 0, true, false),
     (None, Some(0x1d4c), "ROG Keris II Origin", 0, true, false),
     (Some(0x1a68), Some(0x1a66), "ROG Keris Wireless AimPoint", 0, false, false),
-    (Some(0x1a24), None, "ASUS MD200", 2, false, false),
+    (Some(0x1a24), None, "MD200", 2, false, false),
     (Some(0x1cd3), Some(0x1cd5), "ProArt MD301", 3, false, false),
     (Some(0x1979), Some(0x1977), "ROG Spatha X", 0, false, false),
     (Some(0x19f4), None, "TUF Gaming M4 Wireless", 0, false, false),
@@ -1287,12 +1431,12 @@ mod tests {
     #[test]
     fn nova7_reads_levels_or_percent_by_model() {
         let parse = |f: &[u8], pid| nova7(f, pid, &none());
-        assert_eq!(parse(&frame(&[0, 0, 3, 3]), 0x2202), Some(Part::new(75, false)));
-        assert_eq!(parse(&frame(&[0, 0, 0x64, 1]), 0x227e), Some(Part::new(100, true)));
-        assert_eq!(parse(&frame(&[0, 0, 41, 3]), 0x227e), Some(Part::new(41, false)));
-        assert_eq!(parse(&frame(&[0, 0, 0, 0]), 0x2202), Some(OFFLINE));
-        assert_eq!(parse(&frame(&[0, 0, 4, 2]), 0x22a4), Some(Part::new(100, true)));
-        assert_eq!(parse(&[0, 0, 3], 0x2202), None);
+        assert_eq!(parse(&frame(&[0xb0, 3, 3, 3]), 0x2202), Some(Part::new(75, false)));
+        assert_eq!(parse(&frame(&[0xb0, 3, 0x64, 1]), 0x227e), Some(Part::new(100, true)));
+        assert_eq!(parse(&frame(&[0xb0, 3, 41, 3]), 0x227e), Some(Part::new(41, false)));
+        assert_eq!(parse(&frame(&[0xb0, 0, 0, 0]), 0x2202), Some(OFFLINE));
+        assert_eq!(parse(&frame(&[0xb0, 3, 4, 2]), 0x22a4), Some(Part::new(100, true)));
+        assert_eq!(parse(&[0xb0, 3, 3], 0x2202), None);
     }
 
     #[test]
@@ -1370,8 +1514,9 @@ mod tests {
     fn bragi_battery_rounds_tenths_like_math_round() {
         assert_eq!(bragi_battery(0), None);
         assert_eq!(bragi_battery(1001), None);
-        assert_eq!(bragi_battery(1), Some(Part::level(0)));
-        assert_eq!(bragi_battery(5), Some(Part::level(1)), "0.5 rounds up");
+        assert_eq!(bragi_battery(9), None, "a charging answer meant for iCUE");
+        assert_eq!(bragi_battery(10), Some(Part::level(1)));
+        assert_eq!(bragi_battery(15), Some(Part::level(2)), "1.5 rounds up");
         assert_eq!(bragi_battery(995), Some(Part::level(100)));
         assert_eq!(bragi_battery(1000), Some(Part::level(100)));
     }
@@ -1399,15 +1544,15 @@ mod tests {
     // test/headsets-2026-11-27.test.js 'Corsair SABRE v3 PRO: Slipstream V2 frame'
     #[test]
     fn slipstream_v2_reads_tenths_from_its_endpoint() {
-        let cable = slipstream_v2(0x00);
+        let cable = slipstream_v2(0x00, bragi_battery);
         assert_eq!(cable(&[0x00, 0x00, 0x01, 0x02, 0x00, 0xe8, 0x03], 0x2b1c, &none()), Some(Part::level(100)));
-        let receiver = slipstream_v2(0x01);
+        let receiver = slipstream_v2(0x01, bragi_battery);
         assert_eq!(receiver(&[0x01, 0x00, 0x01, 0x02, 0x00, 0xac, 0x03], 0x2b42, &none()), Some(Part::level(94)));
         assert_eq!(receiver(&[0x00, 0x00, 0x04, 0x0d, 0, 0, 0], 0x2b42, &none()), None);
         assert_eq!(receiver(&[0x01, 0x00, 0x01, 0x02, 0x05, 0xac, 0x03], 0x2b42, &none()), Some(OFFLINE));
         assert_eq!(receiver(&[0x01, 0x00, 0x01, 0x02, 0x00, 0xac], 0x2b42, &none()), None, "short");
         // the entries' requests, padded as the JS pads them
-        let sabre = Step::new(pad(&[0x00, 0x01, 0x01, 0x01, 0x02, 0x0f], 513), slipstream_v2(0x01));
+        let sabre = Step::new(pad(&[0x00, 0x01, 0x01, 0x01, 0x02, 0x0f], 513), slipstream_v2(0x01, bragi_battery));
         assert_eq!(request(&sabre).len(), 513);
     }
 
@@ -1737,7 +1882,7 @@ mod tests {
         assert_eq!(run(battery, &frame(&[0x08, 0x04, 0, 0, 0, 0, 0, 1])), None);
     }
 
-    // test/mice-2026-11-27.test.js 'Darmoshark N5 receiver and cable: the Nordic frame sums to 0xA1'
+    // test/mice-2026-11-27.test.js 'Darmoshark N5 receiver and cable: the Nordic frame sums to 0xA1' (an answer's needn't)
     #[test]
     fn nordic_frames_sum_to_a1() {
         let cable = nordic_request(0x01, 0x1e);
@@ -1750,7 +1895,7 @@ mod tests {
         reply[63] = 0xa1u8.wrapping_sub(reply[..63].iter().fold(0u8, |a, b| a.wrapping_add(*b)));
         assert_eq!(nordic_battery(&reply, 0x073c, &none()), Some(Part::level(63)));
         reply[63] = reply[63].wrapping_add(1);
-        assert_eq!(nordic_battery(&reply, 0x073c, &none()), None);
+        assert_eq!(nordic_battery(&reply, 0x073c, &none()), Some(Part::level(63)));
         // the level at 11 when bytes 6-7 are 15 19
         let mut b = vec![0u8; 64];
         b[0] = 0x41;
@@ -1864,7 +2009,7 @@ mod tests {
             Some(Part::new(53, false))
         );
         let md200 = find(0x1a24).unwrap();
-        assert_eq!(md200.name, "ASUS ASUS MD200", "the JS name, as table.js builds it");
+        assert_eq!(md200.name, "ASUS MD200");
         let rules = md200.channel.as_ref().unwrap();
         assert_eq!((rules[0].usage_page, rules[0].interface, rules[1].usage_page, rules[1].interface), (Some(0xff01), Some(2), None, Some(2)));
         // one entry per id, wireless before cable per row, the receiver last

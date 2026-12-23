@@ -309,11 +309,16 @@ pub fn run_step<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, step: &Step
 
 /// tabled.js `runSteps`: the steps in order, each one's fields merged into the reading. An OFFLINE
 /// answer is "<kind> is off"; steps that never gave a level are "waiting for device to report".
+/// An `optional` step may stay unanswered or be refused; its "off" still counts.
 /// A step may pass something to the next (a `_` key); it isn't part of the reading.
 pub fn run_steps<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, entry: &Entry, steps: &[Step], product_id: u16) -> Res<Reading> {
     let mut reading = Partial::default();
     for step in steps {
-        match run_step(hid, channel, step, product_id, &reading)? {
+        let part = match run_step(hid, channel, step, product_id, &reading) {
+            Ok(Part::Fail(_)) | Err(_) if step.optional => Part::empty(),
+            part => part?,
+        };
+        match part {
             Part::Offline => return Err(format!("{} is off", entry.kind)),
             Part::Fail(message) => return Err(message),
             Part::Fields(fields) => reading.merge(&fields),
