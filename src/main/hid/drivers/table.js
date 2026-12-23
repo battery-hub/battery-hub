@@ -688,6 +688,70 @@ function slipstreamV2(endpoint, parse = bragiBattery) {
   };
 }
 
+const vanguardCable = (sessionByte) => {
+  const step = (property, parse, extra) => ({
+    request: pad([0x00, 0x00, 0x01, sessionByte, 0x02, property], 65), ...extra,
+    parse: (f) => (f.length < 7 || f[0] !== 0x00 || f[2] > 0x01 || f[3] !== 0x02 ? null : f[4] !== 0x00 ? OFFLINE : parse(f[5] | (f[6] << 8))),
+  });
+  return [step(0x0f, bragiBattery), step(0x10, bragiCharge, { optional: true, timeoutMs: 600 })];
+};
+
+// LeadJoy's answers: A5 <length> CC <MessagePack> <sum of the bytes before it>. Only what they use is read: small
+// maps, short strings and small integers. Returns undefined for anything else.
+function readMsgPack(bytes) {
+  let i = 0;
+  const value = () => {
+    const b = bytes[i++];
+    if (b === undefined) throw new Error('short');
+    if (b <= 0x7f) return b;
+    if (b >= 0xe0) return b - 256;
+    if ((b & 0xf0) === 0x80) {
+      const map = {};
+      for (let n = b & 0x0f; n > 0; n--) { const k = value(); map[k] = value(); }
+      return map;
+    }
+    if ((b & 0xf0) === 0x90) return Array.from({ length: b & 0x0f }, value);
+    if ((b & 0xe0) === 0xa0) { const n = b & 0x1f; i += n; return String.fromCharCode(...bytes.slice(i - n, i)); }
+    if (b === 0xc0) return null;
+    if (b === 0xc2 || b === 0xc3) return b === 0xc3;
+    if (b === 0xcc || b === 0xd0) return bytes[i++];
+    if (b === 0xcd || b === 0xd1) { i += 2; return (bytes[i - 2] << 8) | bytes[i - 1]; }
+    throw new Error('unknown type');
+  };
+  try { return value(); } catch (_) { return undefined; }
+}
+const mojhonStep = {
+  request: pad([0x00, 0xa5, 0x04, 0x04, 0xad], 65),
+  parse: (f) => (f.length < 6 || f[0] !== 0xa5 || f[1] !== 0x06 || f[2] !== 0x04
+    || f[5] !== ((f[0] + f[1] + f[2] + f[3] + f[4]) & 0xff) ? null : levelIn(f[3], f[4] === 1)),
+};
+function leadjoyBattery(f) {
+  if (f.length < 6 || f[0] !== 0xa5 || f[2] !== 0xcc) return null;
+  const message = readMsgPack(Array.from(f.slice(3)));
+  if (!message || message.c !== 14 || message.e || !message.r || !(message.r.mb >= 1 && message.r.mb <= 100)) return null;
+  return { capacity: message.r.mb, charging: message.r.cs === 1 };
+}
+
+// BEITONG's plain frame: 02 15 <percent> .. <1 = charging in the low nibble>. On newer receivers every byte after
+// the report id is scrambled: enc(x) = S[high nibble] and the low nibble ^ 8 (krisgfx9 beitong.cpp, confirmed
+// on 5128 and 5146); padding stays plain. Both forms are taken, as the ids' lists disagree.
+const BEITONG_S = [0x0, 0xa, 0x6, 0xf, 0x1, 0xc, 0x2, 0x9, 0xe, 0x3, 0x7, 0xd, 0x4, 0xb, 0x5, 0x8];
+const beitongDecode = (b) => (BEITONG_S.indexOf(b >> 4) << 4) | ((b & 0x0f) ^ 0x08);
+function beitongBattery(f) {
+  if (f.length < 5 || f[0] !== 0x02 || (f[1] !== 0x15 && f[1] !== 0xad)) return null;
+  const [level, state] = f[1] === 0xad ? [beitongDecode(f[2]), beitongDecode(f[4])] : [f[2], f[4]];
+  return level < 1 || level > 100 ? null : { capacity: level, charging: (state & 0x0f) === 1 };
+}
+const beitongStep = (command) => ({ request: pad([0x02, command], 64), timeoutMs: 3000, parse: beitongBattery });
+
+// Alienware's mice answer C0 0A <length> ..; 03 there means the mouse is asleep.
+const alienwareMouse = (parse, asleep = true) => ({
+  request: pad([0x00, 0xc0, 0x0a], 65),
+  parse: (f) => (f.length < 12 || f[0] !== 0xc0 || f[1] !== 0x0a ? null : f[2] === 0x03 ? (asleep ? OFFLINE : null) : parse(f)),
+});
+const msiProBattery = (f) => (f.length < 10 || f[6] !== 0x05 || f[8] < 1 || f[8] > 100 ? null : { capacity: f[8], charging: f[9] === 0x01 });
+const levelIn = (level, charging) => (level >= 1 && level <= 100 ? { capacity: level, charging } : null);
+
 function blackSharkV3x(command, parse) {
   const request = pad([0x07, 0x00, 0x03, 0x00, 0x00, 0x00, 0x02, 0x07, command], 64);
   request[62] = request.slice(3, 61).reduce((x, b) => x ^ b, 0);
@@ -887,6 +951,26 @@ const ASUS_MICE = [
   [0x1a8d, null, 'TX Gaming Mouse', 0],
   [0x1af5, 0x1af3, 'TX Gaming Mouse Mini', 0],
   [0x1c57, 0x1c56, 'TUF Gaming Mini Miku Edition', 0],
+  // These count in quarters (G-Helper KerisWireless.cs, PugioII.cs, GladiusIIWireless.cs; three more projects).
+  [0x1960, 0x195e, 'ROG Keris Wireless', 0, false, true],
+  [0x1a59, 0x1a57, 'ROG Keris Wireless EVA Edition', 0, false, true],
+  [0x1908, 0x1906, 'ROG Pugio II', 0, false, true],
+  [0x18a0, null, 'ROG Gladius II Wireless', 2, false, true],
+];
+// Newer mice from ASUS's own web driver (Gear Link, read 2026-12-22), which has their ids and this layout but not
+// the report id a receiver takes: 0, or 3 as on the shared receivers. Not confirmed on hardware.
+const ASUS_NEW_MICE = [
+  [0x1dbf, 0x1db0, 'ROG Gladius IV Ace'], [0x1e4f, 0x1e4e, 'ROG Gladius IV Ace Max'], [0x1e32, 0x1e2f, 'ROG Harpe II Ace Mini'],
+  [0x1e52, 0x1e51, 'ROG Harpe II Ace Mini Demon1 Edition'], [0x1de0, 0x1dde, 'ROG Spatha X 65K'], [0x1e4b, 0x1e4a, 'ROG Harpe II Ace PBZ Edition'],
+  [0x1dc2, 0x1dc0, 'ROG Chakram II'], [null, 0x1d7a, 'ROG Harpe II Extreme Edition 20'],
+];
+// The same for keyboards: 0, or 2 as on the shared receivers. Those marked 'omni' are read through ASUS's shared
+// receivers (rog-omni.js), so only their cable is here.
+const ASUS_NEW_KEYBOARDS = [
+  [[0x1df1, 0x1e3d], [0x1def, 0x1e3b], 'ROG Falchion Ace HE'], [[0x1e05, 0x1e41], [0x1e03, 0x1e3f], 'ROG Falchion Ace TKL HE'],
+  [[], [0x1c2f], 'ROG Falcata', 'omni'], [[], [0x1ce8, 0x1e0a, 0x1e5b], 'ROG Strix Morph 96', 'omni'],
+  [[0x1da0], [0x1d9e], 'ROG Azoth II'], [[], [0x1da2], 'ROG Azoth Extreme Edition 20', 'omni'], [[], [0x1c10], 'ROG Azoth 96 HE', 'omni'],
+  [[0x1d6a], [0x1d68], 'TX75 Analog'], [[], [0x1d45], 'ProArt Keyboard KD300', 'omni'],
 ];
 function asusMice() {
   const entries = [];
@@ -899,6 +983,26 @@ function asusMice() {
     const family = wireless || name === 'ROG Gladius III AimPoint' ? undefined : name === 'ROG Harpe II Ace' ? 'ASUS ROG Harpe II Ace' : 'ASUS ROG OMNI receiver';
     if (cable) entries.push({ name: `ASUS ${name} (cable)`, family, kind: 'mouse', wired: true, vendorId: 0x0b05, productIds: [cable], channel, steps: [{ request: pad([0x00, 0x12, 0x07], short ? 64 : 65), parse }] });
   }
+  for (const [wireless, cable, name] of ASUS_NEW_MICE) {
+    const base = { kind: 'mouse', vendorId: 0x0b05, channel: { usagePage: 0xff01 } };
+    if (wireless) entries.push({ ...base, name: `ASUS ${name}`, productIds: [wireless], steps: [{ request: pad([0x00, 0x12, 0x07], 64), reportIds: [0x00, 0x03], parse: asusMouse }] });
+    entries.push({ ...base, name: `ASUS ${name} (cable)`, ...(wireless ? {} : { family: 'ASUS ROG Harpe II Ace' }), wired: true, productIds: [cable], steps: [{ request: pad([0x00, 0x12, 0x07], 64), parse: asusMouse }] });
+  }
+  const shifted = (f) => asusKeyboard(f[0] === 0x02 ? f.slice(1) : f, 5);
+  for (const [wireless, cables, name, omni] of ASUS_NEW_KEYBOARDS) {
+    const base = { kind: 'keyboard', vendorId: 0x0b05, channel: { usagePage: 0xff00, usage: 0x01 } };
+    if (wireless.length) entries.push({ ...base, name: `ASUS ${name}`, productIds: wireless, steps: [{ request: pad([0x00, 0x12, 0x01], 64), reportIds: [0x00, 0x02], parse: shifted }] });
+    const family = !omni ? undefined : cables.includes(0x1d45) ? 'ASUS ProArt Keyboard KD300' : cables.includes(0x1c2f) ? 'ASUS ROG Harpe II Ace' : 'ASUS ROG OMNI receiver';
+    entries.push({ ...base, name: `ASUS ${name} (cable)`, family, wired: true, productIds: cables, steps: [{ request: pad([0x00, 0x12, 0x01], 64), parse: shifted }] });
+  }
+  // ROG Strix Carry (AA cells): level in quarters at byte 6 on interface 1, no charging (G-Helper StrixCarry.cs).
+  entries.push({
+    name: 'ASUS ROG Strix Carry', kind: 'mouse', vendorId: 0x0b05, productIds: [0x18b4], channel: { interface: 1 },
+    steps: [{
+      request: pad([0x00, 0x12, 0x07], 65),
+      parse: (f) => (f[0] === 0xff && f[1] === 0xaa ? OFFLINE : f.length < 7 || f[0] !== 0x12 || f[1] !== 0x07 || f[6] < 1 || f[6] > 4 ? null : { capacity: f[6] * 25 }),
+    }],
+  });
   // The Harpe II Ace's SPEEDNOVA 8K receiver takes it as report 3, like the OMNI receiver (HaloBattery:
   // 03 12 07 00 00 35 02 14 fd 0e = 53 %).
   // The ROG Strix Impact II Wireless (0x1949, issue #343) answers the same 12 07 with its level in
@@ -913,9 +1017,10 @@ function asusMice() {
   // report B0 with 04, on FF03/0001: B0 12 04 00 00 <level> .. <charging at 10>. HaloBattery's Raikiri build
   // (its issue #269) read 65 % on a real dongle while Armoury Crate showed 65 %; the owner's scan here has
   // B0 12 04 00 00 60 .. (96 %, near the 99 % they saw) and B0 FF AA, ROG's "nothing answered". The
-  // charging byte is ASUS GearLink's label, not seen changing on hardware. Not confirmed here yet.
+  // charging byte is ASUS GearLink's label, seen changing with the cable in HaloBattery's #269. Not confirmed here yet. 1c91 is the pad on
+  // its cable, in the same Gear Link table.
   entries.push({
-    name: 'ASUS ROG Raikiri II', kind: 'controller', vendorId: 0x0b05, productIds: [0x1c92],
+    name: 'ASUS ROG Raikiri II', kind: 'controller', vendorId: 0x0b05, productIds: [0x1c92, 0x1c91],
     channel: { usagePage: 0xff03, usage: 0x01 },
     steps: [{
       request: pad([0xb0, 0x12, 0x04], 64),
@@ -1203,13 +1308,16 @@ const DEVICES = [
     // (the kernel drops the 00), so it is framed like the Virtuoso SE (issue #99, on hardware).
     name: 'Corsair Void Wireless v2, HS80 MAX, Virtuoso MAX', family: 'Corsair Void Wireless v2', kind: 'headset', vendorId: 0x1b1c,
     // 2a03, 2a0f, 2a0c, 2a05, 2a12: Xbox and second ids of the same family in OpenLinkHub's devices.go.
-    productIds: [0x2a08, 0x0a97, 0x2a02, 0x2a03, 0x2a0f, 0x2a0c, 0x2a05, 0x2a12],
+    // 2a1a: the HS80 v2 MAX (HaloBattery #783, 84 % on hardware), where property 10 followed the cable.
+    productIds: [0x2a08, 0x0a97, 0x2a02, 0x2a03, 0x2a0f, 0x2a0c, 0x2a05, 0x2a12, 0x2a1a],
     channel: { usagePage: 0xff42, usage: 0x01 },
     steps: [
       bragiStep([], BRAGI_RECEIVER, 0x13, () => ({})),
       bragiStep([], BRAGI_RECEIVER, 0x12, () => ({})),
       bragiStep([], BRAGI_HEADSET, 0x12, () => ({})),
       bragiStep([], BRAGI_HEADSET, 0x0f, bragiBattery),
+      // the answer doesn't name its property, so anything but 0-3 is another one's
+      { ...bragiStep([], BRAGI_HEADSET, 0x10, bragiCharge), optional: true, timeoutMs: 600 },
     ],
   },
   {
@@ -1250,11 +1358,34 @@ const DEVICES = [
     steps: [{ request: pad([0x00, 0x00, 0x01, 0x01, 0x02, 0x0f], 65), parse: slipstreamV2(0x00) }],
   },
   {
+    // Slipstream v2 receiver 2b1b (VANGUARD 96, VANGUARD AIR 99, NIGHTSWORD v2), read on hardware by HaloBattery
+    // (#729: 01 00 01 02 00 b4 00 = 18 %). 2b3c is a second one in Corsair's own web hub. It goes silent
+    // while the device is on its cable. Not confirmed on hardware here.
+    name: 'Corsair Slipstream v2 receiver', family: 'Corsair VANGUARD', kind: 'keyboard', vendorId: 0x1b1c, productIds: [0x2b1b, 0x2b3c],
+    channel: { usagePage: 0xff42, usage: 0x01 },
+    steps: [{ request: pad([0x00, 0x01, 0x01, 0x01, 0x02, 0x0f], 65), parse: slipstreamV2(0x01) },
+      { request: pad([0x00, 0x01, 0x01, 0x01, 0x02, 0x10], 65), parse: slipstreamV2(0x01, bragiCharge), optional: true, timeoutMs: 600 }],
+  },
+  {
+    // VANGUARD 96 on its cable: 00 00 01 00 02 0F, answered with 00 where the receiver has 01 (HaloBattery #729:
+    // 00 00 00 02 00 e8 03 = 100 %). The AIR 99 (2b21) is asked with session 1 in OpenLinkHub, the fallback.
+    // Its reports are longer than 65 bytes; hidapi pads the write.
+    name: 'Corsair VANGUARD (cable)', kind: 'keyboard', wired: true, vendorId: 0x1b1c, productIds: [0x2b0f, 0x2b21],
+    channel: { usagePage: 0xff42, usage: 0x01 },
+    steps: vanguardCable(0x00), fallbackSteps: vanguardCable(0x01),
+  },
+  {
+    // K57 RGB Wireless on its receiver (BatteryTray's captured frames: 01 02 00 e8 03 = 100 %, property 10 = 03
+    // full); the keyboard on its cable is 1b6e, in the entry below.
+    name: 'Corsair K57 RGB Wireless', family: 'Corsair wireless keyboards', kind: 'keyboard', vendorId: 0x1b1c, productIds: [0x1b62],
+    channel: { usagePage: 0xff42 },
+    steps: [olhStep(BRAGI_HEADSET, 0x0f, bragiBattery), { ...olhStep(BRAGI_HEADSET, 0x10, bragiCharge), optional: true, timeoutMs: 600 }],
+  },
+  {
     // Corsair wireless keyboards on their cable (OpenLinkHub k70coretklWU, k100airWU, k70pmWU and
-    // the K65 PLUS and MAKR 75 packages): target 0x08. The VANGUARD 96 and 99 AIR speak Slipstream V2
-    // with a reply layout OpenLinkHub doesn't spell out, so they wait for a capture.
+    // the K65 PLUS and MAKR 75 packages): target 0x08.
     name: 'Corsair wireless keyboards (cable)', family: 'Corsair wireless keyboards', kind: 'keyboard', wired: true, vendorId: 0x1b1c,
-    productIds: [0x2b02, 0x2b10, 0x2b11, 0x2b23, 0x1bab, 0x1bb6, 0x2b04],
+    productIds: [0x2b02, 0x2b10, 0x2b11, 0x2b23, 0x1bab, 0x1bb6, 0x2b04, 0x1b6e, 0x1bd3], // 1b6e K57, 1bd3 K70 PRO MINI's second id
     channel: { usagePage: 0xff42, usage: 0x01 },
     steps: [olhStep(BRAGI_RECEIVER, 0x0f, bragiBattery)],
     fallbackSteps: [bragiStep([0x00], BRAGI_RECEIVER, 0x0f, bragiBattery)],
@@ -1266,7 +1397,9 @@ const DEVICES = [
     // 0a6b: the HS80 RGB Wireless receiver (HaloBattery, from ST1CKEL/HS80_Control); 0a3f: the Virtuoso
     // SE on its USB cable (OpenLinkHub virtuosoSEWU), which, like 0a3d, answers on 0x09
     // (HeadsetControl corsair_virtuoso_xt resolveTarget).
-    productIds: [0x0a3e, 0x0a3d, 0x0a40, 0x0a64, 0x0a6b, 0x0a3f],
+    // 0a42, 0a44: the first Virtuoso RGB Wireless; 0a73: the HS80 RGB's second receiver (OpenLinkHub,
+    // BatteryTray). Not confirmed on hardware.
+    productIds: [0x0a3e, 0x0a3d, 0x0a40, 0x0a64, 0x0a6b, 0x0a3f, 0x0a42, 0x0a44, 0x0a73],
     channel: { usagePage: 0xff42, usage: 0x01 },
     steps: [bragiStep([], BRAGI_HEADSET, 0x0f, bragiBattery)],
   },
@@ -1496,6 +1629,62 @@ const DEVICES = [
         if (f.length < 15 || f[0] !== 0x0f || f[1] !== 0x20 || (f[14] & 0x7f) > 100) return null;
         if (f[14] === 0) return OFFLINE; // level 0 and not charging: asleep or off
         return { capacity: f[14] & 0x7f, charging: !!(f[14] & 0x80) };
+      },
+    }],
+  },
+  {
+    // MSI Clutch GM31 Lightweight Wireless, receiver and cable: the same question on FF00 (krisgfx9 msi.cpp, on
+    // hardware: 0F 20 00 00 23 05 7A 91 00 00 00 00 05 80 56 = 86 %, as MSI Center). Not confirmed here.
+    name: 'MSI Clutch GM31 Lightweight Wireless', kind: 'mouse', vendorId: 0x0db0, productIds: [0x0d3c, 0x0d3b],
+    channel: { usagePage: 0xff00, usage: 0x01 },
+    steps: [{
+      request: pad([0x00, 0x0f, 0x20], 65),
+      parse: (f) => (f.length < 15 || f[0] !== 0x0f || f[1] !== 0x20 || (f[14] & 0x7f) > 100 ? null
+        : f[14] === 0 ? OFFLINE : { capacity: f[14] & 0x7f, charging: !!(f[14] & 0x80) }),
+    }],
+  },
+  {
+    // MSI FORGE GK600 TKL WIRELESS and FORGE TKL WIRELESS Frieren: the SONiX question 20 01 with its sum in the
+    // last byte (krisgfx9 sonix.cpp, untested there too). No charging state.
+    name: 'MSI FORGE GK600 TKL Wireless', kind: 'keyboard', vendorId: 0x0db0, productIds: [0x8a8f, 0x0ca0],
+    channel: { usagePage: 0xff60, usage: 0x61 },
+    steps: [{
+      request: [...pad([0x00, 0x20, 0x01], 32), 0x21],
+      parse: (f) => (f.length < 4 || f[0] !== 0x20 || f[1] !== 0x01 || f[2] !== 0x00 || f[3] > 100 ? null : f[3] === 0 ? OFFLINE : { capacity: f[3] }),
+    }],
+  },
+  {
+    // Alienware AW620M, AW720M and AW610M: C0 0A on FF00/0001, each with its own offsets. AW620M (gokceonur/
+    // aw620m-macos): C0 0A 09 00 00 46 .. 46 00 = 70 % at byte 10, 11 the charge state. AW720M (USER-TOURNE/
+    // Tourne-Style): 5 and 4. AW610M (ferloom #1069, checked against AWCC): 10 and 6. All read on hardware there,
+    // not confirmed here.
+    name: 'Alienware AW620M', kind: 'mouse', vendorId: 0x413c, productIds: [0x302d, 0x302e],
+    channel: { usagePage: 0xff00, usage: 0x01 },
+    steps: [alienwareMouse((f) => levelIn(f[10], f[11] >= 1 && f[11] <= 3))],
+  },
+  {
+    name: 'Alienware AW720M', kind: 'mouse', vendorId: 0x413c, productIds: [0x3029],
+    channel: { usagePage: 0xff00, usage: 0x01 },
+    steps: [alienwareMouse((f) => (f[2] < 4 ? null : levelIn(f[5], f[4] === 2)))],
+  },
+  {
+    name: 'Alienware AW610M', kind: 'mouse', vendorId: 0x0461, productIds: [0x4ec0, 0x4e9d],
+    channel: { usagePage: 0xff00, usage: 0x01 },
+    steps: [alienwareMouse((f) => levelIn(f[10], f[6] === 1), false)],
+    fallbackSteps: [alienwareMouse((f) => levelIn(f[10], f[6] === 1), false)], // "try again" while it wakes
+  },
+  {
+    // Gigabyte AORUS M10 INFINITY and ICE, receivers and cables, as Gigabyte's own web app reads them (gimateweb.
+    // gigabyte.com, read 2026-12-22): feature report 0 with command 30, answered 30 <percent> <1 = on battery>
+    // <1 = full>. Not confirmed on hardware.
+    name: 'Gigabyte AORUS M10', kind: 'mouse', vendorId: 0x0414, productIds: [0x7a68, 0x7a75, 0x7a67, 0x7a73],
+    channel: [{ usagePage: 0xff90 }, { usagePage: 0xffa0 }],
+    steps: [{
+      via: 'feature', request: pad([0x00, 0x30], 65), reportId: 0x00, length: 65, wait: 30, tries: 5,
+      parse(f) {
+        const o = f[0] === 0x30 ? 0 : f[1] === 0x30 ? 1 : -1;
+        if (o < 0 || f.length < o + 4 || f[o + 1] < 1 || f[o + 1] > 100) return null;
+        return { capacity: f[o + 1], charging: f[o + 2] !== 1 && f[o + 3] !== 1 };
       },
     }],
   },
@@ -1801,6 +1990,45 @@ const DEVICES = [
     }],
   },
   {
+    // GameSir Nova Vision (receiver 10bd, an owner's capture: byte 18 5E = 94 %; cable 1141) and T3XS (cable 105a,
+    // receiver 10be): the same question. Byte 18 has the charging flag on top (GameSir's own app); FF, as on the
+    // Nova 2 Lite, is charging without a level (the owner's note). Not confirmed on hardware here.
+    name: 'GameSir Nova Vision, T3XS', kind: 'controller', vendorId: 0x3537, productIds: [0x10bd, 0x1141, 0x105a, 0x10be],
+    channel: { usagePage: 0xff7a },
+    steps: [{
+      request: [0x00, 0x01, 0x01],
+      parse: (f) => (f.length < 19 || f[0] === 0xf4 ? null : f[18] === 0xff ? { charging: true } : levelIn(f[18] & 0x7f, !!(f[18] & 0x80))),
+    }],
+  },
+  {
+    // GameSir Cyclone 3 and Nova 3 S, from GameSir's own app as krisgfx9's issue #2787 writes it down: 20 00 04 24,
+    // answered 20 00 23 .. with the percent at 21 and 1 at 22 on USB or the dock. Not confirmed on hardware.
+    name: 'GameSir Cyclone 3, Nova 3 S', kind: 'controller', vendorId: 0x3537, productIds: [0x10ed, 0x10ef, 0x10e8, 0x10e9],
+    channel: { usagePage: 0xff7a },
+    steps: [{
+      request: pad([0x00, 0x20, 0x00, 0x04, 0x24], 64),
+      parse: (f) => (f.length < 23 || f[0] !== 0x20 || f[1] !== 0x00 || f[2] !== 0x23 ? null : levelIn(f[21], f[22] === 1)),
+    }],
+  },
+  {
+    // BIGBIG WON Rainbow 2 Pro and Black Shark (413d:2104, 79 % on hardware) and MOJHON Gale 2 (e2b7:122c, as the
+    // maker's app): 00 A5 04 04 AD -> A5 06 04 <level> <1 charging> <sum> (ferloom bigbigwon.rs, padtune,
+    // vigil-watt). Not confirmed on hardware here.
+    name: 'BIGBIG WON Rainbow 2 Pro', kind: 'controller', vendorId: 0x413d, productIds: [0x2104],
+    channel: { usagePage: 0xff7a, usage: 0x01 }, steps: [mojhonStep],
+  },
+  {
+    name: 'MOJHON Gale 2', kind: 'controller', vendorId: 0xe2b7, productIds: [0x122c],
+    channel: { usagePage: 0xffab, usage: 0x01 }, steps: [mojhonStep],
+  },
+  {
+    // LeadJoy Saber Plus and its siblings on 4131:3519 (HaloBattery #728, 26 % and charging on hardware): A5 framing
+    // around MessagePack, {c:14} asks. The pad's own number jumps up while it charges. Not confirmed here.
+    name: 'LeadJoy controller', kind: 'controller', vendorId: 0x4131, productIds: [0x3519],
+    channel: { usagePage: 0xff80, usage: 0x01 },
+    steps: [{ request: pad([0x00, 0xa5, 0x08, 0xcc, 0x81, 0xa1, 0x63, 0x0e, 0x0c], 65), parse: leadjoyBattery }],
+  },
+  {
     // GameSir Super Nova on its receiver 3537:103E ("Controller (GameSir-Dongle)", issue #430). Its vendor
     // collection 0xFFA0/0x0001 takes output report 07 (32 bytes) and answers on input report 06 (64 bytes):
     //   request 07 03 0A 01      reply 06 <len> 0A 01 .. byte 13 = percent, FF = charging (no level then)
@@ -1823,6 +2051,8 @@ const DEVICES = [
     // 1 = charging>. The owner's scan caught one by itself: 02 15 54 00 .. = 84 %, while Windows' coarse
     // Xbox reading said full. The bytes iControl's native module appends to the request weren't read, so
     // the dongle's own 02 15 reports are taken too. Not confirmed on hardware.
+    // The rest of the KP and C family has the same frame in the table in BEITONG's app (vigil-watt's reading of it;
+    // KP20D and KP20EB read on hardware elsewhere): the next entry.
     name: 'BEITONG BTP-KP70A', kind: 'controller', vendorId: 0x20bc, productIds: [0x5130],
     channel: { usagePage: 0x00ff, usage: 0x03 },
     steps: [{
@@ -1830,6 +2060,26 @@ const DEVICES = [
       parse: (f) => (f.length < 5 || f[0] !== 0x02 || f[1] !== 0x15 || f[2] < 1 || f[2] > 100 ? null
         : { capacity: f[2], charging: (f[4] & 0x0f) === 1 }),
     }],
+  },
+  {
+    // Cables and receivers: KP20D, KP20DL, KP20EB, KP40D, KP40 Wuthering Waves, KP40E, KP50B-E, KP70A-C, C1-C4.
+    name: 'BEITONG KP and C controllers', kind: 'controller', vendorId: 0x20bc,
+    productIds: [0x5158, 0x5159, 0x516f, 0x5170, 0x5190, 0x5191, 0x515b, 0x515c, 0x5163, 0x5164, 0x5165, 0x5166, 0x5194, 0x5195,
+      0x5133, 0x5134, 0x5149, 0x514a, 0x5150, 0x5151, 0x5152, 0x5153, 0x512f, 0x515f, 0x5160, 0x516d, 0x516e, 0x5173, 0x5174,
+      0x518a, 0x518b, 0x518c, 0x518d, 0x519b, 0x519c, 0x519d, 0x519e, 0x5350],
+    channel: { usagePage: 0x00ff, usage: 0x03 }, steps: [beitongStep(0x15)],
+  },
+  {
+    // The Pangu is on page FF80 on its receiver 5162.
+    name: 'BEITONG Pangu', kind: 'controller', vendorId: 0x20bc, productIds: [0x5161, 0x5162],
+    channel: [{ usagePage: 0x00ff }, { usagePage: 0xff80 }], steps: [beitongStep(0x15)],
+  },
+  {
+    // The scrambled frame: KP20A, KP40A/B, KP40F and one sold as KP40D (5128 and 5146 read on hardware elsewhere).
+    // 5125 and 5127 were made with both kinds. An awake pad answers only some of the questions.
+    name: 'BEITONG KP20A, KP40', kind: 'controller', vendorId: 0x20bc,
+    productIds: [0x5126, 0x5128, 0x5145, 0x5146, 0x5154, 0x5155, 0x515d, 0x515e, 0x5169, 0x516a, 0x5125, 0x5127],
+    channel: { usagePage: 0x00ff, usage: 0x03 }, steps: [beitongStep(0xad)], fallbackSteps: [beitongStep(0x15)],
   },
   {
     // MCHOSE K87 V3 / G87 V3 on the 2.4G receiver 3837:1015 (issue #305), as MCHOSE's own M HUB reads it
@@ -2073,7 +2323,7 @@ const DEVICES = [
   {
     // Corsair HS80 RGB Wireless (0a69) and Virtuoso RGB Wireless XT (0a62) on their cable answer for
     // themselves (target 0x08): HaloBattery for the HS80, HeadsetControl corsair_virtuoso_xt resolveTarget.
-    name: 'Corsair HS80 RGB, Virtuoso XT (cable)', family: 'Corsair HS80 RGB, Virtuoso XT', kind: 'headset', wired: true, vendorId: 0x1b1c, productIds: [0x0a69, 0x0a62],
+    name: 'Corsair HS80 RGB, Virtuoso XT (cable)', family: 'Corsair HS80 RGB, Virtuoso XT', kind: 'headset', wired: true, vendorId: 0x1b1c, productIds: [0x0a69, 0x0a62, 0x0a41, 0x0a43], // 0a41, 0a43: the first Virtuoso RGB
     channel: { usagePage: 0xff42, usage: 0x01 },
     steps: [bragiStep([], BRAGI_RECEIVER, 0x0f, bragiBattery)],
   },
@@ -2087,7 +2337,9 @@ const DEVICES = [
       { request: pad([0x00, 0x01, 0x01, 0x01, 0x02, 0x10], 513), parse: slipstreamV2(0x01, bragiCharge), optional: true, timeoutMs: 600 }],
   },
   {
-    name: 'Corsair SABRE v3 PRO (cable)', kind: 'mouse', wired: true, vendorId: 0x1b1c, productIds: [0x2b43],
+    name: 'Corsair SABRE v3 PRO (cable)', kind: 'mouse', wired: true,
+    // The others are the PureVector editions in Corsair's own web hub. Not confirmed on hardware.
+    vendorId: 0x1b1c, productIds: [0x2b43, 0x2b3f, 0x2b44, 0x2b40, 0x2b45, 0x2b41],
     channel: { usagePage: 0xff42, usage: 0x01 },
     steps: [{ request: pad([0x00, 0x00, 0x01, 0x01, 0x02, 0x0f], 65), parse: slipstreamV2(0x00) },
       { request: pad([0x00, 0x00, 0x01, 0x01, 0x02, 0x10], 65), parse: slipstreamV2(0x00, bragiCharge), optional: true, timeoutMs: 600 }],
@@ -2240,7 +2492,10 @@ const DEVICES = [
     // the headset is off; the receiver also sends events of its own, which are skipped. Measured the same
     // on a Delta II by two projects (erictsai168168/delta2-battery, measureer/ROGDeltaTray, both MIT).
     // Pelta and Cetra SpeedNova only from G-Helper.
-    name: 'ASUS ROG Delta II, Pelta', kind: 'headset', vendorId: 0x0b05, productIds: [0x1afa, 0x1d41, 0x1b84],
+    name: 'ASUS ROG Delta II, Pelta', kind: 'headset',
+    // 1e1b, 1e1d Pelta v2 and its cable, 1b82 the Pelta's cable, 1e6b Delta II PBZ: ASUS's own Gear Link tables. Not
+    // confirmed on hardware.
+    vendorId: 0x0b05, productIds: [0x1afa, 0x1d41, 0x1b84, 0x1e1b, 0x1e1d, 0x1b82, 0x1e6b],
     channel: { usagePage: 0xff00, usage: 0x01 },
     steps: [{
       request: pad([0xcc, 0x12, 0x07], 64),
@@ -2281,7 +2536,8 @@ const DEVICES = [
     // battery: left, right, case (above 100 = not there); key 0x11 the charging state: 1 left, 2 right, 3
     // both. FF AA is the firmware's error. The same framing Gear Link uses for the Delta II above (key 7).
     // The card shows the lower earbud. Not confirmed on hardware.
-    name: 'ASUS ROG Cetra Open Wireless', kind: 'headset', vendorId: 0x0b05, productIds: [0x1cac],
+    // 1d18 is the Cetra True Wireless II OLED, the same keys in its own Gear Link page.
+    name: 'ASUS ROG Cetra Open Wireless', kind: 'headset', vendorId: 0x0b05, productIds: [0x1cac, 0x1d18],
     channel: { usagePage: 0xff00, usage: 0x01 },
     steps: [{
       request: pad([0xcc, 0x12, 0x12, 0x00, 0x00], 64),
@@ -2289,6 +2545,20 @@ const DEVICES = [
     }, {
       request: pad([0xcc, 0x12, 0x11, 0x00, 0x00], 64),
       parse: (f) => (f.length < 6 || f[0] !== 0xcc || f[1] !== 0x12 || f[2] !== 0x11 ? null : { charging: (f[5] & 0x03) !== 0 }),
+    }],
+  },
+  {
+    // ROG Delta II X: not the Delta II's key 7 but the Cetra Open's 12 (level at 5) and 11 (Gear Link's table for
+    // it, view/7653). Not confirmed on hardware.
+    name: 'ASUS ROG Delta II X', kind: 'headset', vendorId: 0x0b05, productIds: [0x1de5],
+    channel: { usagePage: 0xff00, usage: 0x01 },
+    steps: [{
+      request: pad([0xcc, 0x12, 0x12, 0x00, 0x00], 64),
+      parse: (f) => (f.length < 6 || f[0] !== 0xcc ? null : f[1] === 0xff && f[2] === 0xaa ? OFFLINE
+        : f[1] !== 0x12 || f[2] !== 0x12 || f[5] < 1 || f[5] > 100 ? null : { capacity: f[5] }),
+    }, {
+      request: pad([0xcc, 0x12, 0x11, 0x00, 0x00], 64), optional: true, timeoutMs: 800,
+      parse: (f) => (f.length < 6 || f[0] !== 0xcc || f[1] !== 0x12 || f[2] !== 0x11 ? null : { charging: f[5] === 1 }),
     }],
   },
   {
@@ -2901,8 +3171,14 @@ const DEVICES = [
     channel: { usagePage: 0x00ff, usage: 0x01 },
     steps: [{
       request: pad([0x00, 0x0d, 0xb0, 0x01, 0x00, 0x00, 0x00, 0x05], 65),
-      parse: (f) => (f.length < 10 || f[6] !== 0x05 || f[8] < 1 || f[8] > 100 ? null : { capacity: f[8], charging: f[9] === 0x01 }),
+      parse: msiProBattery,
     }],
+  },
+  {
+    // MSI STRIKE PRO WIRELESS keyboard: the same frame (HaloBattery, on hardware). Not confirmed here.
+    name: 'MSI STRIKE PRO Wireless', kind: 'keyboard', vendorId: 0x0db0, productIds: [0x1620],
+    channel: { usagePage: 0x00ff, usage: 0x01 },
+    steps: [{ request: pad([0x00, 0x0d, 0xb0, 0x01, 0x00, 0x00, 0x00, 0x05], 65), parse: msiProBattery }],
   },
   {
     // NZXT Lift Elite Wireless (HaloBattery nzxt.py, a USBPcap of CAM, #148; both links confirmed):

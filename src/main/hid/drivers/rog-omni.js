@@ -19,6 +19,8 @@ const { exchange, pad } = require('./exchange');
 const ASUS = 0x0b05;
 const OMNI = 0x1ace;
 const SPEEDNOVA = 0x1ad0;
+const KD300 = 0x1d54; // the ProArt KD300's shared receiver, the keyboard's question (ASUS Gear Link); not confirmed
+const RECEIVERS = [OMNI, SPEEDNOVA, KD300];
 const MOUSE = { path: /mi_02&col03/i, page: 0xff01, request: pad([0x03, 0x12, 0x07], 64) };
 const KEYBOARD = { path: /mi_02&col02/i, page: 0xff00, request: pad([0x02, 0x12, 0x01], 64) };
 const ASLEEP = 'asleep';
@@ -44,13 +46,13 @@ function parseKeyboard(f) {
 const vendorChannels = (d) => d.channels.filter((c) => c.usagePage >= 0xff00);
 
 function matches(d) {
-  return d.vendorId === ASUS && (d.productId === OMNI || d.productId === SPEEDNOVA) && vendorChannels(d).length > 0;
+  return d.vendorId === ASUS && RECEIVERS.includes(d.productId) && vendorChannels(d).length > 0;
 }
 
 // The collection for a slot: the one Windows names mi_02&colNN; failing that (a path without it),
 // every vendor collection, since Windows refuses a report id a collection doesn't have.
 function candidates(d, slot) {
-  const named = vendorChannels(d).filter((c) => (d.productId === SPEEDNOVA ? c.usagePage === slot.page : slot.path.test(String(c.path || ''))));
+  const named = vendorChannels(d).filter((c) => (d.productId !== OMNI ? c.usagePage === slot.page : slot.path.test(String(c.path || ''))));
   return named.length ? named : vendorChannels(d);
 }
 

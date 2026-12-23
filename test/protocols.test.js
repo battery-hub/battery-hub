@@ -489,7 +489,7 @@ test('the Compx keyboard receiver gets its own driver, not the Kysona mouse one'
 test('Corsair Bragi headsets read the battery in tenths, and know a missing headset', () => {
   const steps = entry(0x1b1c, 0x2a08).steps;
   assert.equal(entry(0x1b1c, 0x0a97), entry(0x1b1c, 0x2a08));
-  const battery = steps[steps.length - 1];
+  const battery = steps[steps.length - 2]; // the last one asks whether it charges
   assert.deepEqual(battery.request.slice(0, 5), [0x02, 0x09, 0x02, 0x0f, 0x00]);
   assert.equal(battery.request.length, 64);
   assert.deepEqual(battery.parse(frame([0x01, 0x01, 0x02, 0x00, 0x52, 0x03])), { capacity: 85 }); // 850 tenths

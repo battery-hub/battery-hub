@@ -39,7 +39,7 @@ async function listen(channel, parse, { ms = 2000, request = null, repoke = 700 
 // the pad from Flydigi's Space Station. Reply r[11]: high nibble 0 battery, 1 charging, 2 full;
 // low nibble the level, x10 on the Apex 6, x20 on the others.
 const FLYDIGI = 0x37d7;
-const FLYDIGI_PIDS = new Set([0x2401, 0x2501, 0x2502]);
+const FLYDIGI_PIDS = new Set([0x2401, 0x2501, 0x2502, 0x2414, 0x2601]); // 2414, 2601: Direwolf 4 (ferloom flydigi.rs), not confirmed
 function flydigiRequest(productId) {
   const id = productId === 0x2501 ? 0x03 : 0x00; // the Apex 4/5 numbers its reports
   return [[id, 0x5a, 0xa5, 0x01, 0x02, 0x03], [id, 0x5a, 0xa5, 0x01, 0x02, 0x00]]; // padctl's form, then SDL's
@@ -76,7 +76,36 @@ const dockLevels = new Map(); // device id -> the last level in bars, shown whil
 // ids (301b, 301c, 301d) no battery, and 8BitDo's own Ultimate Software V2 (1.38, read 2026-12-01) never
 // reads a 2C's battery either (310a is the 2C in X-input mode; the app only reads its version).
 const EIGHTBITDO = 0x2dc8;
-const EIGHTBITDO_PIDS = new Set([0x6012, 0x6011, 0x202f]);
+// 2067 is the Ultimate 3C+ over Bluetooth (SDL), 6009 the Pro 3 over Bluetooth (HaloBattery PR 178, 20 %), 202e a
+// second Ultimate 3 id, also the Retro 87 keyboard's: only a gamepad collection makes it a controller.
+const EIGHTBITDO_PIDS = new Set([0x6012, 0x6011, 0x202f, 0x2067, 0x6009, 0x202e]);
+// Ultimate 3C+ on its receiver 2069 (HaloBattery #553 and #683, two owners): 81 85 C0 on FFA0/0001 answers 02 <04|05>
+// .. .. C0 with the percent at 21. No charging state. 207d is the receiver with the pad off.
+const parseUltimate3C = (f) => (f.length < 22 || f[0] !== 0x02 || (f[1] !== 0x04 && f[1] !== 0x05) || f[4] !== 0xc0 || f[21] < 1 || f[21] > 100
+  ? null : { capacity: f[21] });
+// Retro 87 keyboard, receiver 202e and cable 2028 (krisgfx9, 96-100 % on hardware): 81 04 0A -> 02 04 03 0A .. with the
+// percent at 10; 02 04 C0 means there is none. No charging state.
+const parseRetro87 = (f) => (f.length < 3 || f[0] !== 0x02 || f[1] !== 0x04 ? null : f[2] === 0xc0 ? { offline: true }
+  : f.length < 11 || f[3] !== 0x0a || f[10] < 1 || f[10] > 100 ? null : { capacity: f[10] });
+// ---- BEITONG Zeus 2 / T9 receiver and its relatives (myfinder betop_t9.py; vigil-watt, from BEITONG's client): the
+// pad's own stream, report 04 on FF00/0002, level [0, 50, 80, 100, 100] by the low 3 bits of byte 1. Byte 23 is 50 (10 with
+// no level) when the pad is off. A level while charging is too high, and nothing says for sure that it charges.
+const BEITONG_ZEUS = new Set([0x5073, 0x5074, 0x5076, 0x5077, 0x500b, 0x502c, 0x502f, 0x5104, 0x5105, 0x5106, 0x5107]);
+function parseZeus(f) {
+  if (f.length < 24 || f[0] !== 0x04) return null;
+  if (f[23] === 0x50 || (f[1] === 0 && f[23] === 0x10)) return { offline: true };
+  const level = [0, 50, 80, 100, 100][f[1] & 0x07];
+  return level ? { capacity: level } : null;
+}
+// ---- Lenovo Legion Go and Go 2 controllers (ferloom legion_go.rs): report 04 with 74 at byte 2 on FFA0/0003, left
+// level and state at 5 and 6, right at 7 and 8; state 1 on battery, 3 and 4 charging. The lower side is shown.
+function parseLegionGo(f) {
+  if (f.length < 9 || f[0] !== 0x04 || f[2] !== 0x74) return null;
+  const sides = [[f[5], f[6]], [f[7], f[8]]].filter(([level, state]) => level >= 1 && level <= 100 && [1, 3, 4].includes(state));
+  if (!sides.length) return null;
+  const [level, state] = sides.reduce((a, b) => (b[0] < a[0] ? b : a));
+  return { capacity: level, charging: state !== 1 };
+}
 // 2dc8:310b is 8BitDo's shared X-input id. On 0xFF7A/0x0001, 81 04 00 01 asks what is behind it: the reply
 // 02 04 .. .. .. 01 names it in bytes 22-23 (little-endian): 6013 an Ultimate 2 on its 2.4G dongle, 6012
 // one on its cable, 6009 a Pro 3, 600F an Ultimate BT2... Only for 6013 does 8BitDo's software (Ultimate
@@ -210,7 +239,8 @@ const isCyclone2 = (d) => GAMESIR_C2.has(d.productId) && (d.productId !== 0x0575
 // FULL, which is why the old "Xbox controller" card showed 100. Not confirmed on hardware.
 const GAMESIR_G7 = new Set([0x10b7, 0x10b9, 0x10cd, 0x10ce, 0x10c5, 0x10c6, 0x10fd, 0x10fe, 0x10c7, 0x10c8,
   0x10c9, 0x10ca, 0x10cb, 0x10cc, 0x1032, 0x1033, 0x1034, 0x1035, 0x1036, 0x1037, 0x0913, 0x0914, 0x0929,
-  0x092a, 0x0927, 0x0928, 0x10fb, 0x10fc, 0x10b8, 0x6701]);
+  0x092a, 0x0927, 0x0928, 0x10fb, 0x10fc, 0x10b8, 0x6701,
+  0x108e, 0x109f]); // K2 8K, cable and receiver: the same heartbeat and report in GameSir's app (two readings of it)
 // 6701 is the (non-8K) G7 Pro's 2.4G dongle in PC mode (issue #560): the same FFF0:0040, report 0F out and
 // 0x12 back (s0ng1v/Octans prototable.h). GameSir Connect asks the non-8K G7 Pro editions with 0F 0B
 // (HaloBattery, from Connect 1.11.9's proxyG7ProCE; ferloom gamesir.rs), so that goes first, then the 8K's
@@ -248,6 +278,19 @@ function plan(d) {
       if (!dockLevels.has(d.id)) throw new Error('waiting for the controller level (it is charging on the dock)');
       return { capacity: dockLevels.get(d.id), charging: true };
     } };
+  }
+  if (d.vendorId === EIGHTBITDO && (d.productId === 0x2069 || (!pad && (d.productId === 0x202e || d.productId === 0x2028)))) {
+    const channel = has(d, 0xffa0, 0x01);
+    const [request, parse] = d.productId === 0x2069 ? [[0x81, 0x85, 0xc0], parseUltimate3C] : [[0x81, 0x04, 0x0a], parseRetro87];
+    return channel && { channel, read: (c) => listen(c, parse, { ms: 1500, request, repoke: 500 }) };
+  }
+  if (d.vendorId === 0x20bc && BEITONG_ZEUS.has(d.productId)) {
+    const channel = has(d, 0xff00, 0x02);
+    return channel && { channel, read: (c) => listen(c, parseZeus, { ms: 3000 }) };
+  }
+  if (d.vendorId === 0x17ef && d.productId >= 0x61eb && d.productId <= 0x61ee) {
+    const channel = has(d, 0xffa0, 0x03);
+    return channel && { channel, read: (c) => listen(c, parseLegionGo, { ms: 3000 }) };
   }
   if (d.vendorId === EIGHTBITDO && (EIGHTBITDO_PIDS.has(d.productId) || EIGHTBITDO_CONFIG.has(d.productId))) {
     const config = EIGHTBITDO_CONFIG.has(d.productId) && has(d, 0xff7a, 0x01);
@@ -301,4 +344,4 @@ async function readBattery(d) {
   return reading;
 }
 
-module.exports = { id: 'controllers', matches, readBattery, parseFlydigi, parseFlydigiDock, parse8BitDo, parseUltimate2, parseDeviceType, parseSteam2015, parseSteam2026, parseShield, parseShieldCharger, parseLuna, parseSInput, parseGameSirC2, parseGameSirG7, flydigiRequest, shieldRequest, sleep };
+module.exports = { id: 'controllers', matches, readBattery, parseUltimate3C, parseRetro87, parseZeus, parseLegionGo, parseFlydigi, parseFlydigiDock, parse8BitDo, parseUltimate2, parseDeviceType, parseSteam2015, parseSteam2026, parseShield, parseShieldCharger, parseLuna, parseSInput, parseGameSirC2, parseGameSirG7, flydigiRequest, shieldRequest, sleep };

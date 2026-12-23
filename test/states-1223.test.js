@@ -143,7 +143,7 @@ test("SteelSeries mice: only the answer to our own question counts, 40 FF is the
 });
 
 test('Corsair: a charging answer meant for iCUE is no 0 %, the SABRE v3 PRO is asked for charging', () => {
-  const headset = step(0x1b1c, 0x2a02, entry(0x1b1c, 0x2a02).steps.length - 1);
+  const headset = step(0x1b1c, 0x2a02, entry(0x1b1c, 0x2a02).steps.length - 2);
   assert.equal(headset([0x01, 0x01, 0x02, 0x00, 0x02, 0x00]), null);
   assert.deepEqual(headset([0x01, 0x01, 0x02, 0x00, 0x70, 0x03]), { capacity: 88 });
   assert.equal(step(0x1b1c, 0x2b42)([0x01, 0, 0x01, 0x02, 0, 0x02, 0]), null);

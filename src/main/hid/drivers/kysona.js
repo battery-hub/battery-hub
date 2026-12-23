@@ -58,7 +58,10 @@ const VGN_COMPX_PIDS = new Set([0x1005, 0x1a05, 0x101d, 0x1a1a, 0x1032, 0x102d, 
 //   CHERRY XTRFY 1K Mouse Receiver 046a:0330 (issue #594) and the M64 Wireless on its cable 046a:0332
 //     (commitblyat/compx-mouse-tool PROTOCOL.md, on the mouse with firmware 2.00; krisgfx9 caught
 //     08 04 00 00 00 02 5f 00 0f f4 .. e5 at 95 %, 4084 mV)
-const OTHER_BRANDS = new Set(['046a:0330', '046a:0332', '3710:5406', '3710:3414', '3710:3510', '3710:3527', '3710:5504', '3710:7507', '33e4:3854', '3367:1961', '14a5:c009', '14a5:c010', '35bb:d3fb']);
+//   Corsair SABRE v2 PRO, MG and CF, receivers and cables (Corsair's own web hub; 50 %, 3863 mV on 1b1c:2b2a)
+const CORSAIR_SABRE_V2 = ['1b1c:2b2a', '1b1c:2b34', '1b1c:2b35', '1b1c:2b28', '1b1c:2b29', '1b1c:2b25'];
+const OTHER_BRANDS = new Set(['046a:0330', '046a:0332', '3710:5406', '3710:3414', '3710:3510', '3710:3527', '3710:5504', '3710:7507', '33e4:3854', '3367:1961', '14a5:c009', '14a5:c010', '35bb:d3fb',
+  ...CORSAIR_SABRE_V2]);
 const idOf = (d) => `${(d.vendorId || 0).toString(16).padStart(4, '0')}:${(d.productId || 0).toString(16).padStart(4, '0')}`;
 
 function matches(logicalDevice) {
@@ -163,7 +166,7 @@ async function readMouse(logicalDevice) {
   const failures = [];
   const answers = answerChannel(logicalDevice);
   const tenths = readsTenths(logicalDevice);
-  const twoCharges = logicalDevice.vendorId === 0x260d; // DAREU
+  const twoCharges = logicalDevice.vendorId === 0x260d || logicalDevice.vendorId === 0x1b1c; // DAREU, and Corsair's hub
   for (const channel of channels) {
     try {
       const reading = await readFrom(channel, channel === channels[0] ? answers : null, tenths, twoCharges);

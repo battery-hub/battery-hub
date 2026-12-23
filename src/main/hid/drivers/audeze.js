@@ -27,6 +27,9 @@ const { pad } = require('./exchange');
 // answers. The Stealth 600 Gen 3 transmitters are not confirmed on hardware yet.
 const PRODUCTS = new Map([
   [0x3329, new Set([0x4b19, 0x4b18, 0x4b29, 0x4b28, 0x4b1e, 0x4ba9])],
+  // Alienware Pro Wireless Headset a529: the same question, 58 % on hardware in two projects (xeno-control, maxwin).
+  // AW920H a515: its own question, below.
+  [0x413c, new Set([0xa529, 0xa515])],
   [0x34f0, new Set([0x3210, 0x5310])],
   [0x10f5, new Set([0x2280, 0x223c, 0x2232, 0x2275, 0x224c, 0x225a, 0x2238, 0x2242])],
 ]);
@@ -50,6 +53,19 @@ const candidates = (logicalDevice) => [...logicalDevice.channels].sort((a, b) =>
 function matches(logicalDevice) {
   const products = PRODUCTS.get(logicalDevice.vendorId);
   return !!products && products.has(logicalDevice.productId);
+}
+
+// Alienware AW920H (krisgfx9 alienware.cpp, HaloBattery; on hardware): 06 C0 0A, answered in input report 7 by
+// 07 C0 0A 09 00 <1 charging in 7> .. level at 6 (at 11 when byte 8 is 1), 13 = XOR of bytes 3-12.
+const isAw920 = (d) => d.vendorId === 0x413c && d.productId === 0xa515;
+const AW920_REQUEST = pad([REPORT_OUT, 0xc0, 0x0a], REPORT_SIZE);
+function parseAw920(reports) {
+  for (const f of reports) {
+    if (f.length < 14 || f[1] !== 0xc0 || f[2] !== 0x0a || f[13] !== f.slice(3, 13).reduce((x, b) => x ^ b, 0)) continue;
+    const level = f[8] === 1 ? f[11] : f[6];
+    if (level >= 1 && level <= 100) return { capacity: level, charging: f[7] === 1 };
+  }
+  return null;
 }
 
 function buildRequest() {
@@ -82,8 +98,8 @@ function parseReports(reports) {
   return null;
 }
 
-function exchange(channelPath) {
-  const hex = buildRequest().map((b) => b.toString(16).padStart(2, '0')).join('');
+function exchange(channelPath, request = buildRequest()) {
+  const hex = request.map((b) => b.toString(16).padStart(2, '0')).join('');
   return new Promise((resolve, reject) => {
     execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, channelPath, hex, String(REPORT_SIZE), '7'],
       { windowsHide: true, timeout: SCRIPT_TIMEOUT_MS }, (err, stdout) => {
@@ -98,12 +114,12 @@ async function readBattery(logicalDevice) {
   for (const channel of candidates(logicalDevice)) {
     let reports;
     try {
-      reports = await exchange(channel.path);
+      reports = await exchange(channel.path, isAw920(logicalDevice) ? AW920_REQUEST : undefined);
     } catch (e) {
       lastError = e; // this collection doesn't take the request
       continue;
     }
-    const reading = parseReports(reports);
+    const reading = isAw920(logicalDevice) ? parseAw920(reports) : parseReports(reports);
     // The Xbox Maxwell on its own USB-C cable (4b1e) always charges there.
     if (reading && !reading.off) return logicalDevice.productId === 0x4b1e ? { ...reading, charging: true } : reading;
     // Only the command collection takes the request, and the headset does not answer there
@@ -113,4 +129,4 @@ async function readBattery(logicalDevice) {
   throw lastError;
 }
 
-module.exports = { id: 'audeze', matches, readBattery, buildRequest, parseReports, candidates };
+module.exports = { id: 'audeze', matches, readBattery, buildRequest, parseReports, parseAw920, candidates };

@@ -23,6 +23,10 @@ const TELINK = 0x320f;
 // sum filled in (HaloBattery cherry.py, from B1Chat/BatteryWatch, on the dongle).
 const CHERRY = 0x046a;
 const REQUEST_CHERRY = pad([0x04, 0x72, 0x00, 0x1a, 0x03, 0x00, 0x00, 0x55], 8);
+// Lenovo Legion M410 (17ef:6198 receiver, 6197 cable): the same register with other lengths (HaloBattery
+// lenovo_m410.json, 83 % on hardware).
+const LENOVO = 0x17ef;
+const LENOVO_FORMS = [pad([0x04, 0x32, 0x00, 0x1a, 0x18], 8), pad([0x04, 0x52, 0x00, 0x1a, 0x38], 8)];
 const channelOf = (d) => d.channels.find((c) => c.usagePage === 0xff1c && c.usage === 0x92);
 // Keyboards on this collection, e.g. the Wobkey Rainy75 on its 320f:5088 dongle ("Wireless Gaming
 // Keyboard", issues #65, #363, #407). It answers the plain request with the frame below, values
@@ -69,6 +73,7 @@ async function keyboardBursts(channel) {
 // before, except on Telink's 320f receivers, where the next form may still give the level (issue #11).
 async function mouseRead(channel, d) {
   const forms = d.vendorId === CHERRY ? [REQUEST_CHERRY, REQUEST_SUMMED]
+    : d.vendorId === LENOVO ? LENOVO_FORMS
     : d.vendorId === TELINK ? [REQUEST, REQUEST_SUMMED, REQUEST_SHORT] : [REQUEST, REQUEST_SUMMED];
   let off = null;
   for (const request of forms) {
