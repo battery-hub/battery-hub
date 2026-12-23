@@ -439,6 +439,33 @@ pub fn hyperx_cloud3_steps() -> Vec<Step> {
     ]
 }
 
+/// table.js `hyperx01c0Level`: Cloud III S, Stinger 3, MIX 2: 0c 02 03 01 00 <question> on collection
+/// 0x01C0, the answer at byte 6. (upgrade-electron 4304fbe)
+pub fn hyperx_01c0_level() -> Step {
+    // a level of 0 with nothing behind it is our own question handed back
+    Step::new(pad(&[0x0c, 0x02, 0x03, 0x01, 0x00, 0x06], 52), |f, _, _| {
+        if f.len() < 7 || f[0] != 0x0c || f[5] != 0x06 || f[6..].iter().take(3).all(|&b| b == 0) {
+            None
+        } else if f[6] > 100 {
+            Some(OFFLINE)
+        } else {
+            Some(Part::level(f[6]))
+        }
+    })
+}
+
+/// table.js `hyperx01c0Charging`.
+pub fn hyperx_01c0_charging() -> Step {
+    Step::new(pad(&[0x0c, 0x02, 0x03, 0x01, 0x00, 0x48], 52), |f, _, _| {
+        if f.len() < 7 || f[0] != 0x0c || f[5] != 0x48 {
+            return None;
+        }
+        hyperx_charging(f[6])
+    })
+    .with_timeout(400)
+    .optional()
+}
+
 /// table.js `cloud2Level`: the Cloud II's level answer has the cell's millivolts at bytes 5-6; all zero
 /// is no reading.
 pub fn cloud2_level(f: &[u8]) -> Option<Part> {
@@ -538,6 +565,25 @@ pub fn alpha_step(command: u8, parse: impl Fn(&[u8], &Partial) -> Option<Part> +
         }
         parse(f, sofar)
     })
+}
+
+/// table.js `hyperxAlphaSteps`: the Cloud Alpha Wireless's link, charging and level.
+pub fn hyperx_alpha_steps() -> Vec<Step> {
+    vec![
+        alpha_step(0x03, |f, _| Some(if f[3] == 0x01 { OFFLINE } else { Part::empty() })),
+        alpha_step(0x0c, |f, _| Some(Part::charging(f[3] == 0x01))),
+        // A level of 0 is not a reading: a headset that flat can't answer. HeadsetControl skips
+        // the level while charging; with the headset off the dongle answers 0 too.
+        alpha_step(0x0b, |f, sofar| {
+            Some(if f[3] > 0 {
+                Part::level(clamp_percent(f[3].into()))
+            } else if sofar.charging == Some(true) {
+                Part::empty()
+            } else {
+                OFFLINE
+            })
+        }),
+    ]
 }
 
 /// SteelSeries Aerox and Prime: byte 1 has the charging flag on top and the level in 5 % steps from
@@ -645,6 +691,97 @@ pub const LI_ION: [(f64, f64); 8] = [
 /// Logitech's newer headsets answer a fixed-index battery request on 0xFFA0 (HeadsetControl #581
 /// for the G325, its logitech_gpro_x2_lightspeed legacy request for the PRO X 2).
 pub const LOGITECH_CENTURION: Rule = Rule { usage_page: Some(0xffa0), usage: UsageRule::Is(0x01), interface: Some(3), path: None };
+
+/// The battery feature's index, passed from the lookup step to the battery step.
+pub const CENTURION_BATTERY: &str = "_battery";
+
+fn is_centurion(f: &[u8], length: usize) -> bool {
+    f.len() >= length && f[0] == 0x50 && f[1] == 0x23
+}
+
+/// The bridge event 03 00 00 00 and the refusal FF 03 1A: the headset isn't there.
+fn centurion_off(f: &[u8]) -> bool {
+    f[4..8] == [0x03, 0, 0, 0] || f[4..7] == [0xff, 0x03, 0x1a]
+}
+
+fn centurion_level(level: u8, state: u8) -> Option<Part> {
+    (1..=100).contains(&level).then(|| Part::new(level, state == 1 || state == 2))
+}
+
+fn centurion_index(reading: &Partial) -> Option<u8> {
+    reading.scratch_value(CENTURION_BATTERY).filter(|&i| i != 0).map(|i| i as u8)
+}
+
+fn centurion_found(index: u8) -> Option<Part> {
+    (index != 0).then(|| Fields::default().with_scratch(CENTURION_BATTERY, i64::from(index)).into())
+}
+
+/// Report 50 of Logitech's newer headsets: 50 23 <length> 00 <payload>. The headset is asked where its
+/// battery feature 0x0104 is, then for <level> <the level in tens, as G HUB shows it> <state>: 1 and 2
+/// charging, 3 full. Behind a receiver the payload goes through its bridge at index 3; on its own cable
+/// there is no bridge ([`centurion_cable_steps`]). Software id 0x0a, so G HUB's own answers (0x0b, 0x0f)
+/// are skipped. The JS default for `level_at` is 11. (upgrade-electron 4304fbe)
+pub fn centurion_steps(level_at: usize) -> Vec<Step> {
+    vec![
+        Step::new(pad(&[0x50, 0x23, 0x0a, 0x00, 0x03, 0x1a, 0x00, 0x05, 0x00, 0x00, 0x0a, 0x01, 0x04], 64), |f, _, _| {
+            if !is_centurion(f, 12) {
+                None
+            } else if centurion_off(f) {
+                Some(OFFLINE)
+            } else if f[4] != 0x03 || f[5] != 0x10 || f[9] != 0x00 || f[10] != 0x0a {
+                None
+            } else {
+                centurion_found(f[11])
+            }
+        }),
+        Step::skippable(
+            |r| Some(pad(&[0x50, 0x23, 0x08, 0x00, 0x03, 0x1a, 0x00, 0x03, 0x00, centurion_index(r)?, 0x0a], 64)),
+            move |f, _, r| {
+                if !is_centurion(f, 14) {
+                    None
+                } else if centurion_off(f) {
+                    Some(OFFLINE)
+                } else if f[4] != 0x03 || f[5] != 0x10 || Some(f[9]) != centurion_index(r) || f[10] != 0x0a {
+                    None
+                } else {
+                    centurion_level(f[level_at], f[13])
+                }
+            },
+        ),
+    ]
+}
+
+/// table.js `centurionCableSteps`: the same questions to a headset on its own cable, without the bridge.
+pub fn centurion_cable_steps() -> Vec<Step> {
+    vec![
+        // a length of 5 is our own question handed back
+        Step::new(pad(&[0x50, 0x23, 0x05, 0x00, 0x00, 0x0a, 0x01, 0x04], 64), |f, _, _| {
+            if !is_centurion(f, 7) || f[2] == 0x05 || f[4] != 0x00 || f[5] != 0x0a {
+                return None;
+            }
+            centurion_found(f[6])
+        }),
+        Step::skippable(
+            |r| Some(pad(&[0x50, 0x23, 0x03, 0x00, centurion_index(r)?, 0x0a], 64)),
+            |f, _, r| {
+                if !is_centurion(f, 9) || Some(f[4]) != centurion_index(r) || f[5] != 0x0a {
+                    return None;
+                }
+                centurion_level(f[6], f[8])
+            },
+        ),
+    ]
+}
+
+/// The G325's old fixed question, now its fallback: the battery at index 7.
+pub fn centurion_fixed_step() -> Step {
+    Step::new(pad(&[0x50, 0x23, 0x0b, 0x00, 0x03, 0x1a, 0x00, 0x03, 0x00, 0x07, 0x0a], 64), |f, _, _| {
+        if !is_centurion(f, 14) || f[2] != 0x0b || f[5] != 0x10 || f[9] != 0x07 {
+            return None;
+        }
+        centurion_level(f[12], f[13])
+    })
+}
 
 /// EPOS "Capricorn" datagrams (hiyufan/eposctl, MIT: decompiled from EPOS Gaming Suite, checked on
 /// an H3PRO dongle): report 1 on FFFF/0001, 01 EB FE 01 00 <kind> <node> <body length> <CRC-8 of
@@ -879,6 +1016,50 @@ pub fn black_shark_v3x(command: u8, parse: impl Fn(u8) -> Option<Part> + Send + 
     })
 }
 
+/// table.js `blackSharkV3xSteps`.
+pub fn black_shark_v3x_steps() -> Vec<Step> {
+    vec![
+        black_shark_v3x(0x80, |v| Some(if (1..=100).contains(&v) { Part::level(v) } else { OFFLINE })),
+        black_shark_v3x(0x84, |v| Some(Part::charging(v == 1))),
+    ]
+}
+
+/// table.js `razerAirohaSteps` (Barracuda V2 Pro): output report 2, 02 00 60 00 00 00 <size> <class>
+/// <command>, XOR of bytes 3-61 at 62; 00 87 wakes the headset, 07 80 the level, 07 84 charging (1, 4, 5).
+/// (upgrade-electron 4304fbe)
+pub fn razer_airoha_steps() -> Vec<Step> {
+    let ask = |size: u8, class: u8, command: u8, parse: fn(&[u8]) -> Option<Part>| {
+        let mut request = pad(&[0x02, 0x00, 0x60, 0x00, 0x00, 0x00, size, class, command], 64);
+        request[62] = request[3..62].iter().fold(0, |x, b| x ^ b);
+        Step::new(request, move |f, _, _| {
+            if f.len() < 11 || f[..3] != [0x02, 0x02, 0x60] || f[7] != class || f[8] != command {
+                return None;
+            }
+            parse(f)
+        })
+    };
+    vec![
+        ask(0, 0x00, 0x87, |_| Some(Part::empty())).with_timeout(600).optional(),
+        ask(0, 0x07, 0x80, |f| Some(if f[10] == 0 { OFFLINE } else { Part::level(clamp_percent(f[10].into())) })),
+        ask(2, 0x07, 0x84, |f| (f[10] <= 5).then(|| Part::charging(matches!(f[10], 1 | 4 | 5)))).with_timeout(600).optional(),
+    ]
+}
+
+/// table.js `razerFeature40`: Razer's protocol 40 over feature report 2: 02 <status> <transaction id> 00 00
+/// 00 <size> <class> <command> <data>, XOR of bytes 3-61 at 62. `command` = size, class, command, data.
+/// (upgrade-electron 4304fbe)
+pub fn razer_feature40(command: &[u8], parse: impl Fn(&[u8], &Partial) -> Option<Part> + Send + Sync + 'static, id: u8) -> Step {
+    let mut request = pad(&[&[0x02, 0x00, id, 0x00, 0x00, 0x00], command].concat(), 64);
+    request[62] = request[3..62].iter().fold(0, |x, b| x ^ b);
+    let (class, number) = (command[1], command[2]);
+    feature_step(request, 0x02, 64, 110, 4, move |f, _, reading| {
+        if f.len() < 11 || f[..3] != [0x02, 0x02, id] || f[7] != class || f[8] != number {
+            return None;
+        }
+        parse(f, reading)
+    })
+}
+
 /// Millivolts outside what a Li-ion cell can read are a stray frame (HaloBattery's 2500-4500 check).
 pub const MV_MIN: u32 = 2500;
 pub const MV_MAX: u32 = 4500;
@@ -933,6 +1114,18 @@ pub fn hyperx_alpha2_steps() -> Vec<Step> {
             }
         }),
     ]
+}
+
+/// table.js `hyperxHeartbeat`: Pulsefire Dart (kind 03) and Haste Wireless (09), the heartbeat 00 51. 51 00 02
+/// EC 05 comes while the dongle has no level: not 5 %.
+pub fn hyperx_heartbeat(kind: u8) -> Step {
+    Step::new(pad(&[0x00, 0x51], 65), move |f, _, _| {
+        if f.len() < 6 || f[..4] != [0x51, 0, 0, kind] || f[4] < 1 || f[4] > 100 {
+            None
+        } else {
+            Some(Part::new(f[4], f[5] == 1))
+        }
+    })
 }
 
 /// ROG keyboards' 12 01 reply (G-Helper AsusKeyboard.cs ParseBattery): 12 01 .. .. .. <level> ..

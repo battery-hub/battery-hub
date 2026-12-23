@@ -106,6 +106,26 @@ pub static RAZER_DEVICES: &[(u16, u8, &str)] = &[
     (0x02d4, 0x1f, "blackwidow v4 low profile tenkeyless hyperspeed wired"),
     (0x02d5, 0x9f, "blackwidow v4 tenkeyless hyperspeed wireless"),
     (0x02d7, 0x1f, "blackwidow v4 tenkeyless hyperspeed wired"),
+    // Ids and battery support from Razer's own Synapse manifests (read 2026-12-22), the transaction ids by family:
+    // 1f for mice and keyboards on a cable, 9f for a keyboard behind its receiver. OpenRazer PRs name the same for
+    // the BlackWidow V4 Low Profile (#2700, owners report it works) and the Pro Type Ergo and Ultra. The rest
+    // nobody has confirmed. (upgrade-electron 4304fbe)
+    (0x02c9, 0x9f, "blackwidow v4 low profile hyperspeed wireless"),
+    (0x02cc, 0x1f, "blackwidow v4 low profile hyperspeed wired"),
+    (0x02b4, 0x9f, "blackwidow v4 pro 75% wireless"),
+    (0x02b3, 0x1f, "blackwidow v4 pro 75% wired"),
+    (0x02c2, 0x9f, "pro type ergo wireless"),
+    (0x02c4, 0x1f, "pro type ergo wired"),
+    (0x027b, 0x9f, "pro type ultra wireless"),
+    (0x0277, 0x1f, "pro type ultra wired"),
+    (0x02f5, 0x9f, "reclusa mini wireless"),
+    (0x02f4, 0x1f, "reclusa mini wired"),
+    (0x00ef, 0x1f, "deathadder v4 pro carbon fiber edition wired"),
+    (0x00f0, 0x1f, "deathadder v4 pro carbon fiber edition wireless"),
+    (0xb005, 0x1f, "viper v4 hyperspeed"),
+    (0xb007, 0x1f, "deathadder v4 hyperspeed"),
+    (0xb00a, 0x1f, "basilisk v3 pro 35k xbox edition wired"),
+    (0xb00b, 0x1f, "basilisk v3 pro 35k xbox edition wireless"),
 ];
 
 #[cfg(test)]
@@ -134,7 +154,7 @@ mod tests {
     /// (hex without padding, as JS toString(16) writes it), computed from the JS module.
     #[test]
     fn the_table_is_the_js_table() {
-        assert_eq!(RAZER_DEVICES.len(), 93);
+        assert_eq!(RAZER_DEVICES.len(), 109);
         let mut hash: u32 = 0x811c9dc5;
         for (pid, tid, name) in RAZER_DEVICES {
             for b in format!("{pid:x},{tid:x},{name}\n").bytes() {
@@ -142,9 +162,9 @@ mod tests {
                 hash = hash.wrapping_mul(0x01000193);
             }
         }
-        assert_eq!(hash, 0xeb4e584c);
+        assert_eq!(hash, 0x14e9fb40);
         assert_eq!(RAZER_DEVICES[0], (0x001f, 0xff, "naga epic"));
-        assert_eq!(RAZER_DEVICES[92], (0x02d7, 0x1f, "blackwidow v4 tenkeyless hyperspeed wired"));
+        assert_eq!(RAZER_DEVICES[108], (0xb00b, 0x1f, "basilisk v3 pro 35k xbox edition wireless"));
         // test/check-1203 'Razer Mouse Dock Pro 1532:00a4 (#336) is read with transaction id 0x1F'
         assert_eq!(RAZER_DEVICES.iter().find(|(pid, _, _)| *pid == 0x00a4), Some(&(0x00a4, 0x1f, "mouse dock pro")));
     }

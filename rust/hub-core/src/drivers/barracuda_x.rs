@@ -33,6 +33,13 @@
 //!   an answer, as Synapse does; local mode once on the way out. Captured replies: 21 01 01 4B =
 //!   75 %. The dongle also pushes 02 0D 50 49 01 C0 status reports, which don't fit a frame and are
 //!   skipped. Not confirmed on hardware yet. (upgrade-electron c7561ab)
+//! - 0x053A / 0x053C Barracuda Pro and Barracuda (2.4) dongles, 0x0539 / 0x053B their cables: the
+//!   BlackShark's exchange in the Macronix frame (01 80 <len> <race>, no app mode) with sequence 08. Read
+//!   on hardware by HaloBattery (Pro) and a Linux project (2.4); the cable ids are Razer's only.
+//! - 0x0583, 0x0584 newer revisions of those two, and 0x0A49 the BlackShark V2 Pro for Xbox with its
+//!   switch on PC: Razer's bundles put them on the BlackShark's class, asked the same way.
+//! - 0x054E the earlier Barracuda X (2022) dongle, like the 0550 (krisgfx9, on hardware).
+//!   (upgrade-electron 4304fbe)
 //!
 //! The level is the headset's own percentage and charging is its cable flag, both "customer data"
 //! GETs (group 0x08) answered with op 01 and no 0x80|seq: from nightdevx/barracuda-x-battery (MIT,
@@ -56,6 +63,19 @@ const RAZER: u16 = 0x1532;
 const MACRONIX: u16 = 0x0552;
 const YSTECH: u16 = 0x0550;
 const BLACKSHARK: u16 = 0x0555;
+const YSTECH_IDS: [u16; 2] = [YSTECH, 0x054e];
+const BLACKSHARK_IDS: [u16; 4] = [BLACKSHARK, 0x0583, 0x0584, 0x0a49];
+const BARRACUDA_PRO_IDS: [u16; 4] = [0x053a, 0x0539, 0x053c, 0x053b];
+
+/// JS `DIRECT_IDS`: remote mode is sent blind, with a fixed sequence byte.
+fn is_direct(product_id: u16) -> bool {
+    BLACKSHARK_IDS.contains(&product_id) || BARRACUDA_PRO_IDS.contains(&product_id)
+}
+
+fn fixed_sequence(product_id: u16) -> u8 {
+    if BARRACUDA_PRO_IDS.contains(&product_id) { 0x08 } else { 0x00 }
+}
+
 /// The BlackShark's pause between its two remote-mode frames.
 const BLACKSHARK_REMOTE_GAP_MS: u64 = 35;
 const VENDOR_PAGE: u16 = 0xff00;
@@ -114,13 +134,19 @@ pub fn frame_for(product_id: u16, race: &[u8]) -> Vec<u8> {
         frame.extend_from_slice(race);
         return frame;
     }
+    if BARRACUDA_PRO_IDS.contains(&product_id) {
+        let mut frame = vec![0x01, 0x80, race.len() as u8];
+        frame.extend_from_slice(race);
+        frame.resize(frame.len().max(REPORT_SIZE), 0);
+        return frame;
+    }
     // (a request longer than the report would grow it, as the JS array does)
     let mut frame = vec![0u8; REPORT_SIZE.max(5 + race.len())];
     frame[0] = 0x02;
     frame[1] = 0x80;
     frame[2] = race.len() as u8;
     frame[5..5 + race.len()].copy_from_slice(race);
-    if product_id == BLACKSHARK {
+    if BLACKSHARK_IDS.contains(&product_id) {
         return frame;
     }
     let crc = crc16_xmodem(&frame);
@@ -180,7 +206,7 @@ fn find_frame(report: &[u8], offset: usize, length: usize, answer: Answer) -> Op
 
 /// The RACE frame answering a request in an input report from either bridge, or `None`.
 pub fn reply_in(product_id: u16, r: &[u8], answer: Answer) -> Option<&[u8]> {
-    if product_id == MACRONIX {
+    if product_id == MACRONIX || BARRACUDA_PRO_IDS.contains(&product_id) {
         if r.len() < 3 || r[0] != 0x01 || r[1] != 0x80 {
             return None;
         }
@@ -235,7 +261,7 @@ pub fn from_samples(samples: &[u32]) -> Option<Reading> {
 }
 
 /// The session.js calls this driver makes. `Hid` is the real thing; the tests simulate a dongle.
-trait Io {
+pub(super) trait Io {
     fn acquire(&mut self, path: &CStr) -> Res<()>;
     fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>>;
     fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize>;
@@ -276,7 +302,7 @@ fn ms_left(deadline: Instant) -> i32 {
 /// customer-data GET, which is answered by that instead of the sequence number. `Ok(None)` when
 /// nothing answered; `Err` only for a failed HID call.
 fn race(io: &mut impl Io, path: &CStr, product_id: u16, (group, body): Command<'_>, custom: Option<u8>) -> Res<Option<Vec<u8>>> {
-    let seq = if product_id == BLACKSHARK { 0 } else { next_sequence() };
+    let seq = if is_direct(product_id) { fixed_sequence(product_id) } else { next_sequence() };
     let answer = match custom {
         Some(cmd) => custom_answer(cmd),
         None => answers(group, seq),
@@ -359,35 +385,35 @@ fn in_remote_mode(io: &mut impl Io, path: &CStr, product_id: u16) -> Result<Hear
     Ok(Heard::Samples(samples))
 }
 
-/// A BlackShark frame (sequence 0) sent without waiting for an answer.
-fn send_blackshark(io: &mut impl Io, path: &CStr, (group, body): Command<'_>) -> Res<usize> {
-    let mut request = vec![0x50, 0x41, group, 0x00];
+/// A frame with the fixed sequence, sent without waiting for an answer.
+fn send_direct(io: &mut impl Io, path: &CStr, product_id: u16, (group, body): Command<'_>) -> Res<usize> {
+    let mut request = vec![0x50, 0x41, group, fixed_sequence(product_id)];
     request.extend_from_slice(body);
-    io.write(path, &frame_for(BLACKSHARK, &request))
+    io.write(path, &frame_for(product_id, &request))
 }
 
-/// JS `readBlackShark`'s `try` block: remote mode twice, then the percentage and cable flag.
-fn blackshark_in_remote_mode(io: &mut impl Io, path: &CStr) -> Result<Reading, Stop> {
+/// JS `readDirect`'s `try` block: remote mode twice, then the percentage and cable flag.
+fn direct_in_remote_mode(io: &mut impl Io, path: &CStr, product_id: u16) -> Result<Reading, Stop> {
     for _ in 0..2 {
-        send_blackshark(io, path, REMOTE_MODE).map_err(Stop::Hid)?;
+        send_direct(io, path, product_id, REMOTE_MODE).map_err(Stop::Hid)?;
         io.sleep(BLACKSHARK_REMOTE_GAP_MS);
     }
     let (group, body) = custom_get(PERCENT);
-    let percent = custom_value(race(io, path, BLACKSHARK, (group, &body), Some(PERCENT)).map_err(Stop::Hid)?.as_deref());
+    let percent = custom_value(race(io, path, product_id, (group, &body), Some(PERCENT)).map_err(Stop::Hid)?.as_deref());
     let Some(percent) = percent.filter(|p| *p <= 100) else {
         return Err(Stop::Headset("headset is off"));
     };
     let (group, body) = custom_get(CABLE);
-    let cable = custom_value(race(io, path, BLACKSHARK, (group, &body), Some(CABLE)).map_err(Stop::Hid)?.as_deref());
+    let cable = custom_value(race(io, path, product_id, (group, &body), Some(CABLE)).map_err(Stop::Hid)?.as_deref());
     Ok(Reading::new(percent, cable == Some(1)))
 }
 
-/// JS `readBlackShark`: local mode once on the way out, whatever happened (as below, not after a
+/// JS `readDirect`: local mode once on the way out, whatever happened (as below, not after a
 /// failed HID call).
-fn read_blackshark(io: &mut impl Io, path: &CStr) -> Res<Reading> {
-    let heard = blackshark_in_remote_mode(io, path);
+fn read_direct(io: &mut impl Io, path: &CStr, product_id: u16) -> Res<Reading> {
+    let heard = direct_in_remote_mode(io, path, product_id);
     if !matches!(heard, Err(Stop::Hid(_))) {
-        let _ = send_blackshark(io, path, LOCAL_MODE);
+        let _ = send_direct(io, path, product_id, LOCAL_MODE);
     }
     match heard {
         Ok(reading) => Ok(reading),
@@ -396,14 +422,14 @@ fn read_blackshark(io: &mut impl Io, path: &CStr) -> Res<Reading> {
     }
 }
 
-fn read_battery_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
+pub(super) fn read_battery_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
     let channel = channel_of(d).ok_or_else(|| "no command channel".to_string())?;
     let path = channel.path.as_c_str();
     let product_id = d.product_id;
     io.acquire(path)?;
     io.read_queued(path)?;
-    if product_id == BLACKSHARK {
-        return read_blackshark(io, path);
+    if is_direct(product_id) {
+        return read_direct(io, path, product_id);
     }
     if product_id == MACRONIX && !enter_app_mode(io, path)? {
         return Err("headset is not answering".into());
@@ -429,7 +455,7 @@ impl Driver for BarracudaX {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        d.vendor_id == RAZER && [MACRONIX, YSTECH, BLACKSHARK].contains(&d.product_id) && channel_of(d).is_some()
+        d.vendor_id == RAZER && (d.product_id == MACRONIX || YSTECH_IDS.contains(&d.product_id) || is_direct(d.product_id)) && channel_of(d).is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {

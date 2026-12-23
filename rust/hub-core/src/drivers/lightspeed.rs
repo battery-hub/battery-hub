@@ -23,13 +23,15 @@ const LOGITECH: u16 = 0x046d;
 /// the low nibble> <wpid lo> <wpid hi> <serial ..>`, and the name at 0x60+slot, asked with 01: `<sub> 01
 /// <length> <ASCII...>`. Bolt is not confirmed on hardware yet. (upgrade-electron 778b37d)
 pub const BOLT: u16 = 0xc548;
-/// Receivers split into one card per paired device (the G913 TKL / G502 X receiver, #210; Bolt).
-pub const RECEIVER_PIDS: [u16; 2] = [0xc547, BOLT];
+/// Receivers split into one card per paired device (the G913 TKL / G502 X receiver, #210; Bolt). c54d (PRO X
+/// SUPERLIGHT 2, 2 DEX, 2c) and c545 (G915 TKL) hold two devices each (Solaar's receiver dumps).
+pub const RECEIVER_PIDS: [u16; 4] = [0xc547, 0xc54d, 0xc545, BOLT];
 /// Lightspeed receivers that hold one device (Linux's hid-logitech-dj lists c539 and c53f as its
 /// gaming receivers). They aren't split: the receiver's card is that one device, so it can ask the
 /// device which unit it is (see hidpp identify), and its cable card joins it (issue #243, G903).
-/// c543: the G PRO 2 LIGHTSPEED's receiver (Linux hid-logitech-dj, #489; upgrade-electron 5b32f6e).
-pub const SINGLE_RECEIVER_PIDS: [u16; 3] = [0xc539, 0xc53f, 0xc543];
+/// c543: the G PRO 2 LIGHTSPEED's receiver (Linux hid-logitech-dj, #489; upgrade-electron 5b32f6e);
+/// c541 the G915's, c53d the G613's (Solaar).
+pub const SINGLE_RECEIVER_PIDS: [u16; 5] = [0xc539, 0xc53f, 0xc543, 0xc541, 0xc53d];
 
 /// lightspeed.js `isSingleReceiver`.
 pub fn is_single_receiver(device: &LogicalDevice) -> bool {

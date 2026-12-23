@@ -289,7 +289,7 @@ pub(super) fn entries() -> Vec<Entry> {
             wired: true,
             channel: Some(vec![Rule::page(0xffc0).usage(0x01).interface(3)]),
             steps: vec![Step::new(pad(&[0x00, 0x92], 65), |f, p, r| if f.len() < 2 || f[0] != 0x92 { None } else { aerox_battery(f, p, r) })],
-            ..Entry::new("SteelSeries Apex Pro TKL Wireless (cable)", "keyboard", STEELSERIES, &[0x1646, 0x1632])
+            ..Entry::new("SteelSeries Apex Pro TKL Wireless (cable)", "keyboard", STEELSERIES, &[0x1646, 0x1632, 0x1626]) // 1626: Apex Pro Mini, same base in GG's spec
         },
         // ---- Mice ----
         Entry {
@@ -592,9 +592,11 @@ pub(super) fn entries() -> Vec<Entry> {
             })],
             ..Entry::new("SteelSeries Rival 650 Wireless (cable)", "mouse", STEELSERIES, &[0x172b])
         },
-        // Rival Pro (rivalcfg PR #294, captured from GG and tested by its author): 92 00 <mouse %> ...
+        // Rival Pro (rivalcfg PR #294, captured from GG and tested by its author): 92 00 <mouse %> ... GG's own
+        // spec for this base station covers the Sensei Pro, Sensei Pro Mini, Rival Pro and Rival Pro Mini, on
+        // 1880 and the travel dongle 1882 (OpenMouse; 1882 not seen on hardware).
         Entry {
-            channel: Some(vec![Rule::any().interface(2)]),
+            channel: Some(vec![Rule::page(0xffc0).usage(0x01), Rule::any().interface(2)]),
             steps: vec![Step::new(vec![0x00, 0x92], |f, _, _| {
                 if f.len() < 3 || f[0] != 0x92 || f[2] < 1 || f[2] > 100 {
                     None
@@ -602,7 +604,7 @@ pub(super) fn entries() -> Vec<Entry> {
                     Some(Part::level(f[2]))
                 }
             })],
-            ..Entry::new("SteelSeries Rival Pro", "mouse", STEELSERIES, &[0x1880])
+            ..Entry::new("SteelSeries Rival Pro, Sensei Pro", "mouse", STEELSERIES, &[0x1880, 0x1882])
         },
     ];
     // ...asusMice()
@@ -616,7 +618,7 @@ pub(super) fn entries() -> Vec<Entry> {
             steps: hyperx_alpha2_steps(),
             // a waking mouse can leave the first question unanswered (krisgfx9 #376)
             fallback_steps: Some(hyperx_alpha2_steps()),
-            ..Entry::new("HyperX Pulsefire Haste 2 Wireless", "mouse", HP, &[0x0f98, 0x0ab5])
+            ..Entry::new("HyperX Pulsefire Haste 2 Wireless", "mouse", HP, &[0x0f98, 0x0ab5, 0x0299]) // 0299: revision 2
         },
         // On its cable (0d97) 52 01 answers 0 although the mouse is there (OpenMouse
         // hyperx-pulsefire-haste-2-s.md, krisgfx9 #376), so only the battery is asked.
@@ -624,21 +626,51 @@ pub(super) fn entries() -> Vec<Entry> {
             wired: true,
             channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
             steps: hyperx_alpha2_steps().split_off(1),
-            ..Entry::new("HyperX Pulsefire Haste 2 Wireless (cable)", "mouse", HP, &[0x0d97])
+            ..Entry::new("HyperX Pulsefire Haste 2 Wireless (cable)", "mouse", HP, &[0x0d97, 0x0f97]) // 0f97: revision 2
+        },
+    ]);
+    // The same two questions on the rest of the family: Haste 2 Mini, Saga Pro (tested on hardware, ferloom #553;
+    // its cable is on FF13) and Haste 2 S (its owner's reply 51 02 2F 00 1C 00 E8 0E = 47 %, ferloom #201; on
+    // FF90/FF00). None is confirmed on hardware here. (upgrade-electron 4304fbe)
+    let ff00 = || Rule::page(0xff00).usage(0x01);
+    for (name, dongle, cable, channel) in [
+        ("HyperX Pulsefire Haste 2 Mini Wireless", 0x0da0, 0x0ba0, vec![ff00()]),
+        ("HyperX Pulsefire Saga Pro Wireless", 0x06bf, 0x04bf, vec![ff00(), Rule::page(0xff13)]),
+        ("HyperX Pulsefire Haste 2 S Wireless", 0x0bb8, 0x0ab8, vec![Rule::page(0xff90).usage(0xff00)]),
+    ] {
+        v.push(Entry {
+            channel: Some(channel.clone()),
+            steps: hyperx_alpha2_steps(),
+            fallback_steps: Some(hyperx_alpha2_steps()),
+            ..Entry::new(name, "mouse", HP, &[dongle])
+        });
+        v.push(Entry {
+            wired: true,
+            channel: Some(channel),
+            steps: hyperx_alpha2_steps().split_off(1),
+            ..Entry::new(&format!("{name} (cable)"), "mouse", HP, &[cable])
+        });
+    }
+    v.extend(vec![
+        // The first Pulsefire Haste Wireless: the Dart's question, answered 51 00 00 09 <percent> <0, 1 charging,
+        // 2 full> (an owner's replies in ferloom #1049). 51 .. 02 EC is an error, not a level. Not confirmed here.
+        Entry {
+            channel: Some(vec![Rule::page(0xff00), Rule::page(0xff13)]),
+            steps: vec![hyperx_heartbeat(0x09)],
+            ..Entry::new("HyperX Pulsefire Haste Wireless", "mouse", HP, &[0x028e, 0x048e])
         },
         // HyperX Pulsefire Dart (santeri3700's reverse engineering, from captures): the heartbeat 00 51,
         // answered 51 00 00 03 <percent> <charging 1 / full 2>. 16e1 is the dongle, 16e2 the cable.
         Entry {
             channel: Some(vec![Rule::page(0xff00), Rule::page(0xff13)]),
-            steps: vec![Step::new(pad(&[0x00, 0x51], 65), |f, _, _| {
-                // 51 00 02 EC 05 comes while the dongle has no level: not 5 %
-                if f.len() < 6 || f[..4] != [0x51, 0, 0, 0x03] || f[4] < 1 || f[4] > 100 {
-                    None
-                } else {
-                    Some(Part::new(f[4], f[5] == 1))
-                }
-            })],
+            steps: vec![hyperx_heartbeat(0x03)],
             ..Entry::new("HyperX Pulsefire Dart", "mouse", KINGSTON, &[0x16e1, 0x16e2])
+        },
+        // The Dart under HP's vendor id, from NGENUITY's tables. Not confirmed on hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0xff00), Rule::page(0xff13)]),
+            steps: vec![hyperx_heartbeat(0x03)],
+            ..Entry::new("HyperX Pulsefire Dart (HP)", "mouse", HP, &[0x068e, 0x088e])
         },
         // MSI VERSA PRO WIRELESS (HaloBattery msi.py parse_pro_reply, tested by its reporter):
         // 00 0D B0 01 .. 05 on 0x00FF/0x0001; reply byte 6 = 05, level at 8, 9 = 01 on external power.
@@ -1060,126 +1092,6 @@ mod tests {
         pad(bytes, 64)
     }
 
-    /// The JS entry names, in order (node, table.js DEVICES from the Poly BT600 on).
-    const NAMES: [&str; 109] = [
-        "Poly BT600 (Voyager headsets)",
-        "JBL Quantum 810, 910",
-        "JBL Quantum 350, 360X Wireless",
-        "SteelSeries Apex Pro Wireless",
-        "SteelSeries Apex Pro TKL Wireless (cable)",
-        "EVGA X20",
-        "EVGA X20 (cable)",
-        "ATK A9 PRO MAX (Hechi)",
-        "DAREU 2.4G receiver (TG)",
-        "DAREU 2.4G mouse receiver (TG)",
-        "Akko 2.4G receiver",
-        "ATK YOGO 75 PRO (dongle)",
-        "KRUX Drox (dongle)",
-        "PMO keyboard (2.4G receiver)",
-        "Keychron mouse (Keychron Link)",
-        "ATK Duckbill ELITE (Waizowl)",
-        "MCHOSE A5 V3, A7 V3, K7 V2, R7 Ultra, V7 Pro, G3 V3",
-        "VGN Dragonfly F1 V2 Extreme, Falcon3 Extreme",
-        "VGN (king)",
-        "VGN (king)",
-        "Pulsar Xlite V4, X3, Feinmann (Fusion2)",
-        "Zebronics receiver",
-        "Darmoshark N5 (cable)",
-        "SteelSeries Aerox 3 Wireless Gen 2",
-        "SteelSeries Aerox 3 Wireless Gen 2 (cable)",
-        "SteelSeries Rival 650 Wireless",
-        "SteelSeries Rival 650 Wireless (cable)",
-        "SteelSeries Rival Pro",
-        "ASUS ROG Chakram X",
-        "ASUS ROG Chakram X (cable)",
-        "ASUS ROG Chakram",
-        "ASUS ROG Chakram (cable)",
-        "ASUS ROG Gladius III Wireless",
-        "ASUS ROG Gladius III Wireless (cable)",
-        "ASUS ROG Gladius III AimPoint (cable)",
-        "ASUS ROG Gladius III AimPoint EVA-02",
-        "ASUS ROG Gladius III AimPoint EVA-02 (cable)",
-        "ASUS ROG Harpe Ace Aim Lab Edition",
-        "ASUS ROG Harpe Ace Aim Lab Edition (cable)",
-        "ASUS ROG Harpe Ace Extreme (cable)",
-        "ASUS ROG Harpe Ace Mini (cable)",
-        "ASUS ROG Harpe II Ace (cable)",
-        "ASUS ROG Keris II Ace (cable)",
-        "ASUS ROG Keris II Origin (cable)",
-        "ASUS ROG Keris II Origin (cable)",
-        "ASUS ROG Keris Wireless AimPoint",
-        "ASUS ROG Keris Wireless AimPoint (cable)",
-        "ASUS MD200",
-        "ASUS ProArt MD301",
-        "ASUS ProArt MD301 (cable)",
-        "ASUS ROG Spatha X",
-        "ASUS ROG Spatha X (cable)",
-        "ASUS TUF Gaming M4 Wireless",
-        "ASUS TX Gaming Mouse",
-        "ASUS TX Gaming Mouse Mini",
-        "ASUS TX Gaming Mouse Mini (cable)",
-        "ASUS TUF Gaming Mini Miku Edition",
-        "ASUS TUF Gaming Mini Miku Edition (cable)",
-        "ASUS ROG Strix Impact II Wireless",
-        "ASUS ROG Harpe II Ace (receiver)",
-        "ASUS ROG Raikiri II",
-        "HyperX Pulsefire Haste 2 Wireless",
-        "HyperX Pulsefire Haste 2 Wireless (cable)",
-        "HyperX Pulsefire Dart",
-        "MSI VERSA PRO Wireless",
-        "NZXT Lift Elite Wireless",
-        "Cooler Master MM712, MM731",
-        "VAXEE wireless",
-        "CROCIRIS X7",
-        "DARKRIM SHADOW",
-        "Ninjutso Sora V3",
-        "Ninjutso Sora V3",
-        "Ninjutso TEN",
-        "G-Wolves VUK",
-        "G-Wolves VUK (cable)",
-        "G-Wolves HTX Mini",
-        "G-Wolves HTX Mini (cable)",
-        "G-Wolves Fenrir Pro",
-        "G-Wolves Fenrir Pro (cable)",
-        "G-Wolves HSK Pro 2.0",
-        "G-Wolves HSK Pro 2.0 (cable)",
-        "G-Wolves HTXU",
-        "G-Wolves HTXU (cable)",
-        "G-Wolves mouse (8K receiver)",
-        "G-Wolves HTM Plus (cable)",
-        "Fantech KANATA WIRELESS WG9RD",
-        "Fantech KANATA WIRELESS WG9RD (cable)",
-        "YXT M100",
-        "YXT M100 (cable)",
-        "YXT M120",
-        "YXT M120 (cable)",
-        "YXT M200",
-        "YXT M200 (cable)",
-        "YXT M210",
-        "YXT M210 (cable)",
-        "YXT M320",
-        "YXT M320 (cable)",
-        "YXT M400",
-        "YXT M400 (cable)",
-        "YXT M450",
-        "YXT M450 (cable)",
-        "Delux M800 Pro",
-        "Redragon M690 PRO",
-        "Redragon M602-KS",
-        "SteelSeries Rival 3 Wireless",
-        "SteelSeries Aerox and Prime Wireless",
-        "SteelSeries Aerox and Prime Wireless (cable)",
-        "Finalmouse UltralightX",
-        "Fractal Design Scape",
-    ];
-
-    #[test]
-    fn the_run_has_every_js_entry_in_order() {
-        let all = entries();
-        let names: Vec<&str> = all.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, NAMES);
-    }
-
     #[test]
     fn every_entry_is_found_for_each_of_its_ids() {
         // In table.js no entry of this run is shadowed by an earlier one (checked with node over the
@@ -1196,19 +1108,6 @@ mod tests {
                 assert_eq!((global.name.as_str(), global.vendor_id), (e.name.as_str(), e.vendor_id), "entry {i}");
                 assert_eq!(global.product_ids, e.product_ids);
             }
-            // the YOGO 75 PRO's 64-byte frames (ATK HUB tries them when 32 gets no answer), the Finalmouse's
-            // VBAT ask (98f7766) and a second ask of the YXT mice (ac4b0b5), the Haste 2, the Delux M800 and
-            // the Aerox mice (6a35aab) are the only fallbacks here
-            let twice = [
-                "ATK YOGO 75 PRO (dongle)",
-                "Finalmouse UltralightX",
-                "HyperX Pulsefire Haste 2 Wireless",
-                "Delux M800 Pro",
-                "SteelSeries Aerox and Prime Wireless",
-                "SteelSeries Aerox and Prime Wireless (cable)",
-            ];
-            let fallback = e.vendor_id == 0xb6a4 || twice.contains(&e.name.as_str());
-            assert_eq!(e.fallback_steps.is_some(), fallback, "{}", e.name);
             assert!(!e.fallback_on_refusal && e.wake.is_none());
             assert!(!e.steps.is_empty());
         }

@@ -32,6 +32,7 @@ pub mod gearhub;
 pub mod glorious_v2;
 pub mod rawm;
 pub mod hs6209;
+pub mod hyperx_instant_pair;
 pub mod generic;
 pub mod hidpp;
 pub mod inspector;
@@ -42,6 +43,7 @@ pub mod kysona;
 pub mod lightspeed;
 pub mod listen;
 pub mod logitech_f2;
+pub mod logitech_g435;
 pub mod mchose;
 pub mod mchose_mouse;
 pub mod msi_gm41;
@@ -133,6 +135,9 @@ pub static KNOWN: &[&dyn Driver] = &[
     &audeze::Audeze,
     &barracuda_x::BarracudaX,
     &logitech_f2::LogitechF2,
+    // upgrade-electron 4304fbe
+    &logitech_g435::LogitechG435,
+    &hyperx_instant_pair::HyperxInstantPair,
     &pulse3d::Pulse3d,
     &razer::Razer,
     &inzone::Inzone,
@@ -156,6 +161,8 @@ pub fn by_id(id: &str) -> &'static dyn Driver {
 
 #[cfg(test)]
 mod states_1223;
+#[cfg(test)]
+mod devices_30;
 
 #[cfg(test)]
 mod tests {
@@ -238,6 +245,9 @@ mod tests {
             let _ = inzone_serial::parse_frame(f);
             let _ = kraken_serial::parse_status(f);
             let _ = kysona::parse_status(f);
+            let _ = hyperx_instant_pair::parse_slots(f);
+            let _ = hyperx_instant_pair::parse_battery(f, 1);
+            let _ = logitech_g435::parse_voltage(f, 0);
             let _ = lightspeed::parse_pairing(f);
             let _ = lightspeed::parse_name(f);
             let _ = lightspeed::parse_bolt_pairing(f);
@@ -281,7 +291,7 @@ mod tests {
             [
                 "atk-serial", "kraken-serial", "compx", "bytech-8k", "kysona", "mchose", "mchose-mouse", "sinowealth", "beken",
                 "bitmouse", "yjx", "cherry", "akko", "rapoo", "glorious-v2", "rawm", "gearhub", "bytech", "msi-gm41", "bloody", "darmoshark", "cosmic-byte", "zowie", "turtle-beach", "corsair-nxp", "atkHoltek", "rog-omni",
-                "hs6209", "tabled", "audeze", "barracuda-x", "logitech-f2", "pulse3d", "razer", "inzone", "inzone-serial", "playstation",
+                "hs6209", "tabled", "audeze", "barracuda-x", "logitech-f2", "logitech-g435", "hyperx-instant-pair", "pulse3d", "razer", "inzone", "inzone-serial", "playstation",
                 "nintendo", "controllers", "elecom", "hidpp"
             ]
         );

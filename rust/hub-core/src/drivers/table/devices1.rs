@@ -136,8 +136,46 @@ pub(super) fn entries() -> Vec<Entry> {
                 "SteelSeries Arctis Nova 7",
                 "headset",
                 STEELSERIES,
-                &[0x2202, 0x2206, 0x223a, 0x2258, 0x227a, 0x227e, 0x229e, 0x22a1, 0x22a4, 0x22a5, 0x22a9, 0x22ad, 0x220a, 0x22a7, 0x2298],
+                // 22ab: the WoW edition after its update, in percent (GG's own spec, through Arctis-Sound-Manager)
+                &[0x22ab, 0x2202, 0x2206, 0x223a, 0x2258, 0x227a, 0x227e, 0x229e, 0x22a1, 0x22a4, 0x22a5, 0x22a9, 0x22ad, 0x220a, 0x22a7, 0x2298],
             )
+        },
+        // Arctis Nova 4 and 4X: GG's own spec for the dongle, as Arctis-Sound-Manager writes it down: B0 <link: 3
+        // on> <level 0-4> <1 charging, 2 plugged in, 3 on battery>. Owners' scans of 12f2 show the collection.
+        // Not confirmed on hardware.
+        Entry {
+            channel: Some(vec![NOVA_CHANNEL]),
+            steps: vec![Step::new(STATUS_REQUEST.to_vec(), |f, _, _| {
+                if f.len() < 4 || f[0] != 0xb0 {
+                    None
+                } else if f[1] != 0x03 {
+                    Some(OFFLINE)
+                } else if f[2] > 4 {
+                    None
+                } else {
+                    Some(Part::new(scale(f[2].into(), 0.0, 4.0), f[3] == 0x01))
+                }
+            })],
+            ..Entry::new("SteelSeries Arctis Nova 4", "headset", STEELSERIES, &[0x12f2, 0x12f6])
+        },
+        // Arctis Pro Wireless, its base station's command collection (Linux hid-steelseries; an owner's Windows
+        // log: 00 41 -> 04 02, 00 40 -> 02 00 = 50 %). The answers don't repeat the question: byte 1 is 02 for
+        // the link (04 linked, 02 off) and 00 for the level (0-4). The level is stale while the headset is off,
+        // so the link is asked first. No charging flag. Not confirmed on hardware here.
+        Entry {
+            channel: Some(vec![Rule::page(0xff00).usage(0x01).interface(0)]),
+            steps: vec![
+                Step::new(pad(&[0x00, 0x41, 0xaa], 33), |f, _, _| match f {
+                    [0x04, 0x02, ..] => Some(Part::empty()),
+                    [0x02, 0x02, ..] => Some(OFFLINE),
+                    _ => None,
+                }),
+                Step::new(pad(&[0x00, 0x40, 0xaa], 33), |f, _, _| match f {
+                    [level @ 0..=4, 0x00, ..] => Some(Part::level(level * 25)),
+                    _ => None,
+                }),
+            ],
+            ..Entry::new("SteelSeries Arctis Pro Wireless", "headset", STEELSERIES, &[0x1290])
         },
         // Issue #313: "Cannot write". On interface 4 the base station has two vendor collections:
         // 0xFFC0/0x0001 takes output report 6 and 0xFF00/0x0001 only report 7 (rigstats
@@ -161,22 +199,14 @@ pub(super) fn entries() -> Vec<Entry> {
             ..Entry::new("SteelSeries Arctis Nova Pro Wireless", "headset", STEELSERIES, &[0x12e0, 0x12e5, 0x225d])
         },
         Entry {
-            steps: vec![
-                alpha_step(0x03, |f, _| Some(if f[3] == 0x01 { OFFLINE } else { Part::empty() })),
-                alpha_step(0x0c, |f, _| Some(Part::charging(f[3] == 0x01))),
-                // A level of 0 is not a reading: a headset that flat can't answer. HeadsetControl skips
-                // the level while charging; with the headset off the dongle answers 0 too.
-                alpha_step(0x0b, |f, sofar| {
-                    Some(if f[3] > 0 {
-                        Part::level(clamp_percent(f[3].into()))
-                    } else if sofar.charging == Some(true) {
-                        Part::empty()
-                    } else {
-                        OFFLINE
-                    })
-                }),
-            ],
+            steps: hyperx_alpha_steps(),
             ..Entry::new("HyperX Cloud Alpha Wireless", "headset", HP, &[0x098d])
+        },
+        // The same headset on its Kingston-era dongles (HeadsetControl and two more projects list both ids with
+        // the same frames). Not confirmed on hardware.
+        Entry {
+            steps: hyperx_alpha_steps(),
+            ..Entry::new("HyperX Cloud Alpha Wireless (Kingston)", "headset", KINGSTON, &[0x1743, 0x1765])
         },
         // 1749 is the Cloud Flight for PlayStation (franco314/hyperx-battery, on Windows; HyperHeadset #30).
         Entry {
@@ -240,27 +270,23 @@ pub(super) fn entries() -> Vec<Entry> {
         // (issue #33). 02cc: HaloBattery #106, 89 % = NGENUITY.
         Entry {
             channel: Some(vec![Rule::page(0x01c0).usage(0x01)]),
-            steps: vec![
-                // a level of 0 with nothing behind it is our own question handed back
-                Step::new(pad(&[0x0c, 0x02, 0x03, 0x01, 0x00, 0x06], 52), |f, _, _| {
-                    if f.len() < 7 || f[0] != 0x0c || f[5] != 0x06 || f[6..].iter().take(3).all(|&b| b == 0) {
-                        None
-                    } else if f[6] > 100 {
-                        Some(OFFLINE)
-                    } else {
-                        Some(Part::level(f[6]))
-                    }
-                }),
-                Step::new(pad(&[0x0c, 0x02, 0x03, 0x01, 0x00, 0x48], 52), |f, _, _| {
-                    if f.len() < 7 || f[0] != 0x0c || f[5] != 0x48 {
-                        return None;
-                    }
-                    hyperx_charging(f[6])
-                })
-                .with_timeout(400)
-                .optional(),
-            ],
+            steps: vec![hyperx_01c0_level(), hyperx_01c0_charging()],
             ..Entry::new("HyperX Cloud III S Wireless", "headset", HP, &[0x06be, 0x02cc])
+        },
+        // Cloud Stinger 3 and CloudX Stinger 3 Wireless, the Cloud III S's exchange: PC receiver 01c6,
+        // PlayStation 03c6 (an owner confirmed the level), Xbox 0dc5 (HyperBatteryMonitor). Charging only comes
+        // as an event, so it stays unknown. Not confirmed on hardware here.
+        Entry {
+            channel: Some(vec![Rule::page(0x01c0).usage(0x01)]),
+            steps: vec![hyperx_01c0_level()],
+            ..Entry::new("HyperX Cloud Stinger 3 Wireless", "headset", HP, &[0x01c6, 0x03c6, 0x0dc5])
+        },
+        // Cloud MIX 2: the same level question (HyperBatteryMonitor, HyperHeadset; an owner's log). No charging
+        // source. Not confirmed on hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0x01c0).usage(0x01)]),
+            steps: vec![hyperx_01c0_level()],
+            ..Entry::new("HyperX Cloud MIX 2", "headset", HP, &[0x0fae])
         },
         Entry {
             channel: Some(vec![Rule::page(0xff90).usage(0x0303).interface(0)]),
@@ -539,7 +565,8 @@ pub(super) fn entries() -> Vec<Entry> {
                     Some(Part::new(f[6], f[8] != 0))
                 }
             })],
-            ..Entry::new("Astro A50 Gen 5", "headset", LOGITECH, &[0x0b1c])
+            // 0b0b is the A50 X: an owner read 95 % on Windows, as G HUB, and charging on the dock (HaloBattery #793).
+            ..Entry::new("Astro A50 Gen 5, A50 X", "headset", LOGITECH, &[0x0b1c, 0x0b0b])
         },
         // MCHOSE keyboards on the 3837:3033 2.4G receiver (G75 V2, G87 V2, K87S, K99 V3; issue #50).
         // From MCHOSE's own web driver (M HUB, mchose.com.cn, the CZ SDK "glw" family): an unnumbered
@@ -676,9 +703,9 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_of_its_ids() {
         let mine = entries();
-        assert_eq!(mine.len(), 37);
+        assert_eq!(mine.len(), 42);
         assert_eq!(mine[0].name, "SteelSeries Arctis 1");
-        assert_eq!(mine[36].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
+        assert_eq!(mine[41].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
         for e in &mine {
             assert!(!e.steps.is_empty() && !e.kind.is_empty(), "{}", e.name);
             for s in e.steps.iter().chain(e.fallback_steps.iter().flatten()) {
