@@ -138,7 +138,7 @@ test('SteelSeries Nova Pro Omni / Elite and GameBuds', () => {
 });
 
 test('Logitech G325 and PRO X 2: fixed-index requests and their replies', () => {
-  const g325 = entry(0x046d, 0x0b21).steps[0];
+  const g325 = entry(0x046d, 0x0b21).fallbackSteps[0]; // the battery's index is looked up first now
   assert.deepEqual(g325.request.slice(0, 11), [0x50, 0x23, 0x0b, 0x00, 0x03, 0x1a, 0x00, 0x03, 0x00, 0x07, 0x0a]);
   assert.equal(g325.parse(frame([0x50, 0x23, 0x03, 0x00, 0x03, 0x1a])), null); // the acknowledgement
   assert.deepEqual(g325.parse(frame([0x50, 0x23, 0x0b, 0x00, 0x03, 0x10, 0x00, 0x06, 0x00, 0x07, 0x0a, 0xb4, 72, 0x02])), { capacity: 72, charging: true });

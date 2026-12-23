@@ -54,6 +54,14 @@ const EXPLICIT = new Map([
   ['0b05:1ad0', { key: 'family:ASUS ROG Harpe II Ace', cable: false }], // the SPEEDNOVA receiver, rog-omni.js too
   ['1532:057d', { key: 'family:Razer BlackShark V3 X HyperSpeed', cable: false }],
   ['1532:057c', { key: 'family:Razer BlackShark V3 X HyperSpeed', cable: true }],
+  ['1532:053a', { key: 'family:Razer Barracuda Pro', cable: false }],
+  ['1532:0583', { key: 'family:Razer Barracuda Pro', cable: false }],
+  ['1532:0539', { key: 'family:Razer Barracuda Pro', cable: true }],
+  ['1532:053c', { key: 'family:Razer Barracuda', cable: false }],
+  ['1532:0584', { key: 'family:Razer Barracuda', cable: false }],
+  ['1532:053b', { key: 'family:Razer Barracuda', cable: true }],
+  ['03f0:028e', { key: 'family:HyperX Pulsefire Haste Wireless', cable: false }],
+  ['03f0:048e', { key: 'family:HyperX Pulsefire Haste Wireless', cable: true }],
   ['3329:4b18', { key: 'family:Audeze Maxwell Xbox', cable: false }],
   ['3329:4b1e', { key: 'family:Audeze Maxwell Xbox', cable: true }],
 ]);
