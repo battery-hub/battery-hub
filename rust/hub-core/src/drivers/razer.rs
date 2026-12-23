@@ -353,7 +353,7 @@ fn read_battery_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
     let pad_report = PADS.iter().find(|(pid, _)| *pid == d.product_id).map(|&(_, report_id)| report_id);
     if let Some((at, reading)) = pad_readings().get(&d.id) {
         if reading.charging != Some(true) && at.elapsed() < PAD_ASK {
-            return Ok(reading.clone());
+            return Ok(*reading);
         }
     }
     let remembered = working().get(&d.id).cloned();
@@ -376,7 +376,7 @@ fn read_battery_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
         match result {
             Ok(mut reading) => {
                 if pad_report.is_some() && !PADS_ON_CABLE.contains(&d.product_id) {
-                    pad_readings().insert(d.id.clone(), (Instant::now(), reading.clone()));
+                    pad_readings().insert(d.id.clone(), (Instant::now(), reading));
                 }
                 working().insert(d.id.clone(), channel.path.clone());
                 if DOCKS.contains(&d.product_id) {

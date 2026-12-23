@@ -1726,14 +1726,14 @@ fn cables_many_models_share_and_vgn_mice_and_keyboards_are_kept_apart() {
     };
     let live = [(test_device(0x391d, 0x1028, "", &[]), Some("gearhub"))];
     let keyboard = card(0x391d, 0x2a05, "gearhub");
-    assert!(cable_members(&keyboard, &[keyboard.clone()], &live).is_empty());
+    assert!(cable_members(&keyboard, std::slice::from_ref(&keyboard), &live).is_empty());
     let mouse = card(0x391d, 0x1a04, "gearhub");
-    assert_eq!(cable_members(&mouse, &[mouse.clone()], &live).len(), 1);
+    assert_eq!(cable_members(&mouse, std::slice::from_ref(&mouse), &live).len(), 1);
     // another wired keyboard can still be added, and its being there doesn't put this one on a cable
     let aula = card(0x0c45, 0xfefc, "tabled");
-    assert!(!belongs_to_card(0x0c45, 0x8009, "", Some("tabled"), &[aula.clone()]));
+    assert!(!belongs_to_card(0x0c45, 0x8009, "", Some("tabled"), std::slice::from_ref(&aula)));
     let live = [(test_device(0x0c45, 0x8009, "", &[]), Some("tabled"))];
-    let members = cable_members(&aula, &[aula.clone()], &live);
+    let members = cable_members(&aula, std::slice::from_ref(&aula), &live);
     assert_eq!(members.len(), 1, "its level is still read there");
     assert!(!members[0].family.plugged_in());
     assert!(family(0x258a, 0x019d, "tabled").many_models);
