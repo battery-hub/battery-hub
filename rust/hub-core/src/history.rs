@@ -7,13 +7,40 @@ pub const HISTORY_MAX_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// Keep a heartbeat point every 20 min.
 pub const HISTORY_MIN_GAP_MS: i64 = 20 * 60 * 1000;
 
+/// A receiver that has lost its sleeping device can answer the battery question with zeros (HyperX Cloud
+/// III Wireless, issue #601). No battery goes from more than a third full to empty between two readings,
+/// and an empty device doesn't answer, so such a 0 % is not a level. A third is the coarsest step there is
+/// (33 to 0), so a device that counts in steps keeps its real zero, and so does one on its charger.
+const FALSE_ZERO_ABOVE: i64 = 35;
+
+/// history.js `isFalseZero`; `last`: the last level, when there is one.
+pub fn is_false_zero(last: Option<i64>, capacity: i64, charging: bool) -> bool {
+    capacity == 0 && !charging && last.is_some_and(|c| c > FALSE_ZERO_ABOVE)
+}
+
+/// history.js `withoutFalseZeros`: the history without the false zeros older versions saved. The device
+/// was asleep or off meanwhile, so the next point says so (off), as `push_history` does.
+pub fn without_false_zeros(history: &[HistPoint]) -> Vec<HistPoint> {
+    let mut out: Vec<HistPoint> = Vec::with_capacity(history.len() + 1);
+    let mut dropped = false;
+    for p in history {
+        if is_false_zero(out.last().map(|l| l.c), p.c, p.ch != 0) {
+            dropped = true;
+            continue;
+        }
+        out.push(HistPoint { off: if dropped { 1 } else { p.off }, ..*p });
+        dropped = false;
+    }
+    out
+}
+
 /// history.js `pushHistory`: append a sample, only when the level changed or ~20 min passed,
 /// and prune points older than 7 days or beyond 600. A level that flips between 50 and 51 on every
 /// read would fill the week's points within hours, so a one point change waits for the 20 minutes;
 /// two points, or a new level with a change of charging, doesn't. `away`: the device was off or gone
 /// since the last point.
 pub fn push_history(existing: &[HistPoint], capacity: u8, charging: bool, now: i64, away: bool) -> Vec<HistPoint> {
-    let mut hist = existing.to_vec();
+    let mut hist = without_false_zeros(existing);
     let (c, ch) = (capacity as i64, charging as u8);
     let add = match hist.last() {
         None => true,
@@ -61,6 +88,25 @@ mod tests {
         assert!(h.len() <= HISTORY_MAX_POINTS);
         let one = |c, ch, after| push_history(&[HistPoint { t: 0, c: 80, ch: 0, off: 0 }], c, ch, after, false).len();
         assert_eq!([one(79, false, 1000), one(78, false, 1000), one(79, true, 1000), one(80, true, 1000), one(79, false, HISTORY_MIN_GAP_MS)], [1, 2, 2, 1, 2]);
+    }
+
+    #[test]
+    fn a_zero_right_after_a_clearly_higher_level_is_not_a_level() {
+        // issue #601; steps and chargers keep theirs
+        let is = |last, c, ch| is_false_zero(last, c, ch);
+        assert!(is(Some(73), 0, false));
+        assert!(!is(Some(33), 0, false), "a device that counts in thirds");
+        assert!(!is(Some(73), 0, true), "on its charger");
+        assert!(!is(Some(73), 1, false) && !is(None, 0, false));
+    }
+
+    #[test]
+    fn false_zeros_saved_by_older_versions_leave_the_history_and_real_ones_stay() {
+        let at = |c, ch| HistPoint { t: 1000, c, ch, off: 0 };
+        assert_eq!(without_false_zeros(&[at(73, 0), at(0, 0), at(0, 0), at(72, 0)]), [at(73, 0), HistPoint { off: 1, ..at(72, 0) }]);
+        let levels = |h: Vec<HistPoint>| h.iter().map(|p| p.c).collect::<Vec<_>>();
+        assert_eq!(levels(without_false_zeros(&[at(8, 0), at(3, 0), at(0, 0), at(12, 1)])), [8, 3, 0, 12]);
+        assert_eq!(levels(push_history(&[at(73, 0), at(0, 0)], 71, false, 2000, false)), [73, 71]);
     }
 
     #[test]

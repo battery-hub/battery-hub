@@ -19,7 +19,7 @@ use crate::cable;
 use crate::card::{Card, Link};
 use crate::diagnostics::is_expected_failure;
 use crate::drivers::{self, Driver};
-use crate::history::push_history;
+use crate::history::{is_false_zero, push_history, without_false_zeros};
 use crate::system::usb_watch;
 use crate::identity::{self, identity_of, identity_of_card, identity_of_live, plan_merges, plan_receiver_moves, plan_serial_moves, routes_of};
 use crate::notifier::now_ms;
@@ -648,6 +648,29 @@ impl Poller {
         }
     }
 
+    /// poller.js `offInsteadOfZero`: a 0 % straight after a clearly higher level is a receiver answering
+    /// for a device that is asleep or off (history.rs): the read then counts as "is off". A card left on
+    /// such a 0 % by an older version gets its last real level back.
+    fn off_instead_of_zero(&mut self, id: &str, reading: &Reading) -> Option<String> {
+        if reading.capacity != 0 {
+            return None;
+        }
+        let card = self.card(id)?;
+        let history = without_false_zeros(&card.history);
+        let saved = card.last_reading.map(|r| (r.capacity as i64, card.last_reading_at));
+        let last = history.last().map(|p| (p.c, Some(p.t as f64))).or(saved);
+        let (level, at) = last.filter(|&(c, _)| is_false_zero(Some(c), 0, reading.charging == Some(true)))?;
+        if saved.is_some_and(|(c, _)| c == 0) {
+            self.update(id, |c| {
+                c.history = history;
+                c.last_reading = c.last_reading.map(|r| Reading { capacity: level.clamp(0, 100) as u8, charging: Some(false), ..r });
+                c.last_reading_at = at;
+            });
+        }
+        let kind = card.device_type.filter(|t| !t.is_empty());
+        Some(format!("{} is off", kind.as_deref().unwrap_or("device")))
+    }
+
     /// poller.js `commitReading`: persist a fresh reading and send it out.
     /// `bluetooth`: the reading came over Bluetooth (the route it was read on, never a guess).
     fn commit_reading(&mut self, id: &str, reading: Reading, notify: bool, bluetooth: bool) {
@@ -743,7 +766,11 @@ impl Poller {
 
     /// poller.js `onHeadsetReading`: a level from a headset on its cable is charging unless full.
     fn on_headset_reading(&mut self, id: &str, reading: Reading) {
-        let reading = if self.headset_on_cable.contains(id) { Reading { charging: Some(reading.capacity < 100), ..reading } } else { reading };
+        let on_cable = self.headset_on_cable.contains(id);
+        if !on_cable && self.off_instead_of_zero(id, &reading).is_some() {
+            return; // its own off message says the rest
+        }
+        let reading = if on_cable { Reading { charging: Some(reading.capacity < 100), ..reading } } else { reading };
         self.commit_reading(id, reading, true, false); // its USB dongle
     }
 
@@ -1112,7 +1139,7 @@ impl Poller {
                     keep => keep,
                 };
             }
-            let Some(result) = result else { continue };
+            let Some(mut result) = result else { continue };
             if unknown && !matches!(result.status, "ok" | "pending") {
                 continue; // it keeps what it shows
             }
@@ -1131,6 +1158,9 @@ impl Poller {
                     None => self.commit_plugged_in(&id),
                 }
                 continue;
+            }
+            if let Some(off) = result.reading.filter(|_| result.status == "ok").and_then(|r| self.off_instead_of_zero(&id, &r)) {
+                result = Attempt { error: Some(off), ..Attempt::of("error") };
             }
             let now = now_ms();
             // One that answered a moment ago may only be napping: it is looked at often. One that
@@ -1362,6 +1392,36 @@ mod tests {
         p.on_headset_status("b", "cable");
         p.on_headset_status("b", "uncabled");
         assert_eq!(read(&mut p, "b", 50), [0, 0, 1, 0, 1]);
+    }
+
+    #[test]
+    fn a_zero_from_the_receiver_of_a_sleeping_headset_keeps_the_last_level() {
+        let t = now_ms() - 60_000;
+        let card = |id: &str, kind: &str, c: i64, history: serde_json::Value| {
+            serde_json::json!({ "id": id, "online": true, "deviceType": kind, "lastReading": { "capacity": c, "charging": false }, "lastReadingAt": t + 5, "history": history })
+        };
+        let point = serde_json::json!({ "t": t, "c": 73, "ch": 0 });
+        let mut p = poller_with(
+            serde_json::json!({
+                "on": card("on", "headset", 73, serde_json::json!([point])),
+                "old": card("old", "", 0, serde_json::json!([point, { "t": t + 5, "c": 0, "ch": 0 }])),
+                "low": card("low", "mouse", 4, serde_json::json!([{ "t": t, "c": 4, "ch": 0 }])),
+            }),
+            Arc::new(NoWindows),
+        );
+        let zero = Reading::level(0);
+        assert_eq!(p.off_instead_of_zero("on", &zero).as_deref(), Some("headset is off"));
+        assert_eq!(p.card("on").unwrap().last_reading.unwrap().capacity, 73);
+        p.on_headset_reading("on", zero);
+        assert_eq!(p.card("on").unwrap().last_reading.unwrap().capacity, 73);
+        // a card an older version left on the false 0 %
+        assert_eq!(p.off_instead_of_zero("old", &zero).as_deref(), Some("device is off"));
+        let old = p.card("old").unwrap();
+        assert_eq!((old.last_reading.unwrap().capacity, old.last_reading_at, old.history.len()), (73, Some(t as f64), 1));
+        // a battery that really ran down keeps its 0 %, and so does one on its charger
+        assert_eq!(p.off_instead_of_zero("low", &zero), None);
+        assert_eq!(p.off_instead_of_zero("on", &Reading::new(0, true)), None);
+        assert_eq!(p.off_instead_of_zero("gone", &zero), None);
     }
 
     #[test]
