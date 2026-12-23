@@ -46,7 +46,7 @@ fn has(d: &LogicalDevice, page: u16, usage: Option<u16>) -> Option<&Channel> {
 
 /// The HID calls `listen` makes (session.js acquire, readQueued, read, write), so its logic can
 /// be tested without hardware.
-trait Port {
+pub(super) trait Port {
     fn acquire(&mut self, path: &CStr) -> Res<()>;
     fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>>;
     fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>>;
@@ -128,7 +128,8 @@ fn latest<T>(frames: &[Vec<u8>], parse: &impl Fn(&[u8]) -> Option<T>) -> Option<
 /// the pad from Flydigi's Space Station. Reply r[11]: high nibble 0 battery, 1 charging, 2 full;
 /// low nibble the level, x10 on the Apex 6, x20 on the others.
 const FLYDIGI: u16 = 0x37d7;
-const FLYDIGI_PIDS: [u16; 3] = [0x2401, 0x2501, 0x2502];
+/// 2414, 2601: Direwolf 4 (ferloom flydigi.rs), not confirmed.
+const FLYDIGI_PIDS: [u16; 5] = [0x2401, 0x2501, 0x2502, 0x2414, 0x2601];
 
 /// GET_INFO in padctl's form, then SDL's; the Apex 4/5 (2501) numbers its reports (id 3).
 pub fn flydigi_request(product_id: u16) -> [[u8; 6]; 2] {
@@ -221,7 +222,68 @@ fn read_flydigi_dock<P: Port>(port: &mut P, d: &LogicalDevice, channel: &Channel
 /// Ultimate Software V2 (1.38, read 2026-12-01) never reads a 2C's battery either (310a is the 2C
 /// in X-input mode; the app only reads its version).
 const EIGHTBITDO: u16 = 0x2dc8;
-const EIGHTBITDO_PIDS: [u16; 3] = [0x6012, 0x6011, 0x202f];
+/// 2067 is the Ultimate 3C+ over Bluetooth (SDL), 6009 the Pro 3 over Bluetooth (HaloBattery PR 178, 20 %),
+/// 202e a second Ultimate 3 id, also the Retro 87 keyboard's: only a gamepad collection makes it a controller.
+const EIGHTBITDO_PIDS: [u16; 6] = [0x6012, 0x6011, 0x202f, 0x2067, 0x6009, 0x202e];
+/// Ultimate 3C+ on its receiver 2069 (HaloBattery #553 and #683, two owners): 81 85 C0 on FFA0/0001 answers
+/// 02 <04|05> .. .. C0 with the percent at 21. No charging state. 207d is the receiver with the pad off.
+const ULTIMATE_3C: u16 = 0x2069;
+/// Retro 87 keyboard, receiver 202e and cable 2028 (krisgfx9, 96-100 % on hardware): 81 04 0A -> 02 04 03 0A ..
+/// with the percent at 10; 02 04 C0 means there is none. No charging state.
+const RETRO_87: [u16; 2] = [0x202e, 0x2028];
+
+pub fn parse_ultimate_3c(f: &[u8]) -> Option<Answer> {
+    if f.len() < 22 || f[0] != 0x02 || (f[1] != 0x04 && f[1] != 0x05) || f[4] != 0xc0 || !(1..=100).contains(&f[21]) {
+        return None;
+    }
+    Some(Answer::Reading(Reading::level(f[21])))
+}
+
+pub fn parse_retro_87(f: &[u8]) -> Option<Answer> {
+    if f.len() < 3 || f[0] != 0x02 || f[1] != 0x04 {
+        return None;
+    }
+    if f[2] == 0xc0 {
+        return Some(Answer::Offline);
+    }
+    (f.len() >= 11 && f[3] == 0x0a && (1..=100).contains(&f[10])).then(|| Answer::Reading(Reading::level(f[10])))
+}
+
+/// BEITONG Zeus 2 / T9 receiver and its relatives (myfinder betop_t9.py; vigil-watt, from BEITONG's client):
+/// the pad's own stream, report 04 on FF00/0002, level [0, 50, 80, 100, 100] by the low 3 bits of byte 1. Byte 23
+/// is 50 (10 with no level) when the pad is off. A level while charging is too high, and nothing says for sure
+/// that it charges. (upgrade-electron 45c0635)
+const BEITONG_ZEUS: [u16; 11] = [0x5073, 0x5074, 0x5076, 0x5077, 0x500b, 0x502c, 0x502f, 0x5104, 0x5105, 0x5106, 0x5107];
+
+pub fn parse_zeus(f: &[u8]) -> Option<Answer> {
+    if f.len() < 24 || f[0] != 0x04 {
+        return None;
+    }
+    if f[23] == 0x50 || (f[1] == 0 && f[23] == 0x10) {
+        return Some(Answer::Offline);
+    }
+    let level = match f[1] & 0x07 {
+        1 => 50,
+        2 => 80,
+        3 | 4 => 100,
+        _ => return None,
+    };
+    Some(Answer::Reading(Reading::level(level)))
+}
+
+/// Lenovo Legion Go and Go 2 controllers (ferloom legion_go.rs): report 04 with 74 at byte 2 on FFA0/0003, left
+/// level and state at 5 and 6, right at 7 and 8; state 1 on battery, 3 and 4 charging. The lower side is shown.
+/// (upgrade-electron 45c0635)
+pub fn parse_legion_go(f: &[u8]) -> Option<Answer> {
+    if f.len() < 9 || f[0] != 0x04 || f[2] != 0x74 {
+        return None;
+    }
+    [(f[5], f[6]), (f[7], f[8])]
+        .into_iter()
+        .filter(|(level, state)| (1..=100).contains(level) && [1, 3, 4].contains(state))
+        .min_by_key(|&(level, _)| level)
+        .map(|(level, state)| Answer::Reading(Reading::new(level, state != 1)))
+}
 
 /// 2dc8:310b is 8BitDo's shared X-input id. On 0xFF7A/0x0001, 81 04 00 01 asks what is behind
 /// it: the reply 02 04 .. .. .. 01 names it in bytes 22-23 (little-endian): 6013 an Ultimate 2 on
@@ -492,10 +554,11 @@ fn is_cyclone2(d: &LogicalDevice) -> bool {
 /// usb_ids.h. Also agnostos-t/gamesir-battery-tray, broroeror/gamesir-linux-tools. Its Xbox side
 /// (XInput) always says FULL, which is why the old "Xbox controller" card showed 100. Not confirmed
 /// on hardware. (upgrade-electron 22badc5, 25adfe5)
-const GAMESIR_G7: [u16; 30] = [
+const GAMESIR_G7: [u16; 32] = [
     0x10b7, 0x10b9, 0x10cd, 0x10ce, 0x10c5, 0x10c6, 0x10fd, 0x10fe, 0x10c7, 0x10c8, 0x10c9, 0x10ca, 0x10cb, 0x10cc,
     0x1032, 0x1033, 0x1034, 0x1035, 0x1036, 0x1037, 0x0913, 0x0914, 0x0929, 0x092a, 0x0927, 0x0928, 0x10fb, 0x10fc,
     0x10b8, 0x6701,
+    0x108e, 0x109f, // K2 8K, cable and receiver: the same heartbeat and report in GameSir's app (two readings of it)
 ];
 /// 6701 is the (non-8K) G7 Pro's 2.4G dongle in PC mode (issue #560): the same FFF0:0040, report 0F out and
 /// 0x12 back (s0ng1v/Octans prototable.h). GameSir Connect asks the non-8K G7 Pro editions with 0F 0B
@@ -524,6 +587,10 @@ enum Kind<'a> {
     /// The pad's own reports (6012, 6011, 202f), else what is behind 310b on its 0xFF7A
     /// collection. The two id lists don't overlap, so only one of them is set.
     EightBitDo { pad: Option<&'a Channel>, config: Option<&'a Channel> },
+    /// One request, asked again while it stays unanswered.
+    Asked { request: &'static [u8], parse: fn(&[u8]) -> Option<Answer> },
+    /// The pad sends its level by itself.
+    Stream { parse: fn(&[u8]) -> Option<Answer> },
     Steam2015,
     Steam2026,
     Puck,
@@ -554,6 +621,18 @@ fn plan(d: &LogicalDevice) -> Option<Plan<'_>> {
     }
     if vendor == FLYDIGI && product == FLYDIGI_DOCK {
         return plan_on(has(d, 0xffa0, Some(0x01)), Kind::FlydigiDock);
+    }
+    if vendor == EIGHTBITDO && product == ULTIMATE_3C {
+        return plan_on(has(d, 0xffa0, Some(0x01)), Kind::Asked { request: &[0x81, 0x85, 0xc0], parse: parse_ultimate_3c });
+    }
+    if vendor == EIGHTBITDO && pad.is_none() && RETRO_87.contains(&product) {
+        return plan_on(has(d, 0xffa0, Some(0x01)), Kind::Asked { request: &[0x81, 0x04, 0x0a], parse: parse_retro_87 });
+    }
+    if vendor == 0x20bc && BEITONG_ZEUS.contains(&product) {
+        return plan_on(has(d, 0xff00, Some(0x02)), Kind::Stream { parse: parse_zeus });
+    }
+    if vendor == 0x17ef && (0x61eb..=0x61ee).contains(&product) {
+        return plan_on(has(d, 0xffa0, Some(0x03)), Kind::Stream { parse: parse_legion_go });
     }
     if vendor == EIGHTBITDO && (EIGHTBITDO_PIDS.contains(&product) || EIGHTBITDO_CONFIG.contains(&product)) {
         let config = if EIGHTBITDO_CONFIG.contains(&product) { has(d, 0xff7a, Some(0x01)) } else { None };
@@ -633,6 +712,11 @@ fn read<P: Port>(port: &mut P, d: &LogicalDevice, p: &Plan<'_>) -> Res<Option<An
             }
             reading
         }
+        Kind::Asked { request, parse } => {
+            let ask = Ask { next: &mut || request.to_vec(), repoke_ms: 500 };
+            return listen(port, c, parse, 1500, Some(ask));
+        }
+        Kind::Stream { parse } => return listen(port, c, parse, 3000, None),
         Kind::Steam2015 => return listen(port, c, parse_steam_2015, 3000, None),
         Kind::Steam2026 => listen(port, c, parse_steam_2026, 3000, None)?,
         Kind::Puck => read_puck(port, &puck_slots(d)),
@@ -646,7 +730,7 @@ fn read<P: Port>(port: &mut P, d: &LogicalDevice, p: &Plan<'_>) -> Res<Option<An
 }
 
 /// JS `readBattery(d)`.
-fn read_controller<P: Port>(port: &mut P, d: &LogicalDevice) -> Res<Reading> {
+pub(super) fn read_controller<P: Port>(port: &mut P, d: &LogicalDevice) -> Res<Reading> {
     let p = plan(d).ok_or_else(|| "no controller channel".to_string())?;
     match read(port, d, &p)? {
         None => Err("controller is not answering".into()),

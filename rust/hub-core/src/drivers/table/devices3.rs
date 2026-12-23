@@ -571,13 +571,13 @@ pub(super) fn entries() -> Vec<Entry> {
         },
         // Corsair HS80 RGB Wireless (0a69) and Virtuoso RGB Wireless XT (0a62) on their cable answer
         // for themselves (target 0x08): HaloBattery for the HS80, HeadsetControl
-        // corsair_virtuoso_xt resolveTarget.
+        // corsair_virtuoso_xt resolveTarget. 0a41, 0a43: the first Virtuoso RGB (upgrade-electron 45c0635).
         Entry {
             family: Some("Corsair HS80 RGB, Virtuoso XT".to_string()),
             wired: true,
             channel: Some(vec![Rule::page(0xff42).usage(0x01)]),
             steps: vec![bragi_step(&[], BRAGI_RECEIVER, 0x0f, bragi_battery)],
-            ..Entry::new("Corsair HS80 RGB, Virtuoso XT (cable)", "headset", 0x1b1c, &[0x0a69, 0x0a62])
+            ..Entry::new("Corsair HS80 RGB, Virtuoso XT (cable)", "headset", 0x1b1c, &[0x0a69, 0x0a62, 0x0a41, 0x0a43])
         },
         // Corsair SABRE v3 PRO (issue #249), Slipstream V2: 00 <endpoint> 01 01 02 0F, 513 bytes to
         // the receiver (endpoint 1), 65 on the cable (endpoint 0); reply <endpoint> .. 01 02 <status>
@@ -597,7 +597,9 @@ pub(super) fn entries() -> Vec<Entry> {
                 Step::new(pad(&[0x00, 0x00, 0x01, 0x01, 0x02, 0x0f], 65), slipstream_v2(0x00, bragi_battery)),
                 Step::new(pad(&[0x00, 0x00, 0x01, 0x01, 0x02, 0x10], 65), slipstream_v2(0x00, bragi_charge)).with_timeout(600).optional(),
             ],
-            ..Entry::new("Corsair SABRE v3 PRO (cable)", "mouse", 0x1b1c, &[0x2b43])
+            // The others are the PureVector editions in Corsair's own web hub. Not confirmed on hardware.
+            // (upgrade-electron 45c0635)
+            ..Entry::new("Corsair SABRE v3 PRO (cable)", "mouse", 0x1b1c, &[0x2b43, 0x2b3f, 0x2b44, 0x2b40, 0x2b45, 0x2b41])
         },
         Entry {
             family: Some("Razer BlackShark V2 HyperSpeed, Kraken V4".into()),
@@ -832,7 +834,9 @@ pub(super) fn entries() -> Vec<Entry> {
                 }),
                 rog_headset_charging(|state| state == 1),
             ],
-            ..Entry::new("ASUS ROG Delta II, Pelta", "headset", 0x0b05, &[0x1afa, 0x1d41, 0x1b84])
+            // 1e1b, 1e1d Pelta v2 and its cable, 1b82 the Pelta's cable, 1e6b Delta II PBZ: ASUS's own Gear Link
+            // tables. Not confirmed on hardware. (upgrade-electron 45c0635)
+            ..Entry::new("ASUS ROG Delta II, Pelta", "headset", 0x0b05, &[0x1afa, 0x1d41, 0x1b84, 0x1e1b, 0x1e1d, 0x1b82, 0x1e6b])
         },
         // ASUS ROG Cetra SpeedNova earbuds 0b05:1ad3 (G-Helper Models/CetraSpeedNova.cs): CC 12 07 has
         // left, right, case at bytes 6-8; CC 12 08 the charging bits, 1 left, 2 right. The card shows the
@@ -878,7 +882,30 @@ pub(super) fn entries() -> Vec<Entry> {
                     Some(Part::charging(f[5] & 0x03 != 0))
                 }),
             ],
-            ..Entry::new("ASUS ROG Cetra Open Wireless", "headset", 0x0b05, &[0x1cac])
+            // 1d18 is the Cetra True Wireless II OLED, the same keys in its own Gear Link page.
+            ..Entry::new("ASUS ROG Cetra Open Wireless", "headset", 0x0b05, &[0x1cac, 0x1d18])
+        },
+        // ROG Delta II X: not the Delta II's key 7 but the Cetra Open's 12 (level at 5) and 11 (Gear Link's table for
+        // it, view/7653). Not confirmed on hardware. (upgrade-electron 45c0635)
+        Entry {
+            channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
+            steps: vec![
+                Step::new(pad(&[0xcc, 0x12, 0x12, 0x00, 0x00], 64), |f, _, _| {
+                    if f.len() < 6 || f[0] != 0xcc {
+                        return None;
+                    }
+                    if f[1] == 0xff && f[2] == 0xaa {
+                        return Some(OFFLINE);
+                    }
+                    (f[1] == 0x12 && f[2] == 0x12 && (1..=100).contains(&f[5])).then(|| Part::level(f[5]))
+                }),
+                Step::new(pad(&[0xcc, 0x12, 0x11, 0x00, 0x00], 64), |f, _, _| {
+                    (f.len() >= 6 && f[..3] == [0xcc, 0x12, 0x11]).then(|| Part::charging(f[5] == 1))
+                })
+                .with_timeout(800)
+                .optional(),
+            ],
+            ..Entry::new("ASUS ROG Delta II X", "headset", 0x0b05, &[0x1de5])
         },
         // On its cable the Strix Go is charging whatever byte 9 says.
         Entry {
@@ -1333,7 +1360,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 87);
+        assert_eq!(mine.len(), 88);
         for e in &mine {
             for &p in &e.product_ids {
                 // an entry matched on its name (the MCHOSE V9 PRO) is looked for under that name
@@ -1422,8 +1449,8 @@ mod tests {
             "Keychron Link-KM",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[85], "Lenovo Wireless VoIP Headset");
-        assert_eq!(names[86], "Logitech G321");
+        assert_eq!(names[86], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[87], "Logitech G321");
         let core = names.iter().position(|n| *n == "HyperX Cloud Core Wireless").unwrap();
         assert_eq!(&names[core + 1..core + 3], ["HyperX Cloud Stinger Core Wireless", "HyperX Cloud Stinger Core Wireless (HP)"], "8dec3be");
         let x2 = names.iter().position(|n| *n == "Logitech G PRO X 2").unwrap();

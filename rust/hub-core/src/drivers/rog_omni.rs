@@ -25,12 +25,16 @@ use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 const ASUS: u16 = 0x0b05;
 const OMNI: u16 = 0x1ace;
 const SPEEDNOVA: u16 = 0x1ad0;
+/// The ProArt KD300's shared receiver, the keyboard's question (ASUS Gear Link; upgrade-electron 45c0635).
+/// Not confirmed.
+const KD300: u16 = 0x1d54;
+const RECEIVERS: [u16; 3] = [OMNI, SPEEDNOVA, KD300];
 
 /// One device slot on the receiver: the collection Windows names for it, and its request.
 struct Slot {
     /// rog-omni.js `path` (`/mi_02&col03/i`), lowercase.
     path: &'static str,
-    /// Its usage page on the SPEEDNOVA receiver.
+    /// Its usage page on the other receivers.
     page: u16,
     request: [u8; 3],
     parse: fn(&[u8]) -> Option<Answer>,
@@ -89,7 +93,7 @@ fn vendor_channels(d: &LogicalDevice) -> impl Iterator<Item = &Channel> {
 /// it), every vendor collection, since Windows refuses a report id a collection doesn't have.
 fn candidates<'a>(d: &'a LogicalDevice, slot: &Slot) -> Vec<&'a Channel> {
     let is_slot = |c: &&Channel| {
-        if d.product_id == SPEEDNOVA {
+        if d.product_id != OMNI {
             c.usage_page == slot.page
         } else {
             c.path_str().to_ascii_lowercase().contains(slot.path)
@@ -111,7 +115,7 @@ impl Driver for RogOmni {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        d.vendor_id == ASUS && (d.product_id == OMNI || d.product_id == SPEEDNOVA) && vendor_channels(d).next().is_some()
+        d.vendor_id == ASUS && RECEIVERS.contains(&d.product_id) && vendor_channels(d).next().is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {

@@ -357,12 +357,16 @@ pub(super) fn entries() -> Vec<Entry> {
                 bragi_step(&[], BRAGI_RECEIVER, 0x12, |_| Some(Part::empty())),
                 bragi_step(&[], BRAGI_HEADSET, 0x12, |_| Some(Part::empty())),
                 bragi_step(&[], BRAGI_HEADSET, 0x0f, bragi_battery),
+                // the answer doesn't name its property, so anything but 0-3 is another one's
+                bragi_step(&[], BRAGI_HEADSET, 0x10, bragi_charge).with_timeout(600).optional(),
             ],
+            // 2a1a: the HS80 v2 MAX (HaloBattery #783, 84 % on hardware), where property 10 followed the cable.
+            // (upgrade-electron 45c0635)
             ..Entry::new(
                 "Corsair Void Wireless v2, HS80 MAX, Virtuoso MAX",
                 "headset",
                 0x1b1c,
-                &[0x2a08, 0x0a97, 0x2a02, 0x2a03, 0x2a0f, 0x2a0c, 0x2a05, 0x2a12],
+                &[0x2a08, 0x0a97, 0x2a02, 0x2a03, 0x2a0f, 0x2a0c, 0x2a05, 0x2a12, 0x2a1a],
             )
         },
         // Slipstream receivers (issue #46) relay to the mouse or keyboard behind them (target 0x09).
@@ -421,9 +425,41 @@ pub(super) fn entries() -> Vec<Entry> {
             steps: vec![Step::new(pad(&[0x00, 0x00, 0x01, 0x01, 0x02, 0x0f], 65), slipstream_v2(0x00, bragi_battery))],
             ..Entry::new("Corsair NIGHTSWORD v2 (cable)", "mouse", 0x1b1c, &[0x2b1c])
         },
+        // Slipstream v2 receiver 2b1b (VANGUARD 96, VANGUARD AIR 99, NIGHTSWORD v2), read on hardware by HaloBattery
+        // (#729: 01 00 01 02 00 b4 00 = 18 %). 2b3c is a second one in Corsair's own web hub. It goes silent
+        // while the device is on its cable. Not confirmed on hardware here. (upgrade-electron 45c0635)
+        Entry {
+            family: Some("Corsair VANGUARD".into()),
+            channel: Some(vec![Rule::page(0xff42).usage(0x01)]),
+            steps: vec![
+                Step::new(pad(&[0x00, 0x01, 0x01, 0x01, 0x02, 0x0f], 65), slipstream_v2(0x01, bragi_battery)),
+                Step::new(pad(&[0x00, 0x01, 0x01, 0x01, 0x02, 0x10], 65), slipstream_v2(0x01, bragi_charge)).with_timeout(600).optional(),
+            ],
+            ..Entry::new("Corsair Slipstream v2 receiver", "keyboard", 0x1b1c, &[0x2b1b, 0x2b3c])
+        },
+        // VANGUARD 96 on its cable: 00 00 01 00 02 0F, answered with 00 where the receiver has 01 (HaloBattery #729:
+        // 00 00 00 02 00 e8 03 = 100 %). The AIR 99 (2b21) is asked with session 1 in OpenLinkHub, the fallback.
+        // Its reports are longer than 65 bytes; hidapi pads the write.
+        Entry {
+            wired: true,
+            channel: Some(vec![Rule::page(0xff42).usage(0x01)]),
+            steps: vanguard_cable(0x00),
+            fallback_steps: Some(vanguard_cable(0x01)),
+            ..Entry::new("Corsair VANGUARD (cable)", "keyboard", 0x1b1c, &[0x2b0f, 0x2b21])
+        },
+        // K57 RGB Wireless on its receiver (BatteryTray's captured frames: 01 02 00 e8 03 = 100 %, property 10 = 03
+        // full); the keyboard on its cable is 1b6e, in the entry below.
+        Entry {
+            family: Some("Corsair wireless keyboards".into()),
+            channel: Some(vec![Rule::page(0xff42)]),
+            steps: vec![
+                olh_step(BRAGI_HEADSET, 0x0f, bragi_battery),
+                olh_step(BRAGI_HEADSET, 0x10, bragi_charge).with_timeout(600).optional(),
+            ],
+            ..Entry::new("Corsair K57 RGB Wireless", "keyboard", 0x1b1c, &[0x1b62])
+        },
         // Corsair wireless keyboards on their cable (OpenLinkHub k70coretklWU, k100airWU, k70pmWU and
-        // the K65 PLUS and MAKR 75 packages): target 0x08. The VANGUARD 96 and 99 AIR speak Slipstream
-        // V2 with a reply layout OpenLinkHub doesn't spell out, so they wait for a capture.
+        // the K65 PLUS and MAKR 75 packages): target 0x08. 1b6e K57, 1bd3 the K70 PRO MINI's second id.
         Entry {
             family: Some("Corsair wireless keyboards".into()),
             wired: true,
@@ -434,18 +470,20 @@ pub(super) fn entries() -> Vec<Entry> {
                 "Corsair wireless keyboards (cable)",
                 "keyboard",
                 0x1b1c,
-                &[0x2b02, 0x2b10, 0x2b11, 0x2b23, 0x1bab, 0x1bb6, 0x2b04],
+                &[0x2b02, 0x2b10, 0x2b11, 0x2b23, 0x1bab, 0x1bb6, 0x2b04, 0x1b6e, 0x1bd3],
             )
         },
         // 0x0a40 is a Virtuoso SE receiver HeadsetControl doesn't list yet (issue #99); its scan shows
         // the same Bragi replies. 0a6b: the HS80 RGB Wireless receiver (HaloBattery, from
         // ST1CKEL/HS80_Control); 0a3f: the Virtuoso SE on its USB cable (OpenLinkHub virtuosoSEWU),
-        // which, like 0a3d, answers on 0x09 (HeadsetControl corsair_virtuoso_xt resolveTarget).
+        // which, like 0a3d, answers on 0x09 (HeadsetControl corsair_virtuoso_xt resolveTarget). 0a42, 0a44: the
+        // first Virtuoso RGB Wireless; 0a73: the HS80 RGB's second receiver (OpenLinkHub, BatteryTray). Not
+        // confirmed on hardware. (upgrade-electron 45c0635)
         Entry {
             family: Some("Corsair HS80 RGB, Virtuoso XT".into()),
             channel: Some(vec![Rule::page(0xff42).usage(0x01)]),
             steps: vec![bragi_step(&[], BRAGI_HEADSET, 0x0f, bragi_battery)],
-            ..Entry::new("Corsair Virtuoso SE and XT", "headset", 0x1b1c, &[0x0a3e, 0x0a3d, 0x0a40, 0x0a64, 0x0a6b, 0x0a3f])
+            ..Entry::new("Corsair Virtuoso SE and XT", "headset", 0x1b1c, &[0x0a3e, 0x0a3d, 0x0a40, 0x0a64, 0x0a6b, 0x0a3f, 0x0a42, 0x0a44, 0x0a73])
         },
         Entry {
             channel: Some(vec![Rule::page(0xffc5).usage(0x01).interface(3)]),
@@ -703,9 +741,9 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_of_its_ids() {
         let mine = entries();
-        assert_eq!(mine.len(), 42);
+        assert_eq!(mine.len(), 45);
         assert_eq!(mine[0].name, "SteelSeries Arctis 1");
-        assert_eq!(mine[41].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
+        assert_eq!(mine[44].name, "ASUS ROG Claymore II, Azoth, Strix Scope");
         for e in &mine {
             assert!(!e.steps.is_empty() && !e.kind.is_empty(), "{}", e.name);
             for s in e.steps.iter().chain(e.fallback_steps.iter().flatten()) {
@@ -905,7 +943,7 @@ mod tests {
     fn corsair_bragi_headsets_read_the_battery_in_tenths() {
         let steps = &entry(0x1b1c, 0x2a08).steps;
         assert!(std::ptr::eq(entry(0x1b1c, 0x0a97), entry(0x1b1c, 0x2a08)));
-        let battery = steps.last().unwrap();
+        let battery = &steps[steps.len() - 2]; // the last one asks whether it charges
         let r = req(battery);
         assert_eq!(r[..5], [0x02, 0x09, 0x02, 0x0f, 0x00]);
         assert_eq!(r.len(), 64);
@@ -963,7 +1001,7 @@ mod tests {
         assert_eq!(parse(s0, &[0x00, 0x02, 0x00, 0xe8, 0x03]), None);
     }
 
-    // tabled.test.js 'NIGHTSWORD v2 on its cable speaks Slipstream V2; the VANGUARD keyboards wait for a capture'
+    // tabled.test.js 'NIGHTSWORD v2 on its cable speaks Slipstream V2; so do the VANGUARD keyboards'
     #[test]
     fn nightsword_v2_on_its_cable_speaks_slipstream_v2() {
         let ns = entry(0x1b1c, 0x2b1c);
@@ -971,8 +1009,9 @@ mod tests {
         assert_eq!(req(&ns.steps[0])[..6], [0x00, 0x00, 0x01, 0x01, 0x02, 0x0f]);
         assert_eq!(req(&ns.steps[0]).len(), 65);
         assert_eq!(parse(&ns.steps[0], &[0x00, 0x00, 0x01, 0x02, 0x00, 0xe8, 0x03]), Some(Part::level(100)));
-        assert!(find(&dev(0x1b1c, 0x2b0f)).is_none());
-        assert!(find(&dev(0x1b1c, 0x2b21)).is_none());
+        for pid in [0x2b0f, 0x2b21] {
+            assert_eq!(entry(0x1b1c, pid).name, "Corsair VANGUARD (cable)");
+        }
     }
 
     // cable.test.js 'families named across differently named entries' (the pairs within this run)

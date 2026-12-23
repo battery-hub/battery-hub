@@ -197,7 +197,7 @@ fn steelseries_mice_only_the_answer_to_our_own_question_counts() {
 
 #[test]
 fn corsair_a_charging_answer_meant_for_icue_is_no_level() {
-    let last = entry(0x1b1c, 0x2a02).steps.len() - 1;
+    let last = entry(0x1b1c, 0x2a02).steps.len() - 2; // before the charging question
     assert_eq!(step(0x1b1c, 0x2a02, last, &[0x01, 0x01, 0x02, 0x00, 0x02, 0x00]), None);
     assert_eq!(step(0x1b1c, 0x2a02, last, &[0x01, 0x01, 0x02, 0x00, 0x70, 0x03]), level(88));
     assert_eq!(step(0x1b1c, 0x2b42, 0, &[0x01, 0, 0x01, 0x02, 0, 0x02, 0]), None);

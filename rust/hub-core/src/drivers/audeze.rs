@@ -49,6 +49,12 @@ const SKULLCANDY_PRODUCTS: [u16; 2] = [0x3210, 0x5310];
 const TURTLE_BEACH: u16 = 0x10f5;
 const TURTLE_BEACH_PRODUCTS: [u16; 8] = [0x2280, 0x223c, 0x2232, 0x2275, 0x224c, 0x225a, 0x2238, 0x2242];
 
+/// The Alienware Pro Wireless Headset a529: the same question, 58 % on hardware in two projects (xeno-control,
+/// maxwin). The AW920H a515 has its own ([`parse_aw920`]). (upgrade-electron 45c0635)
+const ALIENWARE: u16 = 0x413c;
+const AW920H: u16 = 0xa515;
+const ALIENWARE_PRODUCTS: [u16; 2] = [0xa529, AW920H];
+
 const REPORT_OUT: u8 = 0x06;
 const REPORT_SIZE: usize = 62;
 const ROUTE_HEADSET: u8 = 0x80;
@@ -78,6 +84,7 @@ fn products(vendor_id: u16) -> &'static [u16] {
         AUDEZE => &AUDEZE_PRODUCTS,
         SKULLCANDY => &SKULLCANDY_PRODUCTS,
         TURTLE_BEACH => &TURTLE_BEACH_PRODUCTS,
+        ALIENWARE => &ALIENWARE_PRODUCTS,
         _ => &[],
     }
 }
@@ -108,6 +115,22 @@ pub fn build_request() -> Vec<u8> {
     let mut report = vec![REPORT_OUT, message.len() as u8, ROUTE_HEADSET];
     report.extend_from_slice(&message);
     pad(&report, REPORT_SIZE)
+}
+
+fn is_aw920(d: &LogicalDevice) -> bool {
+    d.vendor_id == ALIENWARE && d.product_id == AW920H
+}
+
+/// Alienware AW920H (krisgfx9 alienware.cpp, HaloBattery; on hardware): 06 C0 0A, answered in input report 7
+/// by 07 C0 0A 09 00 <1 charging in 7> .. level at 6 (at 11 when byte 8 is 1), 13 = XOR of bytes 3-12.
+pub fn parse_aw920(reports: &[Vec<u8>]) -> Option<Reading> {
+    reports.iter().find_map(|f| {
+        if f.len() < 14 || f[1] != 0xc0 || f[2] != 0x0a || f[13] != f[3..13].iter().fold(0, |x, b| x ^ b) {
+            return None;
+        }
+        let level = if f[8] == 1 { f[11] } else { f[6] };
+        (1..=100).contains(&level).then(|| Reading::new(level, f[7] == 1))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,7 +220,7 @@ impl InputExchange for Live {
 
 fn read(x: &mut impl InputExchange, d: &LogicalDevice) -> Res<Reading> {
     let mut last_error = "no command channel".to_string();
-    let request = build_request();
+    let request = if is_aw920(d) { pad(&[REPORT_OUT, 0xc0, 0x0a], REPORT_SIZE) } else { build_request() };
     for channel in candidates(d) {
         let reports = match x.exchange(channel.path.as_c_str(), &request) {
             Ok(reports) => reports,
@@ -206,7 +229,8 @@ fn read(x: &mut impl InputExchange, d: &LogicalDevice) -> Res<Reading> {
                 continue;
             }
         };
-        return match parse_reports(&reports) {
+        let parsed = if is_aw920(d) { parse_aw920(&reports).map(Parsed::Level) } else { parse_reports(&reports) };
+        return match parsed {
             Some(Parsed::Level(reading)) if d.product_id == XBOX_ON_ITS_CABLE => Ok(Reading { charging: Some(true), ..reading }),
             Some(Parsed::Level(reading)) => Ok(reading),
             // Only the command collection takes the request, and the headset does not answer there

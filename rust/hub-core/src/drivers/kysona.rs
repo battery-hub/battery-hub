@@ -84,9 +84,12 @@ const VGN_COMPX_PIDS: [u16; 16] = [
 ///   (commitblyat/compx-mouse-tool PROTOCOL.md, on the mouse with firmware 2.00; krisgfx9 caught
 ///   08 04 00 00 00 02 5f 00 0f f4 .. e5 at 95 %, 4084 mV). Not confirmed on hardware here.
 ///   (upgrade-electron ac4b0b5)
-const OTHER_BRANDS: [&str; 13] = [
+const OTHER_BRANDS: [&str; 19] = [
     "046a:0330", "046a:0332", "3710:5406", "3710:3414", "3710:3510", "3710:3527", "3710:5504", "3710:7507", "33e4:3854", "3367:1961", "14a5:c009",
     "14a5:c010", "35bb:d3fb",
+    // Corsair SABRE v2 PRO, MG and CF, receivers and cables (Corsair's own web hub; 50 %, 3863 mV on 1b1c:2b2a).
+    // (upgrade-electron 45c0635)
+    "1b1c:2b2a", "1b1c:2b34", "1b1c:2b35", "1b1c:2b28", "1b1c:2b29", "1b1c:2b25",
 ];
 
 /// Receivers whose report 9 level is 0-10 without saying so: VSG Aquila Fly 25a7:fa3f (issue #224,
@@ -233,6 +236,8 @@ pub fn parse_frame(arr: &[u8], tenths: bool) -> Option<Reading> {
 /// PageDeviceInfoJm.BatteryCallback) draws a charging bolt for state 2 as well (#392).
 /// (upgrade-electron a89926b)
 const DAREU: u16 = 0x260d;
+/// The SABRE v2 PRO: Corsair's own hub counts state 2 as charging too.
+const CORSAIR: u16 = 0x1b1c;
 
 /// JS `parseFrame(arr, tenths, twoCharges)`: `two_charges` counts state 2 of an 08 04 frame as
 /// charging too (DAREU).
@@ -383,7 +388,7 @@ pub(crate) fn read_mouse(io: &mut impl HidIo, d: &LogicalDevice) -> Res<Reading>
     // so a device report shows where it failed.
     let answers = answer_channel(d);
     let tenths = reads_tenths(d);
-    let two_charges = d.vendor_id == DAREU;
+    let two_charges = d.vendor_id == DAREU || d.vendor_id == CORSAIR;
     let mut failures: Vec<(&Channel, String)> = Vec::new();
     for (i, channel) in channels.iter().enumerate() {
         match read_from(io, channel, if i == 0 { answers } else { None }, tenths, two_charges) {
@@ -913,6 +918,20 @@ mod tests {
         assert_eq!(pulsar_level(Some(3450), false), Some(8));
         assert_eq!(pulsar_level(Some(3540), false), Some(16));
         assert_eq!(pulsar_level(Some(3600), false), Some(20));
+    }
+
+    // test/devices-30b.test.js 'Corsair SABRE v2 PRO speaks the Compx frame; 2 is charging too'
+    #[test]
+    fn corsair_sabre_v2_pro_speaks_the_compx_frame_2_is_charging_too() {
+        for (state, charging) in [(0, false), (1, true), (2, true)] {
+            let mut fake = Fake::default();
+            let path = ["sabre-0", "sabre-1", "sabre-2"][usize::from(state)];
+            let sabre = device(0x1b1c, 0x2b2a, &[(0xff02, 2, path)]);
+            assert_eq!(detected(&sabre), Some("kysona"));
+            script(&mut fake, path, vec![vec![], status_on(), reply(50, state)]);
+            let reading = read_mouse(&mut fake, &sabre).unwrap();
+            assert_eq!((reading.capacity, reading.charging), (50, Some(charging)));
+        }
     }
 
     // test/check-1212.test.js 'Redragon King Pro 4K receivers use the voltage table, other 3554 ids keep

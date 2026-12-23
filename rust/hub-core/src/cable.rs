@@ -64,6 +64,28 @@ fn explicit(id: &str) -> Option<Family> {
         "1532:053b" => fam("family:Razer Barracuda", Some(true), false),
         "03f0:028e" => fam("family:HyperX Pulsefire Haste Wireless", Some(false), false),
         "03f0:048e" => fam("family:HyperX Pulsefire Haste Wireless", Some(true), false),
+        // Pairs that share one table entry (3.0 research, wave 1; upgrade-electron 45c0635)
+        "0b05:1c92" => fam("family:ASUS ROG Raikiri II", Some(false), false),
+        "0b05:1c91" => fam("family:ASUS ROG Raikiri II", Some(true), false),
+        "0b05:1e1b" => fam("family:ASUS ROG Pelta v2", Some(false), false),
+        "0b05:1e1d" => fam("family:ASUS ROG Pelta v2", Some(true), false),
+        "0b05:1b84" => fam("family:ASUS ROG Pelta", Some(false), false),
+        "0b05:1b82" => fam("family:ASUS ROG Pelta", Some(true), false),
+        "0db0:0d3c" => fam("family:MSI Clutch GM31", Some(false), false),
+        "0db0:0d3b" => fam("family:MSI Clutch GM31", Some(true), false),
+        "0414:7a68" => fam("family:Gigabyte AORUS M10 INFINITY", Some(false), false),
+        "0414:7a67" => fam("family:Gigabyte AORUS M10 INFINITY", Some(true), false),
+        "0414:7a75" => fam("family:Gigabyte AORUS M10 ICE", Some(false), false),
+        "0414:7a73" => fam("family:Gigabyte AORUS M10 ICE", Some(true), false),
+        "413c:302d" => fam("family:Alienware AW620M", Some(false), false),
+        "413c:302e" => fam("family:Alienware AW620M", Some(true), false),
+        "0461:4ec0" => fam("family:Alienware AW610M", Some(false), false),
+        "0461:4e9d" => fam("family:Alienware AW610M", Some(true), false),
+        "3537:10bd" => fam("family:GameSir Nova Vision", Some(false), false),
+        "3537:1141" => fam("family:GameSir Nova Vision", Some(true), false),
+        "3537:10be" => fam("family:GameSir T3XS", Some(false), false),
+        "3537:105a" => fam("family:GameSir T3XS", Some(true), false),
+        "0b05:1d54" => fam("family:ASUS ProArt Keyboard KD300", Some(false), false), // its receiver, rog_omni.rs
         "3329:4b18" => fam("family:Audeze Maxwell Xbox", Some(false), false),
         "3329:4b1e" => fam("family:Audeze Maxwell Xbox", Some(true), false),
         _ => return None,
@@ -216,12 +238,13 @@ mod tests {
         let key = |e: &table::Entry| family_of(e.vendor_id, e.product_ids[0], "", Some("tabled")).map(|f| f.key);
         let darmoshark = family_of(0x1915, 0xff10, "", Some("darmoshark")).map(|f| f.key); // its receiver has a driver of its own
         let omni = family_of(0x0b05, 0x1ace, "", Some("rog-omni")).map(|f| f.key); // so has the ROG OMNI receiver
+        let kd300 = family_of(0x0b05, 0x1d54, "", Some("rog-omni")).map(|f| f.key); // and the KD300's
         let all = table::devices();
         let lonely: Vec<&str> = all
             .iter()
             .filter(|e| e.wired)
             .filter(|e| !all.iter().any(|o| !o.wired && key(o) == key(e)))
-            .filter(|e| key(e) != darmoshark && key(e) != omni)
+            .filter(|e| key(e) != darmoshark && key(e) != omni && key(e) != kd300)
             .map(|e| e.name.as_str())
             .collect();
         assert_eq!(lonely, Vec::<&str>::new());

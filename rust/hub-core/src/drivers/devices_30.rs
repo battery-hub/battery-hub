@@ -8,7 +8,7 @@ use std::ffi::{CStr, CString};
 use super::table::helpers::pad;
 use super::table::{self, Entry};
 use super::tabled::{self, HidPort};
-use super::{barracuda_x, detect, hyperx_instant_pair, lightspeed, logitech_g435};
+use super::{akko, audeze, barracuda_x, controllers, detect, hyperx_instant_pair, lightspeed, logitech_g435};
 use crate::cable::family_of;
 use crate::device::{test_device, Channel};
 use crate::unconfirmed::is_unconfirmed;
@@ -32,10 +32,34 @@ impl<F: Fn(&[u8]) -> Vec<Vec<u8>>> Fake<F> {
             Vec::new()
         })
     }
-    fn wrote(&mut self, bytes: &[u8]) -> usize {
+    fn wrote(&mut self, bytes: &[u8]) -> Res<usize> {
         self.sent.push(bytes.to_vec());
-        self.queue.extend((self.answer)(bytes));
-        bytes.len()
+        let frames = (self.answer)(bytes);
+        if frames == refuse() {
+            return Err("Cannot write to hid device".into());
+        }
+        self.queue.extend(frames);
+        Ok(bytes.len())
+    }
+}
+
+/// An answer that isn't one: Windows refuses the write, for a report id the collection lacks.
+fn refuse() -> Vec<Vec<u8>> {
+    vec![b"refused".to_vec()]
+}
+
+impl<F: Fn(&[u8]) -> Vec<Vec<u8>>> controllers::Port for Fake<F> {
+    fn acquire(&mut self, _path: &CStr) -> Res<()> {
+        Ok(())
+    }
+    fn read_queued(&mut self, _path: &CStr) -> Res<Vec<Vec<u8>>> {
+        Ok(self.queue.drain(..).collect())
+    }
+    fn read(&mut self, _path: &CStr, timeout_ms: i32) -> Res<Vec<u8>> {
+        Ok(self.take(timeout_ms))
+    }
+    fn write(&mut self, _path: &CStr, bytes: &[u8]) -> Res<usize> {
+        self.wrote(bytes)
     }
 }
 
@@ -50,7 +74,7 @@ impl<F: Fn(&[u8]) -> Vec<Vec<u8>>> HidPort for Fake<F> {
         Ok(self.queue.drain(..).collect())
     }
     fn write(&mut self, _path: &CStr, bytes: &[u8]) -> Res<usize> {
-        Ok(self.wrote(bytes))
+        self.wrote(bytes)
     }
     fn get_feature_report(&mut self, _path: &CStr, _report_id: u8, _length: usize) -> Res<Vec<u8>> {
         Ok(self.feature.clone())
@@ -70,7 +94,7 @@ impl<F: Fn(&[u8]) -> Vec<Vec<u8>>> barracuda_x::Io for Fake<F> {
         Ok(self.queue.drain(..).collect())
     }
     fn write(&mut self, _path: &CStr, bytes: &[u8]) -> Res<usize> {
-        Ok(self.wrote(bytes))
+        self.wrote(bytes)
     }
     fn read(&mut self, _path: &CStr, timeout_ms: i32) -> Res<Vec<u8>> {
         Ok(self.take(timeout_ms))
@@ -102,6 +126,15 @@ fn setup(vendor_id: u16, product_id: u16, channel: Coll, answer: impl Fn(&[u8]) 
 
 fn read(vendor_id: u16, product_id: u16, channel: Coll, answer: impl Fn(&[u8]) -> Vec<Vec<u8>>) -> Res<Reading> {
     setup(vendor_id, product_id, channel, answer).0
+}
+
+/// The same for a controller of controllers.rs; `stream`: what the pad sends by itself.
+fn read_pad(vendor_id: u16, product_id: u16, channel: Coll, stream: &[Vec<u8>], answer: impl Fn(&[u8]) -> Vec<Vec<u8>>) -> Res<Reading> {
+    let d = device(vendor_id, product_id, &[channel]);
+    assert_eq!(detect(&d).map(|x| x.id()), Some("controllers"), "{vendor_id:04x}:{product_id:04x}");
+    let mut port = Fake::new(answer);
+    port.queue.extend(stream.iter().cloned());
+    controllers::read_controller(&mut port, &d)
 }
 
 fn hx(text: &str) -> Vec<u8> {
@@ -463,6 +496,241 @@ fn hyperx_instant_pair_the_connected_headset_behind_it() {
 #[test]
 fn every_new_id_is_asked_about_until_an_owner_confirms_it() {
     for id in ["046d:0b45", "1532:053a", "1038:1290", "03f0:028e"] {
+        assert!(asked_about(id), "{id}");
+    }
+}
+
+// ---- test/devices-30b.test.js: Corsair, ASUS, the PC makers and controllers (upgrade-electron 45c0635) ----
+
+const FF42: Coll = (0xff42, 1, -1);
+const FF00: Coll = (0xff00, 1, -1);
+
+#[test]
+fn corsair_slipstream_v2_receiver_and_the_vanguard_keyboards_on_their_cable() {
+    let receiver = |q: &[u8]| vec![frame(if q[5] == 0x0f { "01 00 01 02 00 b4 00" } else { "01 00 01 02 00 02 00" })];
+    for pid in [0x2b1b, 0x2b3c] {
+        assert_eq!(read(0x1b1c, pid, FF42, receiver), ok(18, false));
+    }
+    for (pid, session) in [(0x2b0f, 0), (0x2b21, 1)] {
+        let cable = move |q: &[u8]| {
+            if q[3] != session {
+                return vec![];
+            }
+            vec![frame(if q[5] == 0x0f { "00 00 00 02 00 e8 03" } else { "00 00 00 02 00 01 00" })]
+        };
+        assert_eq!(read(0x1b1c, pid, FF42, cable), ok(100, true));
+    }
+}
+
+#[test]
+fn corsair_k57_hs80_v2_max_the_first_virtuoso_rgb_and_new_ids_of_known_devices() {
+    let k57 = |q: &[u8]| vec![frame(if q[3] == 0x0f { "01 02 00 e8 03" } else { "01 02 00 03" })];
+    assert_eq!(read(0x1b1c, 0x1b62, FF42, k57), ok(100, false));
+    assert_eq!(family(0x1b1c, 0x1b62, "tabled").key, family(0x1b1c, 0x1b6e, "tabled").key);
+    let max = |q: &[u8]| {
+        vec![frame(match (q[1], q[3]) {
+            (0x08, _) => "01 00 02 00",
+            (_, 0x0f) => "01 01 02 00 48 03",
+            (_, 0x10) => "01 01 02 00 01 00",
+            _ => "01 01 02 00",
+        })]
+    };
+    assert_eq!(read(0x1b1c, 0x2a1a, FF42, max), ok(84, true));
+    for pid in [0x0a42, 0x0a44, 0x0a73] {
+        assert_eq!(read(0x1b1c, pid, FF42, |_| vec![frame("01 01 02 00 f4 01")]), level(50));
+    }
+    for pid in [0x2b3f, 0x2b44, 0x2b40, 0x2b45, 0x2b41] {
+        assert_eq!(entry(0x1b1c, pid).name, "Corsair SABRE v3 PRO (cable)");
+    }
+}
+
+#[test]
+fn asus_mice_new_ones_on_report_0_or_3_older_ones_in_quarters_the_strix_carry_at_byte_6() {
+    let page = (0xff01, 1, 0);
+    let mouse = [0x12, 0x07, 0, 0, 77, 0, 0, 0, 0, 1];
+    assert_eq!(read(0x0b05, 0x1dbf, page, |q| if q[0] == 0 { vec![bytes(&mouse)] } else { refuse() }), ok(77, true));
+    let on_3 = |q: &[u8]| if q[0] == 3 { vec![bytes(&[&[3][..], &mouse].concat())] } else { refuse() };
+    // the other device id: which report id Windows took is remembered for each collection
+    assert_eq!(read(0x0b05, 0x1e4f, page, on_3), ok(77, true));
+    assert_eq!(read(0x0b05, 0x1db0, page, |_| vec![bytes(&mouse)]), ok(77, true));
+    let quarters = |_: &[u8]| vec![bytes(&[0x12, 0x07, 0, 0, 3, 0, 0, 0, 0, 0])];
+    for pid in [0x1960, 0x195e, 0x1a59, 0x1a57, 0x1908, 0x1906] {
+        assert_eq!(read(0x0b05, pid, page, quarters).unwrap().capacity, 75, "{pid:04x}");
+    }
+    assert_eq!(read(0x0b05, 0x18a0, (0xff01, 1, 2), quarters).unwrap().capacity, 75);
+    assert_eq!(read(0x0b05, 0x18b4, (0xff01, 1, 1), |_| vec![bytes(&[0x12, 0x07, 0, 0, 0, 0, 2])]), level(50));
+    assert_eq!(read(0x0b05, 0x18b4, (0xff01, 1, 1), |_| vec![bytes(&[0xff, 0xaa])]), off("mouse"));
+}
+
+#[test]
+fn asus_keyboards_receivers_on_report_0_or_2_cables_and_the_kd300_receiver() {
+    let board = [0x12, 0x01, 0, 0, 0, 64, 0, 0, 1];
+    let on_2 = |q: &[u8]| if q[0] == 2 { vec![bytes(&[&[2][..], &board].concat())] } else { refuse() };
+    assert_eq!(read(0x0b05, 0x1da0, FF00, on_2), ok(64, true));
+    assert_eq!(read(0x0b05, 0x1d6a, FF00, |q| if q[0] == 0 { vec![bytes(&board)] } else { refuse() }), ok(64, true));
+    assert_eq!(read(0x0b05, 0x1c2f, FF00, |_| vec![bytes(&board)]), ok(64, true));
+    assert_eq!(detect(&device(0x0b05, 0x1d54, &[FF00])).map(|d| d.id()), Some("rog-omni"));
+    let key = |product_id, driver| family(0x0b05, product_id, driver).key;
+    assert_eq!(key(0x1d45, "tabled"), key(0x1d54, "rog-omni"));
+    assert_eq!(key(0x1c2f, "tabled"), key(0x1ad0, "rog-omni"));
+    assert_eq!(key(0x1ce8, "tabled"), key(0x1ace, "rog-omni"));
+}
+
+#[test]
+fn asus_headsets_delta_ii_x_asks_keys_12_and_11_pelta_v2_like_the_pelta() {
+    let delta = |q: &[u8]| vec![frame(if q[2] == 0x12 { "cc 12 12 00 00 53" } else { "cc 12 11 00 00 01" })];
+    assert_eq!(read(0x0b05, 0x1de5, FF00, delta), ok(83, true));
+    assert_eq!(read(0x0b05, 0x1de5, FF00, |_| vec![frame("cc ff aa")]), off("headset"));
+    let pelta = |q: &[u8]| vec![frame(if q[2] == 0x07 { "cc 12 07 00 00 00 35" } else { "cc 12 08 00 00 01" })];
+    for pid in [0x1e1b, 0x1e1d, 0x1b82, 0x1e6b] {
+        assert_eq!(read(0x0b05, pid, FF00, pelta), ok(53, true), "{pid:04x}");
+    }
+}
+
+#[test]
+fn msi_gm31_strike_pro_and_the_forge_keyboards() {
+    assert_eq!(read(0x0db0, 0x0d3c, FF00, |_| vec![frame("0F 20 00 00 23 05 7A 91 00 00 00 00 05 80 56")]), ok(86, false));
+    assert_eq!(read(0x0db0, 0x0d3b, FF00, |_| vec![frame("0F 20 00 00 23 05 7A 91 00 00 00 00 05 80 D6")]), ok(86, true));
+    assert_eq!(read(0x0db0, 0x0d3c, FF00, |_| vec![frame("0F 20 00 00 23 05 7A 91 00 00 00 00 05 80 00")]), off("mouse"));
+    assert_eq!(read(0x0db0, 0x1620, (0x00ff, 1, -1), |_| vec![frame("0d b0 01 00 00 00 05 00 5a 01")]), ok(90, true));
+    let (reading, sent) = setup(0x0db0, 0x8a8f, (0xff60, 0x61, -1), |_| vec![pad(&hx("20 01 00 44"), 32)]);
+    assert_eq!(reading, level(68));
+    assert_eq!((sent[0].len(), sent[0][32]), (33, 0x21));
+}
+
+#[test]
+fn alienware_mice_one_question_a_layout_for_each() {
+    assert_eq!(read(0x413c, 0x302d, FF00, |_| vec![frame("C0 0A 09 00 00 46 00 00 E3 01 46 00 00")]), ok(70, false));
+    assert_eq!(read(0x413c, 0x302d, FF00, |_| vec![frame("C0 0A 03 00 EC FA 0D")]), off("mouse"));
+    assert_eq!(read(0x413c, 0x3029, FF00, |_| vec![frame("C0 0A 04 00 02 37")]), ok(55, true));
+    let asked = std::cell::Cell::new(false); // "try again" while it wakes
+    let answer = |_: &[u8]| vec![frame(if asked.replace(true) { "C0 0A 04 00 01 46 01 00 00 02 3c" } else { "C0 0A 03 00 00 FA 03" })];
+    assert_eq!(read(0x0461, 0x4ec0, FF00, answer), ok(60, true));
+}
+
+#[test]
+fn alienware_aw920h_the_level_moves_with_byte_8_the_sum_has_to_fit() {
+    let f = |text: &str| {
+        let mut r = bytes(&[&[7, 0xc0, 0x0a, 9, 0][..], &hx(text)].concat());
+        r[13] = r[3..13].iter().fold(0, |x, b| x ^ b);
+        r
+    };
+    assert_eq!(audeze::parse_aw920(&[f("00 50 01 00")]), Some(Reading::new(80, true)));
+    assert_eq!(audeze::parse_aw920(&[f("00 50 00 01 00 00 2d")]), Some(Reading::new(45, false)));
+    let mut bad = f("00 50 01 00");
+    bad[13] ^= 1;
+    assert_eq!(audeze::parse_aw920(&[bad]), None);
+    for pid in [0xa529, 0xa515] {
+        assert_eq!(detect(&device(0x413c, pid, &[(0xff13, 1, -1)])).map(|d| d.id()), Some("audeze"));
+    }
+}
+
+#[test]
+fn lenovo_legion_m410_the_receiver_and_the_cable_take_their_own_lengths() {
+    for (pid, length, flag) in [(0x6198, 0x32, 0x18), (0x6197, 0x52, 0x38)] {
+        let d = device(0x17ef, pid, &[(0xff1c, 0x92, -1)]);
+        assert_eq!(detect(&d).map(|x| x.id()), Some("akko"));
+        let reading = akko::read_with(&d, 0, |request, _| {
+            if request[1] != length {
+                return Err(super::exchange::TIMEOUT.into());
+            }
+            assert_eq!(request[4], flag);
+            Ok(akko::parse_reply(&bytes(&[4, length, 0, 0x1a, flag, 0, 0, 0, 83, 1])).unwrap())
+        });
+        assert_eq!(reading, ok(83, true));
+    }
+}
+
+#[test]
+fn gigabyte_aorus_m10_feature_report_with_or_without_the_id_in_front() {
+    for reply in ["30 4b 01 00", "00 30 4b 01 00"] {
+        assert_eq!(read(0x0414, 0x7a68, (0xff90, 1, -1), |_| vec![pad(&hx(reply), 65)]), ok(75, false));
+    }
+    assert_eq!(read(0x0414, 0x7a73, (0xffa0, 1, -1), |_| vec![pad(&hx("30 4b 00 00"), 65)]), ok(75, true));
+}
+
+#[test]
+fn gamesir_nova_vision_cyclone_3() {
+    let page = (0xff7a, 1, -1);
+    let vision = |last: &'static str| move |_: &[u8]| vec![frame(&format!("01 F7 16 D2 93 64 01 00 00 00 30 00 14 17 0B 15 04 02 {last}"))];
+    assert_eq!(read(0x3537, 0x10bd, page, vision("5e")), ok(94, false));
+    assert_eq!(read(0x3537, 0x1141, page, vision("de")), ok(94, true));
+    let mut cyclone = frame("20 00 23");
+    cyclone[21] = 66;
+    cyclone[22] = 1;
+    assert_eq!(read(0x3537, 0x10ed, page, |_| vec![cyclone.clone()]), ok(66, true));
+}
+
+/// What the first step of an entry makes of `f`.
+fn parsed(vendor_id: u16, product_id: u16, f: &[u8]) -> Option<table::Part> {
+    (entry(vendor_id, product_id).steps[0].parse)(f, product_id, &table::Partial::default())
+}
+
+#[test]
+fn bigbig_won_mojhon_and_leadjoy() {
+    assert_eq!(read(0x413d, 0x2104, (0xff7a, 1, -1), |_| vec![frame("A5 06 04 4F 00 FE")]), ok(79, false));
+    assert_eq!(read(0xe2b7, 0x122c, (0xffab, 1, -1), |_| vec![frame("A5 06 04 24 01 D4")]), ok(36, true));
+    assert_eq!(parsed(0xe2b7, 0x122c, &frame("A5 06 04 24 01 D5")), None);
+    let lead = |c: u8| {
+        bytes(&[
+            0xa5, 0x14, 0xcc, 0x83, 0xa1, 0x63, c, 0xa1, 0x65, 0, 0xa1, 0x72, 0x83, 0xa2, 0x6d, 0x62, 26, 0xa2, 0x73, 0x62, 0, 0xa2, 0x63, 0x73, 1,
+        ])
+    };
+    assert_eq!(read(0x4131, 0x3519, (0xff80, 1, -1), |_| vec![lead(14)]), ok(26, true));
+    assert_eq!(parsed(0x4131, 0x3519, &lead(13)), None);
+    assert_eq!(parsed(0x4131, 0x3519, &[0xa5, 9, 0xcc, 0x83, 0xa1]), None);
+    assert_eq!(parsed(0x4131, 0x3519, &[0xa5, 9, 0xcc, 0x83, 0xa1, 0x63]), None, "cut short");
+}
+
+#[test]
+fn beitong_plain_and_scrambled_frames_and_the_stream_of_the_zeus_2() {
+    let page = (0x00ff, 3, -1);
+    assert_eq!(read(0x20bc, 0x5159, page, |_| vec![frame("02 15 54 00 01")]), ok(84, true));
+    // 02 15 54 00 01 scrambled: S[high nibble], low nibble ^ 8
+    const S: [u8; 16] = [0x0, 0xa, 0x6, 0xf, 0x1, 0xc, 0x2, 0x9, 0xe, 0x3, 0x7, 0xd, 0x4, 0xb, 0x5, 0x8];
+    let enc = |b: u8| (S[usize::from(b >> 4)] << 4) | ((b & 15) ^ 8);
+    assert_eq!(enc(0x15), 0xad);
+    assert_eq!(read(0x20bc, 0x5128, page, |_| vec![bytes(&[2, 0xad, enc(0x54), enc(0), enc(1)])]), ok(84, true));
+    let zeus = |level: u8, off: u8| {
+        let mut f = bytes(&[4, level]);
+        f[23] = off;
+        read_pad(0x20bc, 0x5073, (0xff00, 2, -1), &[f], |_| vec![])
+    };
+    assert_eq!(zeus(2, 0), level(80));
+    assert_eq!(zeus(4, 0x50), off("controller"));
+}
+
+#[test]
+fn eightbitdo_ultimate_3c_and_retro_87_lenovo_legion_go() {
+    let page = (0xffa0, 1, -1);
+    let mut plus = frame("02 05 00 00 c0");
+    plus[21] = 47;
+    assert_eq!(read_pad(0x2dc8, 0x2069, page, &[], |_| vec![plus.clone()]), level(47));
+    let mut retro = frame("02 04 03 0a");
+    retro[10] = 96;
+    for pid in [0x202e, 0x2028] {
+        assert_eq!(read_pad(0x2dc8, pid, page, &[], |_| vec![retro.clone()]), level(96));
+    }
+    let go = frame("04 00 74 00 00 5a 01 32 03");
+    assert_eq!(read_pad(0x17ef, 0x61eb, (0xffa0, 3, -1), &[go], |_| vec![]), ok(50, true));
+}
+
+#[test]
+fn a_cable_joins_the_card_of_its_receiver_and_every_new_id_is_asked_about() {
+    let pairs = [
+        (0x0b05, 0x1c92, 0x1c91),
+        (0x0b05, 0x1e1b, 0x1e1d),
+        (0x0db0, 0x0d3c, 0x0d3b),
+        (0x0414, 0x7a68, 0x7a67),
+        (0x413c, 0x302d, 0x302e),
+        (0x3537, 0x10bd, 0x1141),
+    ];
+    for (vendor_id, receiver, cable) in pairs {
+        let [x, y] = [receiver, cable].map(|p| family(vendor_id, p, "tabled"));
+        assert_eq!(x.key, y.key);
+        assert_eq!((x.cable, y.cable), (Some(false), Some(true)));
+    }
+    for id in ["1b1c:2b2a", "1b1c:2b1b", "0b05:1dbf", "413c:a515", "20bc:5073", "2dc8:2069"] {
         assert!(asked_about(id), "{id}");
     }
 }

@@ -676,14 +676,15 @@ pub(super) fn entries() -> Vec<Entry> {
         // 00 0D B0 01 .. 05 on 0x00FF/0x0001; reply byte 6 = 05, level at 8, 9 = 01 on external power.
         Entry {
             channel: Some(vec![Rule::page(0x00ff).usage(0x01)]),
-            steps: vec![Step::new(pad(&[0x00, 0x0d, 0xb0, 0x01, 0x00, 0x00, 0x00, 0x05], 65), |f, _, _| {
-                if f.len() < 10 || f[6] != 0x05 || f[8] < 1 || f[8] > 100 {
-                    None
-                } else {
-                    Some(Part::new(f[8], f[9] == 0x01))
-                }
-            })],
+            steps: vec![msi_pro_step()],
             ..Entry::new("MSI VERSA PRO Wireless", "mouse", 0x0db0, &[0x1fc6])
+        },
+        // MSI STRIKE PRO WIRELESS keyboard: the same frame (HaloBattery, on hardware). Not confirmed here.
+        // (upgrade-electron 45c0635)
+        Entry {
+            channel: Some(vec![Rule::page(0x00ff).usage(0x01)]),
+            steps: vec![msi_pro_step()],
+            ..Entry::new("MSI STRIKE PRO Wireless", "keyboard", 0x0db0, &[0x1620])
         },
         // NZXT Lift Elite Wireless (HaloBattery nzxt.py, a USBPcap of CAM, #148; both links confirmed):
         // 4E 02 81 00 B0, reply 4E 02 97 ...: level 16-bit at 17-18, charging bit 0 of byte 22. Silent

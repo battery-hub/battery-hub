@@ -999,6 +999,160 @@ pub fn slipstream_v2(endpoint: u8, parse: fn(u16) -> Option<Part>) -> impl Fn(&[
     }
 }
 
+/// table.js `levelIn`: a level of 1-100 with its charging state, else no answer.
+pub fn level_in(level: u8, charging: bool) -> Option<Part> {
+    (1..=100).contains(&level).then(|| Part::new(level, charging))
+}
+
+/// table.js `vanguardCable`: a VANGUARD keyboard on its cable, asked with session `session`; the answer has 00
+/// where the receiver has 01. (upgrade-electron 45c0635)
+pub fn vanguard_cable(session: u8) -> Vec<Step> {
+    let step = |property: u8, parse: fn(u16) -> Option<Part>| {
+        Step::new(pad(&[0x00, 0x00, 0x01, session, 0x02, property], 65), move |f, _, _| {
+            if f.len() < 7 || f[0] != 0x00 || f[2] > 0x01 || f[3] != 0x02 {
+                return None;
+            }
+            if f[4] != 0x00 {
+                return Some(OFFLINE);
+            }
+            parse(u16::from(f[5]) | (u16::from(f[6]) << 8))
+        })
+    };
+    vec![step(0x0f, bragi_battery), step(0x10, bragi_charge).with_timeout(600).optional()]
+}
+
+/// What [`read_msg_pack`] reads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MsgPack {
+    Nil,
+    Bool(bool),
+    Int(i64),
+    Text(String),
+    List(Vec<MsgPack>),
+    Map(Vec<(MsgPack, MsgPack)>),
+}
+
+impl MsgPack {
+    /// JS `message.key` (the last one, when a key comes twice).
+    fn get(&self, key: &str) -> Option<&MsgPack> {
+        match self {
+            MsgPack::Map(pairs) => pairs.iter().rev().find(|(k, _)| matches!(k, MsgPack::Text(t) if t == key)).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+    fn int(&self, key: &str) -> Option<i64> {
+        match self.get(key) {
+            Some(MsgPack::Int(v)) => Some(*v),
+            _ => None,
+        }
+    }
+    /// JS truthiness.
+    fn truthy(&self) -> bool {
+        match self {
+            MsgPack::Nil => false,
+            MsgPack::Bool(b) => *b,
+            MsgPack::Int(v) => *v != 0,
+            MsgPack::Text(t) => !t.is_empty(),
+            MsgPack::List(_) | MsgPack::Map(_) => true,
+        }
+    }
+}
+
+/// LeadJoy's answers: A5 <length> CC <MessagePack> <sum of the bytes before it>. Only what they use is read:
+/// small maps, short strings and small integers; `None` for anything else.
+pub fn read_msg_pack(bytes: &[u8]) -> Option<MsgPack> {
+    fn value(b: &mut std::slice::Iter<'_, u8>) -> Option<MsgPack> {
+        let mut next = || b.next().copied();
+        let first = next()?;
+        Some(match first {
+            0x00..=0x7f => MsgPack::Int(first.into()),
+            0xe0..=0xff => MsgPack::Int(i64::from(first) - 256),
+            0x80..=0x8f => MsgPack::Map((0..first & 0x0f).map(|_| Some((value(b)?, value(b)?))).collect::<Option<_>>()?),
+            0x90..=0x9f => MsgPack::List((0..first & 0x0f).map(|_| value(b)).collect::<Option<_>>()?),
+            0xa0..=0xbf => MsgPack::Text((0..first & 0x1f).map(|_| next().map(char::from)).collect::<Option<_>>()?),
+            0xc0 => MsgPack::Nil,
+            0xc2 | 0xc3 => MsgPack::Bool(first == 0xc3),
+            0xcc | 0xd0 => MsgPack::Int(next()?.into()),
+            0xcd | 0xd1 => MsgPack::Int((i64::from(next()?) << 8) | i64::from(next()?)),
+            _ => return None,
+        })
+    }
+    value(&mut bytes.iter())
+}
+
+/// table.js `leadjoyBattery`: {c: 14, r: {mb: <percent>, cs: <1 charging>}}, no error `e`.
+pub fn leadjoy_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    if f.len() < 6 || f[0] != 0xa5 || f[2] != 0xcc {
+        return None;
+    }
+    let message = read_msg_pack(&f[3..])?;
+    if message.int("c") != Some(14) || message.get("e").is_some_and(MsgPack::truthy) {
+        return None;
+    }
+    let r = message.get("r")?;
+    level_in(u8::try_from(r.int("mb")?).ok()?, r.int("cs") == Some(1))
+}
+
+/// table.js `mojhonStep`: 00 A5 04 04 AD -> A5 06 04 <level> <1 charging> <sum>.
+pub fn mojhon_step() -> Step {
+    Step::new(pad(&[0x00, 0xa5, 0x04, 0x04, 0xad], 65), |f, _, _| {
+        if f.len() < 6 || f[..3] != [0xa5, 0x06, 0x04] || f[5] != f[..5].iter().fold(0u8, |sum, b| sum.wrapping_add(*b)) {
+            return None;
+        }
+        level_in(f[3], f[4] == 1)
+    })
+}
+
+/// table.js `BEITONG_S`.
+const BEITONG_S: [u8; 16] = [0x0, 0xa, 0x6, 0xf, 0x1, 0xc, 0x2, 0x9, 0xe, 0x3, 0x7, 0xd, 0x4, 0xb, 0x5, 0x8];
+
+fn beitong_decode(b: u8) -> u8 {
+    let high = BEITONG_S.iter().position(|&s| s == b >> 4).unwrap_or(0) as u8; // every nibble is in the table
+    (high << 4) | ((b & 0x0f) ^ 0x08)
+}
+
+/// BEITONG's plain frame: 02 15 <percent> .. <1 = charging in the low nibble>. On newer receivers every byte
+/// after the report id is scrambled: enc(x) = S[high nibble] and the low nibble ^ 8 (krisgfx9 beitong.cpp,
+/// confirmed on 5128 and 5146); padding stays plain. Both forms are taken, as the ids' lists disagree.
+pub fn beitong_step(command: u8) -> Step {
+    Step::new(pad(&[0x02, command], 64), |f, _, _| {
+        if f.len() < 5 || f[0] != 0x02 {
+            return None;
+        }
+        let (level, state) = match f[1] {
+            0x15 => (f[2], f[4]),
+            0xad => (beitong_decode(f[2]), beitong_decode(f[4])),
+            _ => return None,
+        };
+        level_in(level, state & 0x0f == 1)
+    })
+    .with_timeout(3000)
+}
+
+/// table.js `alienwareMouse`: Alienware's mice answer C0 0A <length> ..; 03 there means the mouse is asleep.
+pub fn alienware_mouse(parse: fn(&[u8]) -> Option<Part>, asleep: bool) -> Step {
+    Step::new(pad(&[0x00, 0xc0, 0x0a], 65), move |f, _, _| {
+        if f.len() < 12 || f[0] != 0xc0 || f[1] != 0x0a {
+            None
+        } else if f[2] == 0x03 {
+            asleep.then_some(OFFLINE)
+        } else {
+            parse(f)
+        }
+    })
+}
+
+/// table.js `msiProBattery` with its question 0D B0 01 .. 05: reply byte 6 = 05, level at 8, 9 = 01 on external
+/// power.
+pub fn msi_pro_step() -> Step {
+    Step::new(pad(&[0x00, 0x0d, 0xb0, 0x01, 0x00, 0x00, 0x00, 0x05], 65), |f, _, _| {
+        if f.len() < 10 || f[6] != 0x05 {
+            return None;
+        }
+        level_in(f[8], f[9] == 0x01)
+    })
+}
+
 /// Razer BlackShark V3 X HyperSpeed: feature report 7 (64 bytes), XOR of bytes 3-60 in byte 62, for
 /// `command` (0x80 the level, 0x84 charging). The reply must say 02 (byte 1 0x01 = busy) and carry a
 /// good XOR; `parse` gets the value at byte 10.
@@ -1407,7 +1561,104 @@ pub const ASUS_MICE: &[AsusMouseRow] = &[
     (Some(0x1a8d), None, "TX Gaming Mouse", 0, false, false),
     (Some(0x1af5), Some(0x1af3), "TX Gaming Mouse Mini", 0, false, false),
     (Some(0x1c57), Some(0x1c56), "TUF Gaming Mini Miku Edition", 0, false, false),
+    // These count in quarters (G-Helper KerisWireless.cs, PugioII.cs, GladiusIIWireless.cs; three more projects).
+    // (upgrade-electron 45c0635)
+    (Some(0x1960), Some(0x195e), "ROG Keris Wireless", 0, false, true),
+    (Some(0x1a59), Some(0x1a57), "ROG Keris Wireless EVA Edition", 0, false, true),
+    (Some(0x1908), Some(0x1906), "ROG Pugio II", 0, false, true),
+    (Some(0x18a0), None, "ROG Gladius II Wireless", 2, false, true),
 ];
+
+/// table.js `ASUS_NEW_MICE`, `(wireless, cable, name)`: newer mice from ASUS's own web driver (Gear Link, read
+/// 2026-12-22), which has their ids and this layout but not the report id a receiver takes: 0, or 3 as on the
+/// shared receivers. Not confirmed on hardware. (upgrade-electron 45c0635)
+pub const ASUS_NEW_MICE: &[(Option<u16>, u16, &str)] = &[
+    (Some(0x1dbf), 0x1db0, "ROG Gladius IV Ace"),
+    (Some(0x1e4f), 0x1e4e, "ROG Gladius IV Ace Max"),
+    (Some(0x1e32), 0x1e2f, "ROG Harpe II Ace Mini"),
+    (Some(0x1e52), 0x1e51, "ROG Harpe II Ace Mini Demon1 Edition"),
+    (Some(0x1de0), 0x1dde, "ROG Spatha X 65K"),
+    (Some(0x1e4b), 0x1e4a, "ROG Harpe II Ace PBZ Edition"),
+    (Some(0x1dc2), 0x1dc0, "ROG Chakram II"),
+    (None, 0x1d7a, "ROG Harpe II Extreme Edition 20"),
+];
+
+/// One [`ASUS_NEW_KEYBOARDS`] row: `(wireless, cables, name, family)`.
+pub type AsusKeyboardRow = (&'static [u16], &'static [u16], &'static str, Option<&'static str>);
+
+const OMNI_FAMILY: &str = "ASUS ROG OMNI receiver";
+const SPEEDNOVA_FAMILY: &str = "ASUS ROG Harpe II Ace";
+
+/// table.js `ASUS_NEW_KEYBOARDS`: the same for keyboards: 0, or 2 as on the shared receivers. Those with a
+/// family are read through ASUS's shared receivers (rog_omni.rs), so only their cable is here.
+pub const ASUS_NEW_KEYBOARDS: &[AsusKeyboardRow] = &[
+    (&[0x1df1, 0x1e3d], &[0x1def, 0x1e3b], "ROG Falchion Ace HE", None),
+    (&[0x1e05, 0x1e41], &[0x1e03, 0x1e3f], "ROG Falchion Ace TKL HE", None),
+    (&[], &[0x1c2f], "ROG Falcata", Some(SPEEDNOVA_FAMILY)),
+    (&[], &[0x1ce8, 0x1e0a, 0x1e5b], "ROG Strix Morph 96", Some(OMNI_FAMILY)),
+    (&[0x1da0], &[0x1d9e], "ROG Azoth II", None),
+    (&[], &[0x1da2], "ROG Azoth Extreme Edition 20", Some(OMNI_FAMILY)),
+    (&[], &[0x1c10], "ROG Azoth 96 HE", Some(OMNI_FAMILY)),
+    (&[0x1d6a], &[0x1d68], "TX75 Analog", None),
+    (&[], &[0x1d45], "ProArt Keyboard KD300", Some("ASUS ProArt Keyboard KD300")),
+];
+
+/// [`asus_keyboard`] with or without the shared receivers' report id 2 in front.
+fn asus_keyboard_shifted(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    asus_keyboard(if f.first() == Some(&0x02) { &f[1..] } else { f }, 5)
+}
+
+/// The part of table.js `asusMice()` made from [`ASUS_NEW_MICE`] and [`ASUS_NEW_KEYBOARDS`], and the ROG Strix
+/// Carry.
+fn asus_new_devices() -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for &(wireless, cable, name) in ASUS_NEW_MICE {
+        let channel = Some(vec![Rule::page(0xff01)]);
+        if let Some(wireless) = wireless {
+            entries.push(Entry {
+                channel: channel.clone(),
+                steps: vec![Step::new(pad(&[0x00, 0x12, 0x07], 64), asus_mouse).with_report_ids(vec![0x00, 0x03])],
+                ..Entry::new(&format!("ASUS {name}"), "mouse", 0x0b05, &[wireless])
+            });
+        }
+        entries.push(Entry {
+            family: wireless.is_none().then(|| SPEEDNOVA_FAMILY.to_string()),
+            wired: true,
+            channel,
+            steps: vec![Step::new(pad(&[0x00, 0x12, 0x07], 64), asus_mouse)],
+            ..Entry::new(&format!("ASUS {name} (cable)"), "mouse", 0x0b05, &[cable])
+        });
+    }
+    for &(wireless, cables, name, family) in ASUS_NEW_KEYBOARDS {
+        let channel = Some(vec![Rule::page(0xff00).usage(0x01)]);
+        if !wireless.is_empty() {
+            entries.push(Entry {
+                channel: channel.clone(),
+                steps: vec![Step::new(pad(&[0x00, 0x12, 0x01], 64), asus_keyboard_shifted).with_report_ids(vec![0x00, 0x02])],
+                ..Entry::new(&format!("ASUS {name}"), "keyboard", 0x0b05, wireless)
+            });
+        }
+        entries.push(Entry {
+            family: family.map(str::to_string),
+            wired: true,
+            channel,
+            steps: vec![Step::new(pad(&[0x00, 0x12, 0x01], 64), asus_keyboard_shifted)],
+            ..Entry::new(&format!("ASUS {name} (cable)"), "keyboard", 0x0b05, cables)
+        });
+    }
+    // ROG Strix Carry (AA cells): level in quarters at byte 6 on interface 1, no charging (G-Helper StrixCarry.cs).
+    entries.push(Entry {
+        channel: Some(vec![Rule::any().interface(1)]),
+        steps: vec![Step::new(pad(&[0x00, 0x12, 0x07], 65), |f, _, _| {
+            if is(f, 0, 0xff) && is(f, 1, 0xaa) {
+                return Some(OFFLINE);
+            }
+            (f.len() >= 7 && f[0] == 0x12 && f[1] == 0x07 && (1..=4).contains(&f[6])).then(|| Part::level(f[6] * 25))
+        })],
+        ..Entry::new("ASUS ROG Strix Carry", "mouse", 0x0b05, &[0x18b4])
+    });
+    entries
+}
 
 /// table.js `asusMice()`: the entries for [`ASUS_MICE`] (wireless, then cable, per row), then the
 /// Harpe II Ace's SPEEDNOVA 8K receiver. On their cable, the mice without a receiver of their own
@@ -1443,6 +1694,7 @@ pub fn asus_mice() -> Vec<Entry> {
             });
         }
     }
+    entries.extend(asus_new_devices());
     // The ROG Strix Impact II Wireless (0x1949, issue #343) answers the same 12 07 with its level in
     // quarters: G-Helper's StrixImpactIIWireless reads packet[5] * 25 (on mi_00). Not confirmed yet.
     entries.push(Entry {
@@ -1460,8 +1712,8 @@ pub fn asus_mice() -> Vec<Entry> {
     // report B0 with 04, on FF03/0001: B0 12 04 00 00 <level> .. <charging at 10>. HaloBattery's Raikiri build
     // (its issue #269) read 65 % on a real dongle while Armoury Crate showed 65 %; the owner's scan here has
     // B0 12 04 00 00 60 .. (96 %, near the 99 % they saw) and B0 FF AA, ROG's "nothing answered". The
-    // charging byte is ASUS GearLink's label, not seen changing on hardware. Not confirmed here yet.
-    // (upgrade-electron 87aa25c)
+    // charging byte is ASUS GearLink's label, seen changing with the cable in HaloBattery's #269. Not confirmed
+    // here yet. 1c91 is the pad on its cable, in the same Gear Link table. (upgrade-electron 87aa25c, 45c0635)
     entries.push(Entry {
         channel: Some(vec![Rule::page(0xff03).usage(0x01)]),
         steps: vec![Step::new(pad(&[0xb0, 0x12, 0x04], 64), |f, _, _| {
@@ -1473,7 +1725,7 @@ pub fn asus_mice() -> Vec<Entry> {
             }
             Some(Part::new(f[5], f[10] == 1))
         })],
-        ..Entry::new("ASUS ROG Raikiri II", "controller", 0x0b05, &[0x1c92])
+        ..Entry::new("ASUS ROG Raikiri II", "controller", 0x0b05, &[0x1c92, 0x1c91])
     });
     entries
 }
@@ -2206,8 +2458,8 @@ mod tests {
         let rules = md200.channel.as_ref().unwrap();
         assert_eq!((rules[0].usage_page, rules[0].interface, rules[1].usage_page, rules[1].interface), (Some(0xff01), Some(2), None, Some(2)));
         // one entry per id, wireless before cable per row, the receiver last
-        assert_eq!(entries.len(), 13 + 17 + 3, "the Strix Impact II, the Harpe II Ace receiver and the Raikiri II (87aa25c)");
-        assert_eq!(entries.last().unwrap().product_ids, [0x1c92]);
+        assert_eq!(entries.len(), 69, "as many as asusMice() in table.js (45c0635)");
+        assert_eq!(entries.last().unwrap().product_ids, [0x1c92, 0x1c91]);
         assert_eq!(entries[entries.len() - 2].product_ids, [0x1ad0]);
         assert!(find(0x1a72).is_none(), "the Gladius III AimPoint's own receiver entry is elsewhere");
     }

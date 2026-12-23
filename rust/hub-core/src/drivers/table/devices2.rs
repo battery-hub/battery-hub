@@ -15,6 +15,19 @@ fn aula_20_01() -> Vec<u8> {
     r
 }
 
+/// MSI's battery query 0F 20: byte 14 of the reply, bit 7 charging, the rest the percent.
+fn msi_0f20() -> Step {
+    Step::new(pad(&[0x00, 0x0f, 0x20], 65), |f, _, _| {
+        if f.len() < 15 || f[0] != 0x0f || f[1] != 0x20 || (f[14] & 0x7f) > 100 {
+            return None;
+        }
+        if f[14] == 0 {
+            return Some(OFFLINE); // level 0 and not charging: asleep or off
+        }
+        Some(Part::new(f[14] & 0x7f, f[14] & 0x80 != 0))
+    })
+}
+
 /// The 20 01 00 <level> answer, a level above 100 counted as 100 (AULA F108 Pro).
 fn aula_20_01_capped(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     (f.len() >= 4 && f[0] == 0x20 && f[1] == 0x01 && f[2] == 0x00 && f[3] >= 1).then(|| Part::level(f[3].min(100)))
@@ -287,16 +300,65 @@ pub(super) fn entries() -> Vec<Entry> {
         // 41 80 is never sent.
         Entry {
             channel: Some(vec![Rule::page(0xff0d).usage(0xb0)]),
-            steps: vec![Step::new(pad(&[0x00, 0x0f, 0x20], 65), |f, _, _| {
-                if f.len() < 15 || f[0] != 0x0f || f[1] != 0x20 || (f[14] & 0x7f) > 100 {
+            steps: vec![msi_0f20()],
+            ..Entry::new("MSI VERSA 300 Elite Wireless", "mouse", 0x0db0, &[0x9e22])
+        },
+        // MSI Clutch GM31 Lightweight Wireless, receiver and cable: the same question on FF00 (krisgfx9 msi.cpp, on
+        // hardware: 0F 20 00 00 23 05 7A 91 00 00 00 00 05 80 56 = 86 %, as MSI Center). Not confirmed here.
+        // (this entry to the Gigabyte one: upgrade-electron 45c0635)
+        Entry {
+            channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
+            steps: vec![msi_0f20()],
+            ..Entry::new("MSI Clutch GM31 Lightweight Wireless", "mouse", 0x0db0, &[0x0d3c, 0x0d3b])
+        },
+        // MSI FORGE GK600 TKL WIRELESS and FORGE TKL WIRELESS Frieren: the SONiX question 20 01 with its sum in the
+        // last byte (krisgfx9 sonix.cpp, untested there too). No charging state.
+        Entry {
+            channel: Some(vec![Rule::page(0xff60).usage(0x61)]),
+            steps: vec![Step::new(aula_20_01(), |f, _, _| {
+                if f.len() < 4 || f[..3] != [0x20, 0x01, 0x00] || f[3] > 100 {
                     return None;
                 }
-                if f[14] == 0 {
-                    return Some(OFFLINE); // level 0 and not charging: asleep or off
-                }
-                Some(Part::new(f[14] & 0x7f, f[14] & 0x80 != 0))
+                Some(if f[3] == 0 { OFFLINE } else { Part::level(f[3]) })
             })],
-            ..Entry::new("MSI VERSA 300 Elite Wireless", "mouse", 0x0db0, &[0x9e22])
+            ..Entry::new("MSI FORGE GK600 TKL Wireless", "keyboard", 0x0db0, &[0x8a8f, 0x0ca0])
+        },
+        // Alienware AW620M, AW720M and AW610M: C0 0A on FF00/0001, each with its own offsets. AW620M (gokceonur/
+        // aw620m-macos): C0 0A 09 00 00 46 .. 46 00 = 70 % at byte 10, 11 the charge state. AW720M (USER-TOURNE/
+        // Tourne-Style): 5 and 4. AW610M (ferloom #1069, checked against AWCC): 10 and 6. All read on hardware there,
+        // not confirmed here.
+        Entry {
+            channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
+            steps: vec![alienware_mouse(|f| level_in(f[10], (1..=3).contains(&f[11])), true)],
+            ..Entry::new("Alienware AW620M", "mouse", 0x413c, &[0x302d, 0x302e])
+        },
+        Entry {
+            channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
+            steps: vec![alienware_mouse(|f| if f[2] < 4 { None } else { level_in(f[5], f[4] == 2) }, true)],
+            ..Entry::new("Alienware AW720M", "mouse", 0x413c, &[0x3029])
+        },
+        Entry {
+            channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
+            steps: vec![alienware_mouse(|f| level_in(f[10], f[6] == 1), false)],
+            fallback_steps: Some(vec![alienware_mouse(|f| level_in(f[10], f[6] == 1), false)]), // "try again" while it wakes
+            ..Entry::new("Alienware AW610M", "mouse", 0x0461, &[0x4ec0, 0x4e9d])
+        },
+        // Gigabyte AORUS M10 INFINITY and ICE, receivers and cables, as Gigabyte's own web app reads them (gimateweb.
+        // gigabyte.com, read 2026-12-22): feature report 0 with command 30, answered 30 <percent> <1 = on battery>
+        // <1 = full>. Not confirmed on hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0xff90), Rule::page(0xffa0)]),
+            steps: vec![Step::feature(0x00, 65, |f, _, _| {
+                let o = f.iter().take(2).position(|&b| b == 0x30)?; // with or without the id in front
+                if f.len() < o + 4 {
+                    return None;
+                }
+                level_in(f[o + 1], f[o + 2] != 1 && f[o + 3] != 1)
+            })
+            .with_request(pad(&[0x00, 0x30], 65))
+            .with_wait(30)
+            .with_tries(5)],
+            ..Entry::new("Gigabyte AORUS M10", "mouse", 0x0414, &[0x7a68, 0x7a75, 0x7a67, 0x7a73])
         },
         // Waizowl OGM 8K receiver (issue #169): the Nordic framing of Darmoshark's N5, whose requests
         // sum to 0xA1; the frame the scan caught, 1f 00 81 01, does too. 41 00 81 01 asks for the base
@@ -639,6 +701,55 @@ pub(super) fn entries() -> Vec<Entry> {
             })],
             ..Entry::new("GameSir Nova 2 Lite", "controller", 0x3537, &[0x1098, 0x100f])
         },
+        // GameSir Nova Vision (receiver 10bd, an owner's capture: byte 18 5E = 94 %; cable 1141) and T3XS (cable 105a,
+        // receiver 10be): the same question. Byte 18 has the charging flag on top (GameSir's own app); FF, as on the
+        // Nova 2 Lite, is charging without a level (the owner's note). Not confirmed on hardware here.
+        // (this entry to the LeadJoy one: upgrade-electron 45c0635)
+        Entry {
+            channel: Some(vec![Rule::page(0xff7a)]),
+            steps: vec![Step::new(vec![0x00, 0x01, 0x01], |f, _, _| {
+                if f.len() < 19 || f[0] == 0xf4 {
+                    None
+                } else if f[18] == 0xff {
+                    Some(Part::charging(true))
+                } else {
+                    level_in(f[18] & 0x7f, f[18] & 0x80 != 0)
+                }
+            })],
+            ..Entry::new("GameSir Nova Vision, T3XS", "controller", 0x3537, &[0x10bd, 0x1141, 0x105a, 0x10be])
+        },
+        // GameSir Cyclone 3 and Nova 3 S, from GameSir's own app as krisgfx9's issue #2787 writes it down: 20 00 04 24,
+        // answered 20 00 23 .. with the percent at 21 and 1 at 22 on USB or the dock. Not confirmed on hardware.
+        Entry {
+            channel: Some(vec![Rule::page(0xff7a)]),
+            steps: vec![Step::new(pad(&[0x00, 0x20, 0x00, 0x04, 0x24], 64), |f, _, _| {
+                if f.len() < 23 || f[..3] != [0x20, 0x00, 0x23] {
+                    return None;
+                }
+                level_in(f[21], f[22] == 1)
+            })],
+            ..Entry::new("GameSir Cyclone 3, Nova 3 S", "controller", 0x3537, &[0x10ed, 0x10ef, 0x10e8, 0x10e9])
+        },
+        // BIGBIG WON Rainbow 2 Pro and Black Shark (413d:2104, 79 % on hardware) and MOJHON Gale 2 (e2b7:122c, as the
+        // maker's app): 00 A5 04 04 AD -> A5 06 04 <level> <1 charging> <sum> (ferloom bigbigwon.rs, padtune,
+        // vigil-watt). Not confirmed on hardware here.
+        Entry {
+            channel: Some(vec![Rule::page(0xff7a).usage(0x01)]),
+            steps: vec![mojhon_step()],
+            ..Entry::new("BIGBIG WON Rainbow 2 Pro", "controller", 0x413d, &[0x2104])
+        },
+        Entry {
+            channel: Some(vec![Rule::page(0xffab).usage(0x01)]),
+            steps: vec![mojhon_step()],
+            ..Entry::new("MOJHON Gale 2", "controller", 0xe2b7, &[0x122c])
+        },
+        // LeadJoy Saber Plus and its siblings on 4131:3519 (HaloBattery #728, 26 % and charging on hardware): A5 framing
+        // around MessagePack, {c:14} asks. The pad's own number jumps up while it charges. Not confirmed here.
+        Entry {
+            channel: Some(vec![Rule::page(0xff80).usage(0x01)]),
+            steps: vec![Step::new(pad(&[0x00, 0xa5, 0x08, 0xcc, 0x81, 0xa1, 0x63, 0x0e, 0x0c], 65), leadjoy_battery)],
+            ..Entry::new("LeadJoy controller", "controller", 0x4131, &[0x3519])
+        },
         // GameSir Super Nova on its receiver 3537:103E ("Controller (GameSir-Dongle)", issue #430). Its
         // vendor collection 0xFFA0/0x0001 takes output report 07 (32 bytes) and answers on input report
         // 06 (64 bytes):
@@ -670,6 +781,42 @@ pub(super) fn entries() -> Vec<Entry> {
             })
             .with_timeout(2000)],
             ..Entry::new("BEITONG BTP-KP70A", "controller", 0x20bc, &[0x5130])
+        },
+        // The rest of the KP and C family has the same frame in the table in BEITONG's app (vigil-watt's reading of
+        // it; KP20D and KP20EB read on hardware elsewhere). Cables and receivers: KP20D, KP20DL, KP20EB, KP40D, KP40
+        // Wuthering Waves, KP40E, KP50B-E, KP70A-C, C1-C4. (upgrade-electron 45c0635)
+        Entry {
+            channel: Some(vec![Rule::page(0x00ff).usage(0x03)]),
+            steps: vec![beitong_step(0x15)],
+            ..Entry::new(
+                "BEITONG KP and C controllers",
+                "controller",
+                0x20bc,
+                &[
+                    0x5158, 0x5159, 0x516f, 0x5170, 0x5190, 0x5191, 0x515b, 0x515c, 0x5163, 0x5164, 0x5165, 0x5166, 0x5194, 0x5195, 0x5133,
+                    0x5134, 0x5149, 0x514a, 0x5150, 0x5151, 0x5152, 0x5153, 0x512f, 0x515f, 0x5160, 0x516d, 0x516e, 0x5173, 0x5174, 0x518a,
+                    0x518b, 0x518c, 0x518d, 0x519b, 0x519c, 0x519d, 0x519e, 0x5350,
+                ],
+            )
+        },
+        // The Pangu is on page FF80 on its receiver 5162.
+        Entry {
+            channel: Some(vec![Rule::page(0x00ff), Rule::page(0xff80)]),
+            steps: vec![beitong_step(0x15)],
+            ..Entry::new("BEITONG Pangu", "controller", 0x20bc, &[0x5161, 0x5162])
+        },
+        // The scrambled frame: KP20A, KP40A/B, KP40F and one sold as KP40D (5128 and 5146 read on hardware elsewhere).
+        // 5125 and 5127 were made with both kinds. An awake pad answers only some of the questions.
+        Entry {
+            channel: Some(vec![Rule::page(0x00ff).usage(0x03)]),
+            steps: vec![beitong_step(0xad)],
+            fallback_steps: Some(vec![beitong_step(0x15)]),
+            ..Entry::new(
+                "BEITONG KP20A, KP40",
+                "controller",
+                0x20bc,
+                &[0x5126, 0x5128, 0x5145, 0x5146, 0x5154, 0x5155, 0x515d, 0x515e, 0x5169, 0x516a, 0x5125, 0x5127],
+            )
         },
         // MCHOSE K87 V3 / G87 V3 on the 2.4G receiver 3837:1015 (issue #305), as MCHOSE's own M HUB reads
         // it (CZ SDK QhwSDK.getBattery, command 2308 = 0x0904, filter 0xFF80/0x0001; re-checked
@@ -758,6 +905,12 @@ mod tests {
                 "ASUS ROG Gladius III AimPoint",
                 "HUAWEI CD28-S (NearLink receiver)",
                 "MSI VERSA 300 Elite Wireless",
+                "MSI Clutch GM31 Lightweight Wireless",
+                "MSI FORGE GK600 TKL Wireless",
+                "Alienware AW620M",
+                "Alienware AW720M",
+                "Alienware AW610M",
+                "Gigabyte AORUS M10",
                 "Waizowl OGM 8K",
                 "Corsair Void Wireless v2 (cable)",
                 "AULA F108 Pro (dongle)",
@@ -776,8 +929,16 @@ mod tests {
                 "AJAZZ AJ179 V2 (cable)",
                 "Keychron Nape Pro",
                 "GameSir Nova 2 Lite",
+                "GameSir Nova Vision, T3XS",
+                "GameSir Cyclone 3, Nova 3 S",
+                "BIGBIG WON Rainbow 2 Pro",
+                "MOJHON Gale 2",
+                "LeadJoy controller",
                 "GameSir Super Nova",
                 "BEITONG BTP-KP70A",
+                "BEITONG KP and C controllers",
+                "BEITONG Pangu",
+                "BEITONG KP20A, KP40",
                 "MCHOSE K87 V3, G87 V3 (2.4G)",
             ]
         );

@@ -33,6 +33,11 @@ const CHERRY: u16 = 0x046a;
 /// CHERRY MX 3.0S Wireless (046a:00ea dongle, 00e3 cable) asks the same register with 03 .. 55
 /// and the sum filled in (HaloBattery cherry.py, from B1Chat/BatteryWatch, on the dongle).
 pub const REQUEST_CHERRY: [u8; 8] = [0x04, 0x72, 0x00, 0x1a, 0x03, 0x00, 0x00, 0x55];
+/// Lenovo Legion M410 (17ef:6198 receiver, 6197 cable): the same register with other lengths
+/// (HaloBattery lenovo_m410.json, 83 % on hardware; upgrade-electron 45c0635).
+const LENOVO: u16 = 0x17ef;
+const LENOVO_RECEIVER: [u8; 8] = [0x04, 0x32, 0x00, 0x1a, 0x18, 0x00, 0x00, 0x00];
+const LENOVO_CABLE: [u8; 8] = [0x04, 0x52, 0x00, 0x1a, 0x38, 0x00, 0x00, 0x00];
 const TIMEOUT_MS: u64 = 2000;
 /// A keyboard read asks up to this many times in one burst (see `is_keyboard`).
 pub const BURST: usize = 12;
@@ -96,11 +101,14 @@ fn is_timeout(e: &str) -> bool {
 }
 
 /// The forms a mouse is asked with, in turn: CHERRY's own and the summed one for its vendor id;
-/// Akko's, the summed one and the short one for Telink's 320f receivers; Akko's and the summed one
+/// Lenovo's
+/// two lengths; Akko's, the summed one and the short one for Telink's 320f receivers; Akko's and the summed one
 /// for everyone else.
 fn forms(d: &LogicalDevice) -> &'static [&'static [u8; 8]] {
     if d.vendor_id == CHERRY {
         &[&REQUEST_CHERRY, &REQUEST_SUMMED]
+    } else if d.vendor_id == LENOVO {
+        &[&LENOVO_RECEIVER, &LENOVO_CABLE]
     } else if d.vendor_id == TELINK {
         &[&REQUEST, &REQUEST_SUMMED, &REQUEST_SHORT]
     } else {
@@ -169,7 +177,7 @@ fn mouse_read(d: &LogicalDevice, ask: &mut impl FnMut(&[u8], u64) -> Res<Reply>)
 
 /// A keyboard asks in bursts (`keyboard_bursts`); a mouse asks each of its forms (`mouse_read`).
 /// `ask(request, timeout_ms)` is one exchange; `gap_ms` the wait between bursts.
-fn read_with(d: &LogicalDevice, gap_ms: u64, mut ask: impl FnMut(&[u8], u64) -> Res<Reply>) -> Res<Reading> {
+pub(super) fn read_with(d: &LogicalDevice, gap_ms: u64, mut ask: impl FnMut(&[u8], u64) -> Res<Reply>) -> Res<Reading> {
     let kind = if is_keyboard(d) { "keyboard" } else { "mouse" };
     let reply = if kind == "keyboard" { keyboard_bursts(gap_ms, &mut ask) } else { mouse_read(d, &mut ask) };
     match reply {
