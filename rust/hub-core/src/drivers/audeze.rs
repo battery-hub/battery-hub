@@ -26,6 +26,8 @@ use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 /// ANC dongle (HeadsetControl PRs #642, #644, both checked on hardware).
 const AUDEZE: u16 = 0x3329;
 const AUDEZE_PRODUCTS: [u16; 6] = [0x4b19, 0x4b18, 0x4b29, 0x4b28, 0x4b1e, 0x4ba9];
+/// The Xbox Maxwell on its own USB-C cable, where it always charges.
+const XBOX_ON_ITS_CABLE: u16 = 0x4b1e;
 /// Skullcandy's PLYR (34f0:3210) and Crusher PLYR 720 (34f0:5310) speak the same Airoha RACE
 /// framing (HaloBattery skullcandy.py, capture of 70 % = Skull-HQ; patalbansishashank/Headroom on
 /// the author's PLYR 720).
@@ -112,7 +114,7 @@ pub fn build_request() -> Vec<u8> {
 pub enum Parsed {
     /// The battery result (charging unknown).
     Level(Reading),
-    /// The headset refused the request (JS `{ off: true }`).
+    /// The headset refused the request, or has no level to give yet (JS `{ off: true }`).
     Off,
 }
 
@@ -138,7 +140,9 @@ pub fn parse_reports(reports: &[Vec<u8>]) -> Option<Parsed> {
         if body.first() == Some(&CMD[0]) && body.get(1) == Some(&CMD[1]) {
             // The level only with status byte 0, as tb600.py takes it (upgrade-electron c414d8a).
             if kind == TYPE_RESULT && body.len() >= 5 && body[2] == 0x00 {
-                return Some(Parsed::Level(Reading::level(body[4].min(100))));
+                // 0 % just after the headset comes on is "not measured yet" (HaloBattery, WDBM), and over
+                // 100 is no level (upgrade-electron 12ef53d).
+                return Some(if (1..=100).contains(&body[4]) { Parsed::Level(Reading::level(body[4])) } else { Parsed::Off });
             }
             // JS `body[2] !== 0x00` is also true when the body stops after the command.
             if kind == TYPE_RESPONSE && body.get(2) != Some(&0x00) {
@@ -203,6 +207,7 @@ fn read(x: &mut impl InputExchange, d: &LogicalDevice) -> Res<Reading> {
             }
         };
         return match parse_reports(&reports) {
+            Some(Parsed::Level(reading)) if d.product_id == XBOX_ON_ITS_CABLE => Ok(Reading { charging: Some(true), ..reading }),
             Some(Parsed::Level(reading)) => Ok(reading),
             // Only the command collection takes the request, and the headset does not answer there
             // while it is switched off (HeadsetControl reads the silence the same way).
@@ -265,9 +270,9 @@ mod tests {
 
     #[test]
     fn audeze_parse_edge_cases() {
-        // A level over 100 is clamped, as Math.min does.
+        // Over 100 is no level (upgrade-electron 12ef53d).
         let high = pad(&[0x07, 9, 0x80, 0x05, 0x5d, 5, 0, 0xd6, 0x0c, 0, 0, 120], 62);
-        assert_eq!(parse_reports(&[high]), Some(Parsed::Level(Reading::level(100))));
+        assert_eq!(parse_reports(&[high]), Some(Parsed::Off));
         // A result too short to hold the level is not one.
         let short = pad(&[0x07, 8, 0x80, 0x05, 0x5d, 4, 0, 0xd6, 0x0c, 0, 0], 62);
         assert_eq!(parse_reports(&[short]), None);

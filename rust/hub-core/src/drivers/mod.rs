@@ -218,7 +218,8 @@ mod tests {
             let _ = controllers::parse_8bitdo(f);
             let _ = controllers::parse_steam_2015(f);
             let _ = controllers::parse_steam_2026(f);
-            let _ = controllers::parse_shield(f);
+            let _ = controllers::parse_shield(f, 0x7214);
+            let _ = controllers::parse_shield_charger(f);
             let _ = controllers::parse_luna(f);
             let _ = controllers::parse_sinput(f);
             let _ = controllers::parse_gamesir_c2(f);

@@ -595,7 +595,7 @@ pub(super) fn entries() -> Vec<Entry> {
             channel: Some(vec![Rule::page(0xff00).usage(0x01)]),
             steps: vec![avnera_step(
                 &[0xff, 0x0a, 0x00, 0xfd, 0x04, 0x12, 0xf1, 0x02, 0x05],
-                |f, _, _| {
+                |f, product_id, _| {
                     if f.len() < 14 || f[0] != 0xff || f[1] != 0x0f || f[3] != 0xfe {
                         return None;
                     }
@@ -603,10 +603,12 @@ pub(super) fn entries() -> Vec<Entry> {
                     if mv == 0 {
                         return Some(OFFLINE);
                     }
-                    if f[11] == 0x06 {
+                    let nari = product_id == 0x051c; // it says so in byte 9: 05 charging, 06 full
+                    if f[11] == 0x06 || (nari && f[9] == 0x06) {
                         return Some(Fields::new(100, false).with_voltage(mv).into());
                     }
-                    Some(Fields::new(from_voltage(f64::from(mv), &LI_ION), f[11] == 0x09).with_voltage(mv).into())
+                    let charging = f[11] == 0x09 || (nari && f[9] == 0x05);
+                    Some(Fields::new(from_voltage(f64::from(mv), &LI_ION), charging).with_voltage(mv).into())
                 },
                 100,
                 5,
@@ -631,11 +633,11 @@ pub(super) fn entries() -> Vec<Entry> {
                     if mv == 0 {
                         return Some(OFFLINE);
                     }
-                    if f[11] == 0x06 {
+                    if f[11] == 0x06 || f[9] == 0x06 {
                         return Some(Fields::new(100, false).with_voltage(mv).into());
                     }
                     let level = if (1..=100).contains(&f[14]) { f[14] } else { from_voltage(f64::from(mv), &LI_ION) };
-                    Some(Fields::new(level, f[11] == 0x09).with_voltage(mv).into())
+                    Some(Fields::new(level, f[11] == 0x09 || f[9] == 0x05).with_voltage(mv).into())
                 },
                 100,
                 5,

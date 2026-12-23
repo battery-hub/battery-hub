@@ -70,6 +70,8 @@ impl Port for Hid {
 
 /// JS listen's default `repoke`.
 const REPOKE_MS: u64 = 700;
+/// How long each of a puck's four slots is read in turn.
+const PUCK_SLICE_MS: i32 = 25;
 
 /// The request part of JS listen's options (`request`, `repoke`): `next` builds the report sent
 /// at each poke (a fixed report, or a function of the poke), sent again every `repoke_ms`.
@@ -294,13 +296,57 @@ pub fn parse_steam_2026(f: &[u8]) -> Option<Reading> {
     Some(Reading::new(f[2], f[1] == 2))
 }
 
+/// The Steam Controller (2026)'s puck (1304, 1305) has one FF00:0001 collection for each of its four
+/// controllers, on interfaces 2-5.
+const PUCKS: [u16; 2] = [0x1304, 0x1305];
+
+fn puck_slots(d: &LogicalDevice) -> Vec<&Channel> {
+    let mut slots: Vec<&Channel> = d.channels.iter().filter(|c| c.usage_page == 0xff00 && c.usage == 0x01).collect();
+    slots.sort_by_key(|c| c.interface);
+    slots
+}
+
+/// JS `readPuck`: a slot without a controller is silent, so all are listened to together; one that can't
+/// be opened or read is left out.
+fn read_puck<P: Port>(port: &mut P, slots: &[&Channel]) -> Option<Reading> {
+    let mut live = Vec::new();
+    for slot in slots {
+        let path = slot.path.as_c_str();
+        if port.acquire(path).is_err() {
+            continue;
+        }
+        let Ok(queued) = port.read_queued(path) else { continue };
+        if let Some(reading) = latest(&queued, &parse_steam_2026) {
+            return Some(reading);
+        }
+        live.push(path);
+    }
+    let deadline = Instant::now() + Duration::from_millis(3000);
+    let mut turn = 0;
+    while !live.is_empty() && Instant::now() < deadline {
+        turn %= live.len();
+        match port.read(live[turn], PUCK_SLICE_MS) {
+            Ok(frame) => {
+                if let Some(reading) = parse_steam_2026(&frame) {
+                    return Some(reading);
+                }
+                turn += 1;
+            }
+            Err(_) => {
+                live.remove(turn);
+            }
+        }
+    }
+    None
+}
+
 // ---- NVIDIA SHIELD ----
 
 /// The command sequence number, shared by every SHIELD controller (the JS module-level
 /// `shieldSeq`). It wraps 255 -> 0 like the JS `(shieldSeq + 1) & 0xff`.
 static SHIELD_SEQ: AtomicU8 = AtomicU8::new(0);
 
-/// NVIDIA SHIELD: output report 4, command 7 (battery), then the sequence number; SDL sends the
+/// NVIDIA SHIELD: output report 4, the command (7 battery, 3A charger), then the sequence number; SDL sends the
 /// same 3 bytes zero-padded to 33, and hidapi pads this write to the report's length. The answer
 /// is report 3, level 0-5 at f[5] (SDL's payload[2]).
 ///
@@ -308,18 +354,36 @@ static SHIELD_SEQ: AtomicU8 = AtomicU8::new(0);
 /// which node-hid rejects ("unexpected data to send, expecting an array or buffer"), so that
 /// app never got a SHIELD reading; here the three bytes go out as the one report they are meant
 /// to be.
-fn shield_request() -> Vec<u8> {
+fn shield_request(command: u8) -> Vec<u8> {
     let seq = SHIELD_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-    vec![0x04, 0x07, seq]
+    vec![0x04, command, seq]
 }
 
-/// The answer to the battery command: level 0-5, 20 % each (SDL maps level 0 to 0 %). It doesn't
-/// say whether it charges.
-pub fn parse_shield(f: &[u8]) -> Option<Reading> {
-    if f.len() < 6 || f[0] != 0x03 || f[1] != 0x07 || f[5] > 5 {
+/// The answer to the battery command: level 0-5, 20 % each (SDL maps level 0 to 0 %); the 2017 pad
+/// (7214) has the percentage at byte 14. It doesn't say whether it charges.
+pub fn parse_shield(f: &[u8], product_id: u16) -> Option<Reading> {
+    if f.len() < 6 || f[0] != 0x03 || f[1] != 0x07 {
         return None;
     }
-    Some(Reading::level(f[5] * 20))
+    if let Some(&percent) = f.get(14).filter(|p| product_id == 0x7214 && (1..=100).contains(*p)) {
+        return Some(Reading::level(percent));
+    }
+    (f[5] <= 5).then(|| Reading::level(f[5] * 20))
+}
+
+/// The answer to command 3A (charger): byte 3 is 1 while the charger is connected (Linux
+/// hid-nvidia-shield.c, SDL).
+pub fn parse_shield_charger(f: &[u8]) -> Option<bool> {
+    (f.len() >= 6 && f[0] == 0x03 && f[1] == 0x3a).then(|| f[3] != 0)
+}
+
+/// JS `readShield`: the level, then the charger; charging stays unknown when that isn't answered.
+fn read_shield<P: Port>(port: &mut P, channel: &Channel, product_id: u16) -> Res<Option<Reading>> {
+    let battery = Ask { next: &mut || shield_request(0x07), repoke_ms: REPOKE_MS };
+    let Some(reading) = listen(port, channel, |f| parse_shield(f, product_id), 1500, Some(battery))? else { return Ok(None) };
+    let charger = Ask { next: &mut || shield_request(0x3a), repoke_ms: REPOKE_MS };
+    let charging = listen(port, channel, parse_shield_charger, 700, Some(charger))?;
+    Ok(Some(Reading { charging: charging.or(reading.charging), ..reading }))
 }
 
 // ---- Amazon Luna ----
@@ -462,6 +526,7 @@ enum Kind<'a> {
     EightBitDo { pad: Option<&'a Channel>, config: Option<&'a Channel> },
     Steam2015,
     Steam2026,
+    Puck,
     Shield,
     Luna,
     GameSirC2,
@@ -498,6 +563,11 @@ fn plan(d: &LogicalDevice) -> Option<Plan<'_>> {
     }
     if vendor == 0x28de && product == 0x1142 {
         return plan_on(has(d, 0xff00, None), Kind::Steam2015);
+    }
+    if vendor == 0x28de && PUCKS.contains(&product) {
+        if let Some(first) = puck_slots(d).first() {
+            return Some(Plan { channel: first, kind: Kind::Puck });
+        }
     }
     if vendor == 0x28de && (0x1302..=0x1305).contains(&product) {
         return plan_on(d.channels.iter().find(|c| c.usage_page >= 0xff00).or(pad), Kind::Steam2026);
@@ -565,9 +635,8 @@ fn read<P: Port>(port: &mut P, d: &LogicalDevice, p: &Plan<'_>) -> Res<Option<An
         }
         Kind::Steam2015 => return listen(port, c, parse_steam_2015, 3000, None),
         Kind::Steam2026 => listen(port, c, parse_steam_2026, 3000, None)?,
-        Kind::Shield => {
-            listen(port, c, parse_shield, 1500, Some(Ask { next: &mut shield_request, repoke_ms: REPOKE_MS }))?
-        }
+        Kind::Puck => read_puck(port, &puck_slots(d)),
+        Kind::Shield => read_shield(port, c, d.product_id)?,
         Kind::Luna => listen(port, c, parse_luna, 2000, None)?,
         Kind::GameSirC2 => return read_gamesir(port, d, parse_gamesir_c2, gamesir_heartbeats(d.product_id)),
         Kind::GameSirG7 => return read_gamesir(port, d, parse_gamesir_g7, gamesir_heartbeats(d.product_id)),
@@ -669,7 +738,7 @@ mod tests {
         assert_eq!(parse_steam_2015(&gone), Some(Answer::Offline));
         assert_eq!(parse_steam_2026(&[0x43, 2, 55, 0, 0]), lvl(55, true));
         assert_eq!(parse_steam_2026(&[0x43, 3, 55]), None);
-        assert_eq!(parse_shield(&[0x03, 0x07, 1, 0, 0, 4]), Some(Reading::level(80)));
+        assert_eq!(parse_shield(&[0x03, 0x07, 1, 0, 0, 4], 0x7210), Some(Reading::level(80)));
         assert_eq!(parse_luna(&[0x04, 255]), Some(Reading::level(100)));
         assert_eq!(parse_sinput(&[0x01, 4, 90]), lvl(90, false));
         assert_eq!(parse_sinput(&[0x01, 1, 90]), None);
@@ -680,7 +749,7 @@ mod tests {
     #[test]
     fn sinput_charged_is_full_and_shield_level_0_is_empty() {
         assert_eq!(parse_sinput(&[0x01, 3, 0]), lvl(100, false));
-        assert_eq!(parse_shield(&[0x03, 0x07, 1, 0, 0, 0]), Some(Reading::level(0)));
+        assert_eq!(parse_shield(&[0x03, 0x07, 1, 0, 0, 0], 0x7210), Some(Reading::level(0)));
     }
 
     // ---- test/recheck-1201.test.js ----
@@ -764,7 +833,7 @@ mod tests {
             let f = &ones[..];
             assert_eq!(parse_device_type(f), None);
             assert_eq!(parse_ultimate2(f), None);
-            assert_eq!(parse_shield(f), None);
+            assert_eq!(parse_shield(f, 0x7210), None);
             assert_eq!(parse_luna(f), None);
             assert_eq!(parse_steam_2026(f), None);
             assert_eq!(parse_steam_2015(f), None);
@@ -812,9 +881,9 @@ mod tests {
         assert_eq!(parse_steam_2026(&[0x43, 4, 100]), lvl(100, false));
         assert_eq!(parse_steam_2026(&[0x43, 1, 0]), None);
         // SHIELD: only levels 0-5 of the battery command.
-        assert_eq!(parse_shield(&[0x03, 0x07, 9, 0, 0, 5]), Some(Reading::level(100)));
-        assert_eq!(parse_shield(&[0x03, 0x07, 9, 0, 0, 6]), None);
-        assert_eq!(parse_shield(&[0x03, 0x3a, 9, 0, 0, 1]), None);
+        assert_eq!(parse_shield(&[0x03, 0x07, 9, 0, 0, 5], 0x7210), Some(Reading::level(100)));
+        assert_eq!(parse_shield(&[0x03, 0x07, 9, 0, 0, 6], 0x7210), None);
+        assert_eq!(parse_shield(&[0x03, 0x3a, 9, 0, 0, 1], 0x7210), None);
         // Luna: rounded like JS Math.round; 0 means no level.
         assert_eq!(parse_luna(&[0x04, 128]), Some(Reading::level(50)));
         assert_eq!(parse_luna(&[0x04, 1]), Some(Reading::level(0)));
@@ -1033,8 +1102,8 @@ mod tests {
 
     #[test]
     fn the_shield_is_asked_for_command_7_with_a_new_sequence_number_each_time() {
-        let a = shield_request();
-        let b = shield_request();
+        let a = shield_request(0x07);
+        let b = shield_request(0x07);
         assert_eq!(a.len(), 3);
         assert_eq!(a[..2], [0x04, 0x07]);
         assert_eq!(b[..2], [0x04, 0x07]);
@@ -1185,8 +1254,74 @@ mod tests {
         let mut fake = Fake::new(answer);
         fake.queued = vec![vec![0x03, 0x07, 1, 0, 0, 5]];
         assert_eq!(read_controller(&mut fake, &shield), Ok(Reading::level(40)));
-        assert_eq!(fake.writes.len(), 1);
         assert_eq!(fake.writes[0][..2], [0x04, 0x07]);
+        assert!(fake.writes[1..].iter().all(|w| w[..2] == [0x04, 0x3a]), "then the charger, which stays unknown here");
+    }
+
+    // test/states-1223-brands.test.js 'NVIDIA SHIELD: the percentage at byte 14, charging from command 3A'
+    #[test]
+    fn the_shield_gives_its_percentage_and_says_when_it_charges() {
+        fn answer(request: &[u8]) -> Option<Vec<u8>> {
+            let mut f = vec![0u8; 33];
+            match request[1] {
+                0x07 => {
+                    f[..5].copy_from_slice(&[0x03, 0x07, 0x01, 0xb8, 0x0b]);
+                    f[14] = 12;
+                }
+                _ => f[..6].copy_from_slice(&[0x03, 0x3a, 0x01, 0x01, 0x02, 0x02]),
+            }
+            Some(f)
+        }
+        let battery = answer(&[0x04, 0x07, 1]).unwrap();
+        assert_eq!(parse_shield(&battery, 0x7214), Some(Reading::level(12)));
+        assert_eq!(parse_shield(&[0x03, 0x07, 0x01, 0, 0, 3], 0x7210), Some(Reading::level(60)));
+        assert_eq!(parse_shield_charger(&[0x03, 0x3a, 0x01, 0x01, 0x02, 0x02]), Some(true));
+        assert_eq!(parse_shield_charger(&[0x03, 0x3a, 0x01, 0x00, 0x00, 0x01]), Some(false));
+        assert_eq!(parse_shield_charger(&battery), None);
+        assert_eq!(read_controller(&mut Fake::new(answer), &device(0x0955, 0x7214, &[(1, 5)])), Ok(Reading::new(12, true)));
+    }
+
+    /// A puck: only the collection `live` ever sends anything, and `broken` can't be read.
+    struct Puck {
+        live: &'static str,
+        broken: &'static str,
+    }
+
+    impl Port for Puck {
+        fn acquire(&mut self, _path: &CStr) -> Res<()> {
+            Ok(())
+        }
+        fn read_queued(&mut self, _path: &CStr) -> Res<Vec<Vec<u8>>> {
+            Ok(Vec::new())
+        }
+        fn read(&mut self, path: &CStr, _timeout_ms: i32) -> Res<Vec<u8>> {
+            let path = path.to_str().unwrap();
+            if path == self.broken {
+                return Err("could not read from HID device".into());
+            }
+            Ok(if path == self.live { vec![0x43, 0x01, 0x5f] } else { Vec::new() })
+        }
+        fn write(&mut self, _path: &CStr, _bytes: &[u8]) -> Res<usize> {
+            panic!("the puck is only listened to")
+        }
+    }
+
+    // test/states-1223-brands.test.js 'Steam Controller 2026 puck: found on whichever of its four slots the controller is'
+    #[test]
+    fn the_steam_puck_is_heard_on_all_four_slots() {
+        let puck = device(0x28de, 0x1304, &[(0xff00, 2), (0xff00, 1), (0xff00, 1), (0xff00, 1), (0xff00, 1)]);
+        assert_eq!(detected(&puck), Some("controllers"));
+        for live in ["p1", "p2", "p3", "p4"] {
+            let mut port = Puck { live, broken: if live == "p1" { "p2" } else { "p1" } };
+            assert_eq!(read_controller(&mut port, &puck), Ok(Reading::new(95, false)), "{live}");
+        }
+        // not the contacts collection, and in the order of the interfaces
+        let mut numbered = puck.clone();
+        for (c, interface) in numbered.channels.iter_mut().zip([6, 4, 3, 5, 2]) {
+            c.interface = interface;
+        }
+        let order: Vec<i32> = puck_slots(&numbered).iter().map(|c| c.interface).collect();
+        assert_eq!(order, [2, 3, 4, 5]);
     }
 
     #[test]

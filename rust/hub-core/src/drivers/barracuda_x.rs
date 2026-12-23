@@ -344,7 +344,7 @@ fn in_remote_mode(io: &mut impl Io, path: &CStr, product_id: u16) -> Result<Hear
     if let Some(percent) = percent.filter(|p| *p <= 100) {
         let (group, body) = custom_get(CABLE);
         let cable = custom_value(race(io, path, product_id, (group, &body), Some(CABLE)).map_err(Stop::Hid)?.as_deref());
-        return Ok(Heard::Direct(Reading::new(percent.max(1), cable == Some(1))));
+        return Ok(Heard::Direct(Reading::new(percent, cable == Some(1))));
     }
     let mut samples = Vec::new();
     for i in 0..SAMPLES {
@@ -379,7 +379,7 @@ fn blackshark_in_remote_mode(io: &mut impl Io, path: &CStr) -> Result<Reading, S
     };
     let (group, body) = custom_get(CABLE);
     let cable = custom_value(race(io, path, BLACKSHARK, (group, &body), Some(CABLE)).map_err(Stop::Hid)?.as_deref());
-    Ok(Reading::new(percent.max(1), cable == Some(1)))
+    Ok(Reading::new(percent, cable == Some(1)))
 }
 
 /// JS `readBlackShark`: local mode once on the way out, whatever happened (as below, not after a
@@ -879,8 +879,9 @@ mod tests {
         let headset =
             Headset { app_mode: Some([0x01, 0x01]), remote: Some(0), percent: Some(0), cable: Some(0), ..Headset::default() };
         let mut io = dongle(MACRONIX, headset);
-        // 0 % reads as 1 %; a cable flag of 0 is not charging
-        assert_eq!(read_battery_with(&mut io, &dongle_device(MACRONIX)), Ok(Reading::new(1, false)));
+        // 0 % stays 0 % (the poller tells an empty battery from a sleeping headset); a cable flag of 0 is
+        // not charging
+        assert_eq!(read_battery_with(&mut io, &dongle_device(MACRONIX)), Ok(Reading::new(0, false)));
         assert_eq!(io.requests(), [(0x40, vec![]), remote(), get(PERCENT), get(CABLE), local()]);
     }
 

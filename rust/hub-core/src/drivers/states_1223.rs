@@ -286,3 +286,52 @@ fn a_step_that_may_stay_unanswered_or_be_refused_does_not_lose_the_level() {
     assert_eq!(run(vec![level(None).optional()]), Err("waiting for device to report".to_string()));
     assert_eq!(run(vec![level(Some(OFFLINE)).optional(), level(half())]), Err("headset is off".to_string()));
 }
+
+// ---- brand drivers (test/states-1223-brands.test.js, upgrade-electron 12ef53d) ----
+
+#[test]
+fn receiver_and_cable_pairs_blackshark_v3_x_hyperspeed_and_audeze_maxwell_xbox() {
+    for (vendor_id, dongle, cable, driver) in [(0x1532, 0x057d, 0x057c, "tabled"), (0x3329, 0x4b18, 0x4b1e, "audeze")] {
+        let a = family_of(vendor_id, dongle, "", Some(driver)).unwrap();
+        let b = family_of(vendor_id, cable, "", Some(driver)).unwrap();
+        assert_eq!(a.key, b.key);
+        assert_eq!((a.cable, b.cable), (Some(false), Some(true)));
+    }
+}
+
+#[test]
+fn razer_nari_byte_9_says_charging_and_full_the_blackshark_v2_pro_keeps_byte_11() {
+    let reply = |nine: u8, eleven: u8| pad(&[0xff, 0x0f, 0x05, 0xfe, 0x12, 0x04, 0x1f, 0x08, 0x05, nine, 0x00, eleven, 0x0f, 0x3c, 0x50], 64);
+    let read = |pid, nine, eleven| step(0x1532, pid, 0, &reply(nine, eleven)).unwrap().fields().unwrap().clone();
+    for pid in [0x051c, 0x051e] {
+        assert_eq!(read(pid, 0x05, 0x01).charging, Some(true));
+        assert_eq!(read(pid, 0x03, 0x01).charging, Some(false));
+        assert_eq!(read(pid, 0x06, 0x01).capacity, Some(100));
+    }
+    assert_eq!(read(0x0528, 0x05, 0x01).charging, Some(false));
+    assert_eq!(read(0x0528, 0x05, 0x09).charging, Some(true));
+}
+
+#[test]
+fn a_copy_of_a_dualshock_4_on_usb_with_an_empty_status_byte_gives_no_level() {
+    use super::playstation::{parse_dualshock4, Parsed};
+    let frame = |status: u8| {
+        let mut f = [0u8; 64];
+        (f[0], f[30]) = (0x01, status);
+        f
+    };
+    assert_eq!(parse_dualshock4(&frame(0x00), false, false), Some(Parsed::NoLevel));
+    assert_eq!(parse_dualshock4(&frame(0x15), false, false), Some(Parsed::Level(Reading::new(55, true))));
+    assert_eq!(parse_dualshock4(&frame(0x05), false, false), Some(Parsed::Level(Reading::new(55, false))));
+    assert_eq!(parse_dualshock4(&frame(0x00), false, true), Some(Parsed::Level(Reading::new(5, false))), "Sony's own adapter");
+}
+
+#[test]
+fn audeze_maxwell_0_percent_just_after_power_on_is_not_measured_yet() {
+    use super::audeze::{parse_reports, Parsed};
+    let answer = |level: u8| parse_reports(&[vec![0x07, 0x0b, 0x00, 0x05, 0x5d, 0x05, 0x00, 0xd6, 0x0c, 0x00, 0x00, level, 0, 0]]);
+    assert_eq!(answer(0x44), Some(Parsed::Level(Reading::level(68))));
+    assert_eq!(answer(0x64), Some(Parsed::Level(Reading::level(100))));
+    assert_eq!(answer(0x00), Some(Parsed::Off));
+    assert_eq!(answer(0xff), Some(Parsed::Off));
+}

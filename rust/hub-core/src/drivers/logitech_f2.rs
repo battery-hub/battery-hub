@@ -32,6 +32,9 @@ const SOFTWARE_ID: u8 = 0x0b;
 const HEADER: [u8; 16] = [0xf2, 0x01, 0x05, 0x1e, 0xfa, 0x82, 0x40, 0xce, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00];
 const BATTERY_FEATURE: [u8; 2] = [0x01, 0x04];
 const REPLY_MS: u64 = 1000;
+/// HID++ 2.0 error 5 to a getFeature: the headset doesn't know the feature. Any other error is the dongle
+/// saying the headset is off (upgrade-electron 12ef53d).
+const NO_SUCH_FEATURE: u8 = 0x05;
 const READ_SLICE_MS: i32 = 100;
 
 pub struct LogitechF2;
@@ -54,8 +57,8 @@ pub fn request(index: u8, function: u8, params: &[u8]) -> Vec<u8> {
 pub enum Reply {
     /// The answer's data, after the index and function bytes.
     Data(Vec<u8>),
-    /// The headset answered the call with an HID++ error.
-    Error,
+    /// The call was answered with this HID++ error code.
+    Error(u8),
 }
 
 /// The answer to `(index, function)`, its error, or `None` for any other frame (our own request
@@ -70,7 +73,7 @@ pub fn reply_to(r: &[u8], index: u8, function: u8) -> Option<Reply> {
         return Some(Reply::Data(m[2..].to_vec()));
     }
     if m[0] == 0xff && m[1] == index && m[2] == fn_sw {
-        return Some(Reply::Error);
+        return Some(Reply::Error(m[3]));
     }
     None
 }
@@ -107,6 +110,7 @@ fn read_with(call: Call<'_>) -> Res<Reading> {
     let index = match call(0x00, 0, &BATTERY_FEATURE)? {
         None => return Err("headset is not answering".into()),
         Some(Reply::Data(data)) if data.first().is_some_and(|&i| i != 0) => data[0],
+        Some(Reply::Error(code)) if code != NO_SUCH_FEATURE => return Err("headset is off".into()),
         Some(_) => return Err("headset has no battery feature".into()),
     };
     match call(index, 0, &[])? {
@@ -164,7 +168,7 @@ mod tests {
         assert_eq!(parse_battery(&data), Some(Reading::new(41, true)));
         assert_eq!(reply_to(&r, 3, 0), None);
         r[16..19].copy_from_slice(&[0xff, 0x02, 0x0b]);
-        assert_eq!(reply_to(&r, 2, 0), Some(Reply::Error));
+        assert_eq!(reply_to(&r, 2, 0), Some(Reply::Error(40)));
         // A frame from the G735 scan (#290) answers index 10 function 1 only, and our own request
         // read back (F2 01 ...) is never an answer.
         let mut seen = vec![0xf2, 0, 0, 0x0c, 0x1e, 0x82, 0x40, 0, 0, 0xf2, 0, 0x13, 0, 0, 0, 0, 0x10, 0x1b, 0xb0, 0x65];
@@ -227,10 +231,11 @@ mod tests {
     fn what_each_failure_means() {
         let failed = |feature, battery| read(feature, battery).0;
         assert_eq!(failed(Ok(None), data(&[50])), Err("headset is not answering".into()));
-        assert_eq!(failed(Ok(Some(Reply::Error)), data(&[50])), Err("headset has no battery feature".into()));
+        assert_eq!(failed(Ok(Some(Reply::Error(5))), data(&[50])), Err("headset has no battery feature".into()));
+        assert_eq!(failed(Ok(Some(Reply::Error(4))), data(&[50])), Err("headset is off".into()));
         assert_eq!(failed(data(&[0x00, 0x00]), data(&[50])), Err("headset has no battery feature".into()));
         assert_eq!(failed(data(&[0x07, 0x00]), Ok(None)), Err("headset is off".into()));
-        assert_eq!(failed(data(&[0x07, 0x00]), Ok(Some(Reply::Error))), Err("headset is off".into()));
+        assert_eq!(failed(data(&[0x07, 0x00]), Ok(Some(Reply::Error(5)))), Err("headset is off".into()));
         assert_eq!(failed(data(&[0x07, 0x00]), data(&[0, 0, 0])), Err("headset is off".into()));
         // A failing channel reaches the poller as it is.
         assert_eq!(failed(Err("Cannot write to hid device".into()), data(&[50])), Err("Cannot write to hid device".into()));

@@ -54,6 +54,10 @@ fn explicit(id: &str) -> Option<Family> {
         "248a:5b49" => fam("family:Cosmic Byte Aether", Some(true), false),
         // ASUS ROG OMNI receiver (rog_omni.rs); the ASUS mice on their cable name it as their family in the table
         "0b05:1ace" => fam("family:ASUS ROG OMNI receiver", Some(false), false),
+        "1532:057d" => fam("family:Razer BlackShark V3 X HyperSpeed", Some(false), false),
+        "1532:057c" => fam("family:Razer BlackShark V3 X HyperSpeed", Some(true), false),
+        "3329:4b18" => fam("family:Audeze Maxwell Xbox", Some(false), false),
+        "3329:4b1e" => fam("family:Audeze Maxwell Xbox", Some(true), false),
         _ => return None,
     })
 }

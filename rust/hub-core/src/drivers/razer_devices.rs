@@ -19,8 +19,8 @@ pub static RAZER_DEVICES: &[(u16, u8, &str)] = &[
     (0x0059, 0x3f, "lancehead wired"),
     (0x005a, 0x3f, "lancehead wireless"),
     (0x0062, 0x1f, "atheris receiver"),
-    (0x006f, 0x3f, "lancehead wireless receiver"),
-    (0x0070, 0x3f, "lancehead wireless wired"),
+    (0x006f, 0x1f, "lancehead wireless receiver"),
+    (0x0070, 0x1f, "lancehead wireless wired"),
     (0x0072, 0x3f, "mamba wireless receiver"),
     (0x0073, 0x3f, "mamba wireless wired"),
     (0x0077, 0x1f, "pro click receiver"),
@@ -142,7 +142,7 @@ mod tests {
                 hash = hash.wrapping_mul(0x01000193);
             }
         }
-        assert_eq!(hash, 0x0a48a820);
+        assert_eq!(hash, 0xeb4e584c);
         assert_eq!(RAZER_DEVICES[0], (0x001f, 0xff, "naga epic"));
         assert_eq!(RAZER_DEVICES[92], (0x02d7, 0x1f, "blackwidow v4 tenkeyless hyperspeed wired"));
         // test/check-1203 'Razer Mouse Dock Pro 1532:00a4 (#336) is read with transaction id 0x1F'

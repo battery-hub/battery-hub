@@ -38,6 +38,8 @@ pub enum Parsed {
     Level(Reading),
     /// The wireless adapter has no controller.
     Off,
+    /// A DualShock 4 copy on USB with an empty status byte (JS `{ noLevel: true }`).
+    NoLevel,
 }
 
 pub fn parse_dualsense(frame: &[u8], bluetooth: bool) -> Option<Parsed> {
@@ -66,6 +68,10 @@ pub fn parse_dualshock4(frame: &[u8], bluetooth: bool, adapter: bool) -> Option<
     let status = *frame.get(if bluetooth { 32 } else { 30 })?;
     let units = status & 0x0f;
     let cable = status & 0x10 != 0;
+    // A real one on USB is on its cable, so bit 4 is set. A copy on its own dongle leaves the byte at 0.
+    if !bluetooth && !adapter && status == 0 {
+        return Some(Parsed::NoLevel);
+    }
     if !cable {
         return Some(Parsed::Level(Reading::new(level(units.min(10)), false)));
     }
@@ -124,6 +130,7 @@ impl Driver for PlayStation {
             match parsed {
                 Some(Parsed::Level(r)) => return Ok(r),
                 Some(Parsed::Off) => return Err("device is off".into()),
+                Some(Parsed::NoLevel) => return Err("controller gives no battery level over this connection".into()),
                 None => {}
             }
             if bluetooth && frame[0] == 0x01 && !asked_for_full_report {

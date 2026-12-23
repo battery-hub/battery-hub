@@ -97,7 +97,11 @@ struct Route {
 const SHORT: u8 = 0x10;
 const SHORT_LENGTH: usize = 7;
 const READ_SHORT_REGISTER: u8 = 0x81;
-const OLD_LEVELS: [(u8, u8); 4] = [(7, 90), (5, 50), (3, 20), (1, 5)];
+const OLD_LEVELS: [(u8, u8); 7] = [(7, 90), (6, 50), (5, 50), (4, 20), (3, 20), (2, 5), (1, 5)];
+/// Charging, fast, slow (Linux hidpp10_battery_status_map_status).
+const OLD_CHARGING: [u8; 3] = [0x21, 0x24, 0x25];
+/// Full, topping up; 0x23 is a charging error.
+const OLD_FULL: [u8; 2] = [0x22, 0x26];
 /// HID++ 1.0 error: this device has no such register.
 const INVALID_ADDRESS: u8 = 0x02;
 
@@ -111,10 +115,10 @@ pub fn parse_charge(p: &[u8]) -> Reading {
 /// Register 0x07: `<level> <charging flags>`.
 pub fn parse_level(p: &[u8]) -> Reading {
     let flags = p.get(1).copied().unwrap_or(0);
-    let full = flags & 0x22 == 0x22;
+    let full = OLD_FULL.contains(&flags);
     let level = p.first().copied().unwrap_or(0);
     let capacity = if full { 100 } else { OLD_LEVELS.iter().find(|(l, _)| *l == level).map_or(0, |&(_, c)| c) };
-    Reading::new(capacity, flags & 0x21 == 0x21 || full)
+    Reading::new(capacity, OLD_CHARGING.contains(&flags) || full)
 }
 
 /// The registers asked, in order (`feature` and `function` are unused for them).
@@ -181,6 +185,9 @@ fn find_old_route(link: &mut dyn Link, slots: &[u8]) -> Res<Result<Route, Option
 
 /// JS `routes`: channel path (plus the wireless PID for a device on a receiver) -> its route.
 static ROUTES: LazyLock<Mutex<HashMap<String, Route>>> = LazyLock::new(Default::default);
+
+/// JS `lastLevels`: route key -> the last level; many devices report 0 (unknown) while they charge.
+static LAST_LEVELS: LazyLock<Mutex<HashMap<String, u8>>> = LazyLock::new(Default::default);
 
 fn on(d: &LogicalDevice, usage_page: u16, usage: u16) -> Option<&Channel> {
     d.channels.iter().find(|c| c.usage_page == usage_page && c.usage == usage)
@@ -378,21 +385,31 @@ fn find_route(link: &mut dyn Link, d: &LogicalDevice) -> Res<Route> {
     }
 }
 
-fn read_route(link: &mut dyn Link, route: &Route) -> Res<Reading> {
+fn read_route(link: &mut dyn Link, route: &Route, levels: &mut HashMap<String, u8>, key: &str) -> Res<Reading> {
     let params = match route.register {
         Some(register) => read_register(link, route.device, register)?,
         None => call(link, route.device, route.index, route.entry.function, &[], SOFTWARE_ID)?,
     };
     let reading = (route.entry.parse)(&params);
-    if reading.capacity == 0 {
-        return Err("waiting for device to report".into());
+    if reading.capacity != 0 {
+        levels.insert(key.to_string(), reading.capacity);
+        return Ok(reading);
     }
-    Ok(reading)
+    match levels.get(key) {
+        Some(&capacity) if reading.charging == Some(true) => Ok(Reading { capacity, ..reading }),
+        _ => Err("waiting for device to report".into()),
+    }
 }
 
 /// JS `readOn`: read over the known route, else find one. `path` is the channel's path, the
 /// route's key with the wireless PID of a receiver child.
-fn read_on(link: &mut dyn Link, routes: &mut HashMap<String, Route>, path: &str, d: &LogicalDevice) -> Res<Reading> {
+fn read_on(
+    link: &mut dyn Link,
+    routes: &mut HashMap<String, Route>,
+    levels: &mut HashMap<String, u8>,
+    path: &str,
+    d: &LogicalDevice,
+) -> Res<Reading> {
     let key = match d.receiver {
         Some(r) => format!("{path}|{}", r.wpid),
         None => path.to_string(),
@@ -405,7 +422,7 @@ fn read_on(link: &mut dyn Link, routes: &mut HashMap<String, Route>, path: &str,
         }
     }
     if let Some(k) = known {
-        match read_route(link, &k) {
+        match read_route(link, &k, levels, &key) {
             Ok(reading) => return Ok(reading),
             Err(e) => {
                 routes.remove(&key); // a device can move slot or wake with other firmware
@@ -418,7 +435,7 @@ fn read_on(link: &mut dyn Link, routes: &mut HashMap<String, Route>, path: &str,
     }
     let route = find_route(link, d)?;
     routes.insert(key.clone(), route);
-    read_route(link, &route).inspect_err(|_| {
+    read_route(link, &route, levels, &key).inspect_err(|_| {
         routes.remove(&key);
     })
 }
@@ -511,7 +528,8 @@ impl Driver for Hidpp {
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
         let channel = channel_of(d).ok_or_else(|| "no command channel".to_string())?;
         let mut routes = ROUTES.lock().unwrap_or_else(PoisonError::into_inner);
-        read_on(&mut HidLink { hid, channel, short: short_channel_of(d) }, &mut routes, &channel.path_str(), d)
+        let mut levels = LAST_LEVELS.lock().unwrap_or_else(PoisonError::into_inner);
+        read_on(&mut HidLink { hid, channel, short: short_channel_of(d) }, &mut routes, &mut levels, &channel.path_str(), d)
     }
 }
 
@@ -700,15 +718,15 @@ mod tests {
             deliver(accept, &long(&[0x11, 1, 6, fn_sw], &[64, 4, 0, 0]))
         });
         let mut routes = HashMap::new();
-        assert_eq!(read_on(&mut link, &mut routes, "r", &receiver).map(|r| r.capacity), Ok(64));
+        assert_eq!(read_on(&mut link, &mut routes, &mut HashMap::new(), "r", &receiver).map(|r| r.capacity), Ok(64));
         on.set(false);
-        assert_eq!(read_on(&mut link, &mut routes, "r", &receiver), Err("device is not answering".to_string()));
+        assert_eq!(read_on(&mut link, &mut routes, &mut HashMap::new(), "r", &receiver), Err("device is not answering".to_string()));
         assert!(routes.is_empty());
 
         // Unplugged: the channel itself fails, which must reach the poller as it is.
         let mut unplugged = fake(|_, _| Err("could not read data from device".to_string()));
         let mut fresh = HashMap::new();
-        assert_eq!(read_on(&mut unplugged, &mut fresh, "r", &receiver), Err("could not read data from device".to_string()));
+        assert_eq!(read_on(&mut unplugged, &mut fresh, &mut HashMap::new(), "r", &receiver), Err("could not read data from device".to_string()));
     }
 
     /// The G913 TKL (slot 1, 0x1001 at index 7) and G502 X (slot 2, 0x1004 at index 6) on one
@@ -743,12 +761,12 @@ mod tests {
         let mut routes = HashMap::new();
         let mouse = logitech("G502 X LS", 0xc547, slot(2, 0x409f, 2));
         let keyboard = logitech("G913 TKL", 0xc547, slot(1, 0x408e, 1));
-        assert_eq!(read_on(&mut link, &mut routes, "r", &mouse).map(|r| r.capacity), Ok(81));
+        assert_eq!(read_on(&mut link, &mut routes, &mut HashMap::new(), "r", &mouse).map(|r| r.capacity), Ok(81));
         assert!(!calls.borrow().iter().any(|&(device, _)| device == 1));
-        assert_eq!(read_on(&mut link, &mut routes, "r", &keyboard).map(|r| r.voltage_mv), Ok(Some(4141)));
+        assert_eq!(read_on(&mut link, &mut routes, &mut HashMap::new(), "r", &keyboard).map(|r| r.voltage_mv), Ok(Some(4141)));
         calls.borrow_mut().clear();
-        assert_eq!(read_on(&mut link, &mut routes, "r", &mouse).map(|r| r.capacity), Ok(81));
-        assert_eq!(read_on(&mut link, &mut routes, "r", &keyboard).map(|r| r.voltage_mv), Ok(Some(4141)));
+        assert_eq!(read_on(&mut link, &mut routes, &mut HashMap::new(), "r", &mouse).map(|r| r.capacity), Ok(81));
+        assert_eq!(read_on(&mut link, &mut routes, &mut HashMap::new(), "r", &keyboard).map(|r| r.voltage_mv), Ok(Some(4141)));
         // Known routes: one call each, straight to the battery feature.
         assert_eq!(*calls.borrow(), [(2, 6), (1, 7)]);
         assert_eq!(routes.len(), 2);
@@ -760,9 +778,9 @@ mod tests {
         let calls = RefCell::new(Vec::new());
         let mut link = two_device_receiver(&calls, &[]);
         let mut routes = HashMap::new();
-        read_on(&mut link, &mut routes, "r", &logitech("G502 X LS", 0xc547, slot(2, 0x408e, 2))).unwrap();
+        read_on(&mut link, &mut routes, &mut HashMap::new(), "r", &logitech("G502 X LS", 0xc547, slot(2, 0x408e, 2))).unwrap();
         calls.borrow_mut().clear();
-        read_on(&mut link, &mut routes, "r", &logitech("G502 X LS", 0xc547, slot(1, 0x408e, 2))).unwrap();
+        read_on(&mut link, &mut routes, &mut HashMap::new(), "r", &logitech("G502 X LS", 0xc547, slot(1, 0x408e, 2))).unwrap();
         assert!(calls.borrow().contains(&(1, 0)));
         assert_eq!(routes["r|16526"].device, 1);
     }
@@ -772,7 +790,7 @@ mod tests {
         let calls = RefCell::new(Vec::new());
         let mut link = two_device_receiver(&calls, &[]);
         let receiver = logitech("USB Receiver", 0xc547, None);
-        let reading = read_on(&mut link, &mut HashMap::new(), "r", &receiver);
+        let reading = read_on(&mut link, &mut HashMap::new(), &mut HashMap::new(), "r", &receiver);
         assert_eq!(reading.map(|r| r.voltage_mv), Ok(Some(4141)));
         // 0x1004 and 0x1000 are looked for first, in slot 1 only.
         assert_eq!(*calls.borrow(), [(1, 0), (1, 0), (1, 0), (1, 7)]);
@@ -783,7 +801,7 @@ mod tests {
         let calls = RefCell::new(Vec::new());
         let mut link = two_device_receiver(&calls, &[2]);
         let mouse = logitech("G502 X LS", 0xc547, slot(2, 0x409f, 2));
-        assert_eq!(read_on(&mut link, &mut HashMap::new(), "r", &mouse), Err("device is not answering".to_string()));
+        assert_eq!(read_on(&mut link, &mut HashMap::new(), &mut HashMap::new(), "r", &mouse), Err("device is not answering".to_string()));
         assert_eq!(*calls.borrow(), [(2, 0)]); // its own slot only, and once
     }
 
@@ -805,19 +823,19 @@ mod tests {
         // slot 1 silent, slot 2 off, slot 4 refused: the refusal is what is said.
         let answers = [off(2), refused(4)];
         let mut link = slots_answering(&answers);
-        assert_eq!(read_on(&mut link, &mut HashMap::new(), "r", &receiver), Err("device refused the request (error 5)".into()));
+        assert_eq!(read_on(&mut link, &mut HashMap::new(), &mut HashMap::new(), "r", &receiver), Err("device refused the request (error 5)".into()));
         // the order of the slots doesn't matter
         let answers = [refused(1), off(2)];
         let mut link = slots_answering(&answers);
-        assert_eq!(read_on(&mut link, &mut HashMap::new(), "r", &receiver), Err("device refused the request (error 5)".into()));
+        assert_eq!(read_on(&mut link, &mut HashMap::new(), &mut HashMap::new(), "r", &receiver), Err("device refused the request (error 5)".into()));
         // off beats silence
         let answers = [off(5)];
         let mut link = slots_answering(&answers);
-        assert_eq!(read_on(&mut link, &mut HashMap::new(), "r", &receiver), Err("device is off".into()));
+        assert_eq!(read_on(&mut link, &mut HashMap::new(), &mut HashMap::new(), "r", &receiver), Err("device is off".into()));
         // every slot answers that it has no battery feature
         let none: Vec<(u8, Vec<u8>)> = (1..=6).map(|d| (d, long(&[0x11, d, 0, 0x0b], &[0]))).collect();
         let mut link = slots_answering(&none);
-        assert_eq!(read_on(&mut link, &mut HashMap::new(), "r", &receiver), Err("no battery feature found".into()));
+        assert_eq!(read_on(&mut link, &mut HashMap::new(), &mut HashMap::new(), "r", &receiver), Err("no battery feature found".into()));
     }
 
     #[test]
@@ -837,7 +855,7 @@ mod tests {
         });
         let cable = logitech("G913 TKL LIGHTSPEED Wireless RGB Mechanical Gaming Keyboard", 0xc343, None);
         let mut routes = HashMap::new();
-        assert_eq!(read_on(&mut link, &mut routes, "k", &cable), Ok(Reading::new(55, false)));
+        assert_eq!(read_on(&mut link, &mut routes, &mut HashMap::new(), "k", &cable), Ok(Reading::new(55, false)));
         assert_eq!(*calls.borrow(), [(0xff, 0), (0xff, 0), (0xff, 4)]);
         assert_eq!(routes["k"].entry.feature, BATTERY_STATUS);
     }
@@ -855,14 +873,39 @@ mod tests {
         });
         let mouse = logitech("G502 X LS", 0xc547, slot(2, 0x409f, 2));
         let mut routes = HashMap::new();
-        assert_eq!(read_on(&mut link, &mut routes, "m", &mouse), Err("waiting for device to report".into()));
+        assert_eq!(read_on(&mut link, &mut routes, &mut HashMap::new(), "m", &mouse), Err("waiting for device to report".into()));
         assert!(routes.is_empty());
         level.set(42);
-        assert_eq!(read_on(&mut link, &mut routes, "m", &mouse), Ok(Reading::new(42, false)));
+        assert_eq!(read_on(&mut link, &mut routes, &mut HashMap::new(), "m", &mouse), Ok(Reading::new(42, false)));
         // A known route that answers 0 is dropped too, and the error is not looked past.
         level.set(0);
-        assert_eq!(read_on(&mut link, &mut routes, "m", &mouse), Err("waiting for device to report".into()));
+        assert_eq!(read_on(&mut link, &mut routes, &mut HashMap::new(), "m", &mouse), Err("waiting for device to report".into()));
         assert!(routes.is_empty());
+    }
+
+    #[test]
+    fn a_zero_while_charging_keeps_the_last_level() {
+        // test/states-1223-brands.test.js 'Logitech 0x1000: 0 while charging keeps the last level'
+        let status = Cell::new([90u8, 50, 0]);
+        let mut link = fake(|request, accept| {
+            if request[1] != 1 {
+                return Err(SILENT.to_string());
+            }
+            let head = [0x11, 1, request[2], request[3]];
+            if request[2] == 0 {
+                return deliver(accept, &long(&head, &[if feature_asked(request) == BATTERY_STATUS { 8 } else { 0 }]));
+            }
+            deliver(accept, &long(&head, &status.get()))
+        });
+        let (mut routes, mut levels) = (HashMap::new(), HashMap::new());
+        let receiver = logitech("USB Receiver", 0xc52b, None);
+        assert_eq!(read_on(&mut link, &mut routes, &mut levels, "l", &receiver), Ok(Reading::new(90, false)));
+        status.set([0, 0, 1]);
+        assert_eq!(read_on(&mut link, &mut routes, &mut levels, "l", &receiver), Ok(Reading::new(90, true)));
+        status.set([0, 0, 0]);
+        assert_eq!(read_on(&mut link, &mut routes, &mut levels, "l", &receiver), Err("waiting for device to report".into()));
+        status.set([0, 0, 1]);
+        assert!(read_on(&mut link, &mut routes, &mut HashMap::new(), "l", &receiver).is_err(), "no level known yet");
     }
 
     #[test]
@@ -880,9 +923,9 @@ mod tests {
         });
         let mouse = logitech("G502 X LS", 0xc547, slot(2, 0x409f, 2));
         let mut routes = HashMap::new();
-        assert_eq!(read_on(&mut link, &mut routes, "m", &mouse), Ok(Reading::new(70, false)));
+        assert_eq!(read_on(&mut link, &mut routes, &mut HashMap::new(), "m", &mouse), Ok(Reading::new(70, false)));
         broken.set(true);
-        assert_eq!(read_on(&mut link, &mut routes, "m", &mouse), Err("Cannot write to hid device".into()));
+        assert_eq!(read_on(&mut link, &mut routes, &mut HashMap::new(), "m", &mouse), Err("Cannot write to hid device".into()));
         assert!(routes.is_empty());
     }
 
@@ -1135,14 +1178,14 @@ mod tests {
         let mut once = true;
         let mut link = slow_mouse(|r| is_get_feature(r, 0x0003) && std::mem::replace(&mut once, false));
         assert!(identify_via(&mut link, &mouse()).unwrap_err().starts_with("timeout waiting"));
-        assert_eq!(read_on(&mut link, &mut HashMap::new(), "m", &mouse()), Ok(Reading::new(78, false)));
+        assert_eq!(read_on(&mut link, &mut HashMap::new(), &mut HashMap::new(), "m", &mouse()), Ok(Reading::new(78, false)));
     }
 
     #[test]
     fn a_late_battery_get_feature_reply_is_not_taken_as_the_0003_index() {
         let mut once = true;
         let mut link = slow_mouse(|r| is_get_feature(r, 0x1004) && std::mem::replace(&mut once, false));
-        assert!(read_on(&mut link, &mut HashMap::new(), "m", &mouse()).is_err());
+        assert!(read_on(&mut link, &mut HashMap::new(), &mut HashMap::new(), "m", &mouse()).is_err());
         assert_eq!(identify_via(&mut link, &mouse()).as_ref().map(|i| i.as_deref()), Ok(Some("logi:409fc0980000:aabbccdd")));
     }
 
@@ -1185,6 +1228,13 @@ mod tests {
         assert_eq!(parse_level(&[7, 0x00, 0]), Reading::new(90, false));
         assert_eq!(parse_level(&[3, 0x21, 0]), Reading::new(20, true));
         assert_eq!(parse_level(&[7, 0x22, 0]), Reading::new(100, true));
+        // as Linux maps them
+        assert_eq!(parse_level(&[6, 0x00, 0]), Reading::new(50, false));
+        assert_eq!(parse_level(&[4, 0x00, 0]), Reading::new(20, false));
+        assert_eq!(parse_level(&[2, 0x00, 0]), Reading::new(5, false));
+        assert_eq!(parse_level(&[5, 0x24, 0]), Reading::new(50, true));
+        assert_eq!(parse_level(&[5, 0x23, 0]), Reading::new(50, false));
+        assert_eq!(parse_level(&[5, 0x26, 0]), Reading::new(100, true));
         assert_eq!(parse_level(&[0, 0x00, 0]), Reading::new(0, false));
     }
 
@@ -1194,11 +1244,11 @@ mod tests {
         let mut link = fake(hidpp10_receiver(HashMap::from([(2, HashMap::from([(0x0d, [50, 0, 0x30])]))]), calls.clone()));
         let mut routes = HashMap::new();
         let d = unifying();
-        assert_eq!(read_on(&mut link, &mut routes, "l", &d), Ok(Reading::new(50, false)));
+        assert_eq!(read_on(&mut link, &mut routes, &mut HashMap::new(), "l", &d), Ok(Reading::new(50, false)));
         assert_eq!(calls.borrow().last().unwrap(), &vec![0x10, 2, 0x81, 0x0d, 0, 0, 0]);
         // the route is kept: the next read asks the register straight away
         calls.borrow_mut().clear();
-        assert_eq!(read_on(&mut link, &mut routes, "l", &d), Ok(Reading::new(50, false)));
+        assert_eq!(read_on(&mut link, &mut routes, &mut HashMap::new(), "l", &d), Ok(Reading::new(50, false)));
         assert_eq!(calls.borrow().len(), 1);
     }
 
@@ -1206,9 +1256,9 @@ mod tests {
     fn a_device_without_register_0d_is_read_through_07_an_empty_receiver_is_off() {
         let calls = Rc::new(RefCell::new(Vec::new()));
         let mut link = fake(hidpp10_receiver(HashMap::from([(1, HashMap::from([(0x07, [5, 0x00, 0])]))]), calls.clone()));
-        assert_eq!(read_on(&mut link, &mut HashMap::new(), "l", &unifying()), Ok(Reading::new(50, false)));
+        assert_eq!(read_on(&mut link, &mut HashMap::new(), &mut HashMap::new(), "l", &unifying()), Ok(Reading::new(50, false)));
         let mut empty = fake(hidpp10_receiver(HashMap::new(), calls));
-        assert_eq!(read_on(&mut empty, &mut HashMap::new(), "l", &unifying()), Err("device is off".into()));
+        assert_eq!(read_on(&mut empty, &mut HashMap::new(), &mut HashMap::new(), "l", &unifying()), Err("device is off".into()));
     }
 
     #[test]
