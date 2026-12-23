@@ -20,9 +20,20 @@ use super::exchange::{exchange, pad};
 use super::Driver;
 use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
-const VENDOR: u16 = 0x057e;
-/// Pro Controller, Joy-Con (L), Joy-Con (R).
-const PRODUCTS: [u16; 3] = [0x2009, 0x2006, 0x2007];
+/// (vendor, product). Pro Controller, Joy-Con (L), Joy-Con (R); and pads Linux's hid-nintendo.c and SDL read
+/// the same way, not confirmed on hardware: Nintendo's SNES, N64 and Mega Drive pads, two PDP Afterglow /
+/// REALMz, HORI's Wireless Pad. (upgrade-electron 5bc36cd)
+const PRODUCTS: [(u16, u16); 9] = [
+    (0x057e, 0x2009),
+    (0x057e, 0x2006),
+    (0x057e, 0x2007),
+    (0x057e, 0x2017),
+    (0x057e, 0x2019),
+    (0x057e, 0x201e),
+    (0x0e6f, 0x018c),
+    (0x0e6f, 0x0186),
+    (0x0f0d, 0x00f6),
+];
 const LEVELS: [u8; 5] = [10, 25, 50, 75, 100];
 const DEVICE_INFO: u8 = 0x02;
 /// Only the bytes that matter: hidapi pads a short write to the report's real length, while a
@@ -84,7 +95,7 @@ impl Driver for Nintendo {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        d.vendor_id == VENDOR && PRODUCTS.contains(&d.product_id) && channel_of(d).is_some()
+        PRODUCTS.contains(&(d.vendor_id, d.product_id)) && channel_of(d).is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {

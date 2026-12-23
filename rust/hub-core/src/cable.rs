@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::card::Card;
-use crate::drivers::{razer_devices, sinowealth, table};
+use crate::drivers::{beken, razer_devices, sinowealth, table};
 use crate::LogicalDevice;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,8 +47,17 @@ fn explicit(id: &str) -> Option<Family> {
         "373b:1204" => fam("family:ATK N9 Ultra", Some(false), false),
         "373b:1203" => fam("family:ATK N9 Ultra", Some(true), false),
         // Xenta/Beken 2.4G receivers, and the IO Nova SE and Attack Shark G3 Pro on their cables (beken.rs)
-        "1d57:fa60" | "1d57:fa61" | "1d57:fa65" => fam("beken:1d57", Some(false), false),
-        "1d57:2015" | "1d57:212c" => fam("beken:1d57", Some(true), false),
+        "1d57:fa60" | "1d57:fa65" => fam("beken:1d57", Some(false), false),
+        "1d57:fa61" | "1d57:2015" | "1d57:212c" => fam("beken:1d57", Some(true), false),
+        // Attack Shark R5 Ultra, R6, R8 and M5 Ultra (sinowealth.rs) (upgrade-electron 5bc36cd)
+        "373e:0047" => fam("family:Attack Shark R5 Ultra", Some(false), false),
+        "373e:0046" => fam("family:Attack Shark R5 Ultra", Some(true), false),
+        "373e:0022" => fam("family:Attack Shark R6", Some(false), false),
+        "373e:0021" => fam("family:Attack Shark R6", Some(true), false),
+        "373e:003b" => fam("family:Attack Shark R8", Some(false), false),
+        "373e:003a" => fam("family:Attack Shark R8", Some(true), false),
+        "373e:0050" => fam("family:Attack Shark M5 Ultra", Some(false), false),
+        "373e:0051" => fam("family:Attack Shark M5 Ultra", Some(true), false),
         // Cosmic Byte Aether: dongle and cable (cosmic_byte.rs) (upgrade-electron a06eff3)
         "248a:5b4a" => fam("family:Cosmic Byte Aether", Some(false), false),
         "248a:5b49" => fam("family:Cosmic Byte Aether", Some(true), false),
@@ -93,6 +102,19 @@ fn explicit(id: &str) -> Option<Family> {
         "3837:4012" | "3837:4013" => fam("yjx:3837", Some(true), false),
         "3329:4b18" => fam("family:Audeze Maxwell Xbox", Some(false), false),
         "3329:4b1e" => fam("family:Audeze Maxwell Xbox", Some(true), false),
+        "3329:4b19" => fam("family:Audeze Maxwell", Some(false), false),
+        "3329:4b1a" => fam("family:Audeze Maxwell", Some(true), false),
+        // Turtle Beach transmitters, and the headset on its cable (audeze.rs)
+        "10f5:2250" | "10f5:2251" | "10f5:2262" | "10f5:2267" => fam("family:Turtle Beach Stealth 700 Gen 3", Some(false), false),
+        "10f5:2253" => fam("family:Turtle Beach Stealth 700 Gen 3", Some(true), false),
+        "10f5:229b" | "10f5:229c" | "10f5:229d" => fam("family:Turtle Beach Stealth Pro II (white)", Some(false), false),
+        "10f5:229e" => fam("family:Turtle Beach Stealth Pro II (white)", Some(true), false),
+        "10f5:2283" | "10f5:2284" | "10f5:2285" => fam("family:Turtle Beach Stealth Pro II (Xbox)", Some(false), false),
+        "10f5:2286" => fam("family:Turtle Beach Stealth Pro II (Xbox)", Some(true), false),
+        "10f5:2287" | "10f5:2288" => fam("family:Turtle Beach Stealth Pro II (PC)", Some(false), false),
+        "10f5:2289" => fam("family:Turtle Beach Stealth Pro II (PC)", Some(true), false),
+        "10f5:225e" => fam("family:Turtle Beach Atlas Air", Some(false), false),
+        "10f5:2260" => fam("family:Turtle Beach Atlas Air", Some(true), false),
         _ => return None,
     })
 }
@@ -125,6 +147,10 @@ pub fn family_of(vendor_id: u16, product_id: u16, product: &str, driver_id: Opti
         if let Some(index) = sinowealth::GLORIOUS_MODELS.iter().position(|pair| pair.contains(&product_id)) {
             return Some(Family { key: format!("glorious:{index}"), cable: Some(sinowealth::GLORIOUS_MODELS[index][0] == product_id), companion: false });
         }
+    }
+    // The Attack Shark mice on their cable (beken.rs), part of cable.js EXPLICIT
+    if vendor_id == 0x1d57 && beken::CABLES.contains(&product_id) {
+        return Some(fam("beken:1d57", Some(true), false));
     }
     match driver_id {
         Some("tabled") => {

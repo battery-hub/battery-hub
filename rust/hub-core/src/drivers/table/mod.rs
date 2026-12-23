@@ -6,7 +6,7 @@
 //! - `mod.rs` (this file): the data model shared by everything below, `find`, `devices()`.
 //! - `helpers.rs`: table.js lines 1-470 (OFFLINE, evisionPower, hidppVoltageStep, bragiStep, ...).
 //!   Its top has the guide for writing entries.
-//! - `table_more.rs`: table-more.js, the last entries of `DEVICES`.
+//! - `table_more.rs`, `table_audio.rs`: table-more.js and table-audio.js, the last entries of `DEVICES`.
 //! - `devices1.rs` .. `devices4.rs`: the `DEVICES` entries, in table.js order, split in four
 //!   consecutive runs. `devices()` concatenates them in that order; order matters because
 //!   `find` returns the first match (entries with a `product` pattern come before same-id ones).
@@ -31,6 +31,7 @@ mod devices1;
 mod devices2;
 mod devices3;
 mod devices4;
+mod table_audio;
 mod table_more;
 
 /// What the JS parse returned: `{ offline: true }`, or fields to merge (`{}` = `Fields::default()`),
@@ -495,6 +496,7 @@ static DEVICES: std::sync::LazyLock<Vec<Entry>> = std::sync::LazyLock::new(|| {
     all.extend(devices3::entries());
     all.extend(devices4::entries());
     all.extend(table_more::entries());
+    all.extend(table_audio::entries());
     all
 });
 

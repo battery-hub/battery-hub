@@ -8,7 +8,7 @@ use super::{re, Entry, Fields, Part, Rule, Step, Via};
 use crate::drivers::zowie::percent_of;
 
 /// JS `levelIn(level, null)`: a level whose charging state isn't known.
-fn level_only(level: u8) -> Option<Part> {
+pub(super) fn level_only(level: u8) -> Option<Part> {
     (1..=100).contains(&level).then(|| Part::level(level))
 }
 
@@ -32,7 +32,7 @@ fn mouse(name: &str, vendor_id: u16, product_ids: &[u16], channel: Vec<Rule>, st
 }
 
 /// JS `...cable(family)`: the entry of the mouse on its cable.
-fn cable(family: &str, entry: Entry) -> Entry {
+pub(super) fn cable(family: &str, entry: Entry) -> Entry {
     Entry { family: Some(family.into()), wired: true, ..entry }
 }
 

@@ -15,7 +15,10 @@
 
 use std::cmp::Reverse;
 use std::ffi::CStr;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
+
+use regex::Regex;
 
 use super::exchange::{pad, sleep_ms};
 use super::Driver;
@@ -23,11 +26,12 @@ use crate::hid::{OwnFailure, OwnHandle};
 use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
 /// Maxwell and Maxwell 2, PC and Xbox; 4b1e is the Xbox Maxwell on USB-C and 4ba9 the Maxwell 2
-/// ANC dongle (HeadsetControl PRs #642, #644, both checked on hardware).
+/// ANC dongle (HeadsetControl PRs #642, #644, both checked on hardware); 4b1a is the PC / PlayStation Maxwell
+/// on its cable.
 const AUDEZE: u16 = 0x3329;
-const AUDEZE_PRODUCTS: [u16; 6] = [0x4b19, 0x4b18, 0x4b29, 0x4b28, 0x4b1e, 0x4ba9];
-/// The Xbox Maxwell on its own USB-C cable, where it always charges.
-const XBOX_ON_ITS_CABLE: u16 = 0x4b1e;
+const AUDEZE_PRODUCTS: [u16; 7] = [0x4b19, 0x4b18, 0x4b29, 0x4b28, 0x4b1e, 0x4ba9, 0x4b1a];
+/// The Maxwell itself on its USB-C cable (Xbox, PC / PlayStation), where it always charges.
+const AUDEZE_CABLES: [u16; 2] = [0x4b1e, 0x4b1a];
 /// Skullcandy's PLYR (34f0:3210) and Crusher PLYR 720 (34f0:5310) speak the same Airoha RACE
 /// framing (HaloBattery skullcandy.py, capture of 70 % = Skull-HQ; patalbansishashank/Headroom on
 /// the author's PLYR 720).
@@ -47,7 +51,32 @@ const SKULLCANDY_PRODUCTS: [u16; 2] = [0x3210, 0x5310];
 /// replies on input report 7, as here. Not confirmed on hardware yet. (upgrade-electron cd9b495,
 /// c414d8a)
 const TURTLE_BEACH: u16 = 0x10f5;
-const TURTLE_BEACH_PRODUCTS: [u16; 8] = [0x2280, 0x223c, 0x2232, 0x2275, 0x224c, 0x225a, 0x2238, 0x2242];
+const TURTLE_BEACH_PRODUCTS: [u16; 8] = [STEALTH_500P, 0x223c, 0x2232, 0x2275, 0x224c, 0x225a, 0x2238, 0x2242];
+const STEALTH_500P: u16 = 0x2280;
+/// The black and white Xbox Stealth 600 (2232, 223c) did answer the tunnel's /GSI question, in an owner's
+/// capture (Wireless-Device-Battery-Monitor #243), so they are asked that first; the others get it when D6 0C
+/// stays silent.
+const TUNNEL_FIRST: [u16; 2] = [0x2232, 0x223c];
+
+/// Turtle Beach headsets that Swarm II asks through a CoAP tunnel: a RACE message 99 02 carrying "GET /GSI",
+/// answered by a JSON text split over the replies, {"OR":"GSI","KVP":{.. "230":"1" linked, "240":"85" percent,
+/// "250":"1" charging}}. (upgrade-electron 5bc36cd; not confirmed on hardware)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tunnel {
+    /// 99 42 first, which starts the tunnel; its 250 stays 0 on the cable, so charging isn't said
+    /// (PaulRichez/halobattery-stealth700 docs/protocol.md, on 2251 and the cable 2253; 2262 is the PC one).
+    Stealth700,
+    /// Swarm II's own three requests from a capture (HaloBattery TurtleBeachProvider.Tables.cs; owners read a
+    /// Stealth Pro II, 229b, 229e, 2285, and an Atlas Air, 225e). Neap's FINDINGS.md names the other ids.
+    ProII,
+    /// One request with a new id and token each time, sent with HidD_SetOutputReport.
+    Stealth600,
+}
+const TUNNEL_STEALTH_700: [u16; 5] = [0x2250, 0x2251, 0x2253, 0x2262, 0x2267];
+const TUNNEL_PRO_II: [u16; 13] =
+    [0x229b, 0x229c, 0x229d, 0x229e, 0x2283, 0x2284, 0x2285, 0x2286, 0x2287, 0x2288, 0x2289, 0x225e, 0x2260];
+/// The headset itself on its cable.
+const TURTLE_BEACH_CABLES: [u16; 5] = [0x2253, 0x229e, 0x2286, 0x2289, 0x2260];
 
 /// The Alienware Pro Wireless Headset a529: the same question, 58 % on hardware in two projects (xeno-control,
 /// maxwin). The AW920H a515 has its own ([`parse_aw920`]). (upgrade-electron 45c0635)
@@ -70,6 +99,8 @@ const LISTEN: Duration = Duration::from_millis(2500);
 const ASK_EVERY_MS: u64 = 50;
 /// The Electron app stopped input-report.ps1 after this long (SCRIPT_TIMEOUT_MS).
 const SCRIPT_TIMEOUT: Duration = Duration::from_millis(6000);
+/// ... and report-dialog.ps1 after this.
+const DIALOG_TIMEOUT: Duration = Duration::from_millis(9000);
 /// What the Electron app reported for any failure of the script (open, write or its timeout).
 const COULD_NOT_READ: &str = "could not read device";
 
@@ -115,6 +146,35 @@ pub fn build_request() -> Vec<u8> {
     let mut report = vec![REPORT_OUT, message.len() as u8, ROUTE_HEADSET];
     report.extend_from_slice(&message);
     pad(&report, REPORT_SIZE)
+}
+
+/// The tunnel a Turtle Beach transmitter is read through (JS `isTunnel` and `TUNNEL.get`).
+fn tunnel_of(d: &LogicalDevice) -> Option<Tunnel> {
+    if d.vendor_id != TURTLE_BEACH {
+        None
+    } else if TUNNEL_STEALTH_700.contains(&d.product_id) {
+        Some(Tunnel::Stealth700)
+    } else if TUNNEL_PRO_II.contains(&d.product_id) {
+        Some(Tunnel::ProII)
+    } else {
+        None
+    }
+}
+
+fn is_stealth_600(d: &LogicalDevice) -> bool {
+    d.vendor_id == TURTLE_BEACH && tunnel_of(d).is_none() && d.product_id != STEALTH_500P
+}
+
+fn on_cable(d: &LogicalDevice) -> bool {
+    match d.vendor_id {
+        AUDEZE => AUDEZE_CABLES.contains(&d.product_id),
+        TURTLE_BEACH => TURTLE_BEACH_CABLES.contains(&d.product_id),
+        _ => false,
+    }
+}
+
+fn tunnel_channel(d: &LogicalDevice) -> Option<&Channel> {
+    d.channels.iter().find(|c| c.usage_page == COMMAND_PAGE && c.usage == COMMAND_USAGE)
 }
 
 fn is_aw920(d: &LogicalDevice) -> bool {
@@ -177,10 +237,95 @@ pub fn parse_reports(reports: &[Vec<u8>]) -> Option<Parsed> {
     None
 }
 
-/// input-report.ps1: one request out, the input reports that came back. Behind a trait so the
-/// tests can script it.
+/// One question of report-dialog.ps1 (JS `<hex>:<how to send>:<pause>:<reads>:<gap>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    pub report: Vec<u8>,
+    /// HidD_SetOutputReport instead of WriteFile.
+    pub set_output: bool,
+    /// Before the first read, in ms.
+    pub pause_ms: u64,
+    pub reads: u32,
+    /// Before each read, in ms.
+    pub gap_ms: u64,
+}
+
+/// `/GSI`, as a CoAP option.
+const GSI: [u8; 4] = [0xb3, 0x47, 0x53, 0x49];
+
+/// 05 <type> <length> 00 <command> <body>, in output report 6.
+fn race(kind: u8, command: [u8; 2], body: &[u8]) -> Vec<u8> {
+    let mut report = vec![REPORT_OUT, body.len() as u8 + 6, 0x00, MARKER, kind, body.len() as u8 + 2, 0x00];
+    report.extend(command);
+    report.extend(body);
+    report
+}
+
+/// The message id and token of a Stealth 600 question: a repeated one may get no answer. (JS `Math.random`:
+/// std's randomly seeded hasher here.)
+fn fresh_token() -> [u8; 10] {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    let [a, b] = [0, 1].map(|n| {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u8(n);
+        h.finish().to_le_bytes()
+    });
+    let mut token = [0; 10];
+    token[..8].copy_from_slice(&a);
+    token[8..].copy_from_slice(&b[..2]);
+    token
+}
+
+/// The questions that bring the headset's GSI text (JS `tunnelSteps`).
+pub fn tunnel_steps(kind: Tunnel) -> Vec<Ask> {
+    let write = |report, pause_ms, reads, gap_ms| Ask { report, set_output: false, pause_ms, reads, gap_ms };
+    match kind {
+        Tunnel::Stealth700 => vec![
+            write(race(0x5a, [0x42, 0x99], &[]), 300, 5, 0),
+            write(race(0x5a, [0x02, 0x99], &[&[0x40, 0x01, 0x00, 0x01], &GSI[..]].concat()), 0, 30, 30),
+        ],
+        Tunnel::Stealth600 => {
+            let body = [&[0x48, 0x01], &fresh_token()[..], &GSI].concat();
+            vec![Ask { report: race(0x5a, [0x02, 0x99], &body), set_output: true, pause_ms: 0, reads: 24, gap_ms: 60 }]
+        }
+        Tunnel::ProII => {
+            let ask = |id: [u8; 3], name: &[u8; 3]| {
+                race(0x5a, [0x02, 0x99], &[&[0x48, 0x01], &id[..], &[0; 7], &[0x61, 0x00, 0x53], name].concat())
+            };
+            vec![
+                write(ask([0xc0, 0x4a, 0x01], b"Inf"), 0, 10, 60),
+                write(ask([0x44, 0x14, 0x04], b"GSI"), 0, 16, 60),
+                write(ask([0x44, 0x11, 0x01], b"GSI"), 0, 6, 60),
+            ]
+        }
+    }
+}
+
+/// The text a reply carries: its fragment, a character for each byte.
+fn text_of(report: &[u8]) -> String {
+    let length = usize::from(report.get(1).copied().unwrap_or(0));
+    report.iter().skip(FRAGMENT_OFFSET).take(length).map(|&b| char::from(b)).collect()
+}
+
+/// The newest GSI text in the replies: the level, `Off` when it says the headset isn't linked, or `None`.
+pub fn parse_tunnel(reports: &[Vec<u8>], says_charging: bool) -> Option<Parsed> {
+    static VALUE: LazyLock<[Regex; 3]> =
+        LazyLock::new(|| ["230", "240", "250"].map(|key| Regex::new(&format!(r#""{key}"\s*:\s*"?([0-9]{{1,3}})["\s,}}]"#)).unwrap()));
+    let text: String = reports.iter().filter(|r| r.first() == Some(&INPUT_REPORT_ID)).map(|r| text_of(r)).collect();
+    let newest = &text[text.rfind("\"GSI\"")?..];
+    let [linked, level, charging] = [0, 1, 2].map(|i: usize| VALUE[i].captures(newest).and_then(|c| c[1].parse::<u16>().ok()));
+    if linked == Some(0) {
+        return Some(Parsed::Off);
+    }
+    let level = level.filter(|v| (1..=100).contains(v))? as u8;
+    Some(Parsed::Level(Reading { charging: charging.filter(|_| says_charging).map(|v| v == 1), ..Reading::level(level) }))
+}
+
+/// input-report.ps1: one request out, the input reports that came back; and report-dialog.ps1, several
+/// questions on one handle. Behind a trait so the tests can script it.
 trait InputExchange {
     fn exchange(&mut self, path: &CStr, request: &[u8]) -> Res<Vec<Vec<u8>>>;
+    fn dialog(&mut self, path: &CStr, asks: &[Ask]) -> Res<Vec<Vec<u8>>>;
 }
 
 /// The script's report buffer is always 62 bytes (zeros past what the device filled in), and a
@@ -216,9 +361,70 @@ impl InputExchange for Live {
         }
         Ok(reports)
     }
+
+    /// The input reports fetched after each question, until the text holds a whole GSI answer. A question
+    /// Windows refuses is skipped; an error when it refused them all.
+    fn dialog(&mut self, path: &CStr, asks: &[Ask]) -> Res<Vec<Vec<u8>>> {
+        static DONE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i).GSI.*.240.*\}\}").unwrap());
+        let failed = |_| COULD_NOT_READ.to_string();
+        let mut own = OwnHandle::open(path, DIALOG_TIMEOUT).map_err(failed)?;
+        let fetch = |own: &mut OwnHandle| match own.get_input_report(INPUT_REPORT_ID, REPORT_SIZE) {
+            Ok(report) => Ok(kept(&report)),
+            Err(OwnFailure::TimedOut) => Err(COULD_NOT_READ.to_string()),
+            Err(_) => Ok(None),
+        };
+        for _ in 0..5 {
+            fetch(&mut own)?; // answers to somebody else's question
+        }
+        let (mut reports, mut text, mut sent) = (Vec::new(), String::new(), false);
+        for ask in asks {
+            let request = pad(&ask.report, REPORT_SIZE);
+            match if ask.set_output { own.send_output_report(&request) } else { own.write(&request) } {
+                Ok(()) => sent = true,
+                Err(OwnFailure::TimedOut) => return Err(COULD_NOT_READ.into()),
+                Err(_) => continue,
+            }
+            sleep_ms(ask.pause_ms);
+            for _ in 0..ask.reads {
+                sleep_ms(ask.gap_ms);
+                let Some(report) = fetch(&mut own)? else { continue };
+                text.push_str(&text_of(&report));
+                reports.push(report);
+                if DONE.is_match(&text) {
+                    return Ok(reports);
+                }
+            }
+        }
+        if sent { Ok(reports) } else { Err(COULD_NOT_READ.into()) }
+    }
 }
 
 fn read(x: &mut impl InputExchange, d: &LogicalDevice) -> Res<Reading> {
+    if let Some(kind) = tunnel_of(d) {
+        return read_tunnel(x, d, kind);
+    }
+    if !is_stealth_600(d) {
+        return read_race(x, d);
+    }
+    // Either way's silence can only mean "off" once the other one has been asked too.
+    if TUNNEL_FIRST.contains(&d.product_id) {
+        read_tunnel(x, d, Tunnel::Stealth600).or_else(|_| read_race(x, d))
+    } else {
+        read_race(x, d).or_else(|_| read_tunnel(x, d, Tunnel::Stealth600))
+    }
+}
+
+fn read_tunnel(x: &mut impl InputExchange, d: &LogicalDevice, kind: Tunnel) -> Res<Reading> {
+    let channel = tunnel_channel(d).ok_or("no command channel")?;
+    match parse_tunnel(&x.dialog(channel.path.as_c_str(), &tunnel_steps(kind))?, kind != Tunnel::Stealth700) {
+        Some(Parsed::Level(reading)) if on_cable(d) => Ok(Reading { charging: Some(true), ..reading }),
+        Some(Parsed::Level(reading)) => Ok(reading),
+        Some(Parsed::Off) => Err("headset is off".into()),
+        None => Err("headset is not answering".into()),
+    }
+}
+
+fn read_race(x: &mut impl InputExchange, d: &LogicalDevice) -> Res<Reading> {
     let mut last_error = "no command channel".to_string();
     let request = if is_aw920(d) { pad(&[REPORT_OUT, 0xc0, 0x0a], REPORT_SIZE) } else { build_request() };
     for channel in candidates(d) {
@@ -231,7 +437,7 @@ fn read(x: &mut impl InputExchange, d: &LogicalDevice) -> Res<Reading> {
         };
         let parsed = if is_aw920(d) { parse_aw920(&reports).map(Parsed::Level) } else { parse_reports(&reports) };
         return match parsed {
-            Some(Parsed::Level(reading)) if d.product_id == XBOX_ON_ITS_CABLE => Ok(Reading { charging: Some(true), ..reading }),
+            Some(Parsed::Level(reading)) if on_cable(d) => Ok(Reading { charging: Some(true), ..reading }),
             Some(Parsed::Level(reading)) => Ok(reading),
             // Only the command collection takes the request, and the headset does not answer there
             // while it is switched off (HeadsetControl reads the silence the same way).
@@ -247,7 +453,15 @@ impl Driver for Audeze {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
+        if tunnel_of(d).is_some() {
+            return tunnel_channel(d).is_some();
+        }
         products(d.vendor_id).contains(&d.product_id)
+    }
+
+    /// Two questions of several seconds, on a Stealth 600.
+    fn slow(&self) -> bool {
+        true
     }
 
     fn read_battery(&self, _hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
@@ -397,6 +611,9 @@ mod tests {
             }
             self.results.remove(0)
         }
+        fn dialog(&mut self, path: &CStr, asks: &[Ask]) -> Res<Vec<Vec<u8>>> {
+            self.exchange(path, &asks[0].report)
+        }
     }
 
     fn script(results: Vec<Res<Vec<Vec<u8>>>>) -> Script {
@@ -437,6 +654,32 @@ mod tests {
         let refused = vec![pad(&[0x07, 7, 0x80, 0x05, 0x5b, 3, 0, 0xd6, 0x0c, 0x05], 62)];
         let mut s = script(vec![Ok(refused)]);
         assert_eq!(read(&mut s, &maxwell()), Err("headset is off".to_string()));
+    }
+
+    #[test]
+    fn a_stealth_600_is_asked_both_ways_before_it_counts_as_off() {
+        let xbox = device(0x10f5, 0x2232, &[("v", 0xff13, 1)]);
+        let gsi = b"{\"OR\":\"GSI\",\"KVP\":{\"230\":\"1\",\"240\":\"64\",\"250\":\"1\"}}";
+        let answer = vec![pad(&[&[0x07, gsi.len() as u8, 0], &gsi[..]].concat(), 62)];
+        let mut s = script(vec![Ok(answer.clone())]);
+        assert_eq!(read(&mut s, &xbox), Ok(Reading::new(64, true)));
+        assert_eq!(s.requests[0][7..9], [0x02, 0x99], "the tunnel first");
+        let mut s = script(vec![Ok(Vec::new()), Ok(battery(41))]);
+        assert_eq!(read(&mut s, &xbox), Ok(Reading::level(41)));
+        let mut s = script(vec![Ok(Vec::new()), Ok(answer.clone())]);
+        assert_eq!(read(&mut s, &device(0x10f5, 0x224c, &[("v", 0xff13, 1)])), Ok(Reading::new(64, true)));
+        assert_eq!(s.requests[0], build_request(), "D6 0C first");
+        // the 500P has no tunnel, and a Pro II only that
+        let mut s = script(vec![Ok(Vec::new()), Ok(answer.clone())]);
+        assert_eq!(read(&mut s, &device(0x10f5, 0x2280, &[("v", 0xff13, 1)])), Err("headset is off".to_string()));
+        let mut s = script(vec![Ok(Vec::new())]);
+        assert_eq!(read(&mut s, &device(0x10f5, 0x229b, &[("v", 0xff13, 1)])), Err("headset is not answering".to_string()));
+        // the Stealth 700 doesn't say, but on its cable it charges
+        for (pid, charging) in [(0x2251, None), (0x2253, Some(true))] {
+            let mut s = script(vec![Ok(answer.clone())]);
+            assert_eq!(read(&mut s, &device(0x10f5, pid, &[("v", 0xff13, 1)])), Ok(Reading { charging, ..Reading::level(64) }));
+        }
+        assert!(Audeze.slow());
     }
 
     #[test]

@@ -142,7 +142,7 @@ fn gsky_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> 
 /// table.js `maonoBattery`: Maono Link's C4 answers, C4 <length lo hi> 00 <03|04> then 4-byte
 /// entries <id lo hi> <value lo hi>; id 0x0042 the level (anything outside 1-100 is off), 0x0049
 /// charging (1) once there is a level. Merged as the JS spreads them: once off, it stays off.
-fn maono_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+pub(super) fn maono_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     let i = if f.first() == Some(&0xc4) {
         0
     } else if matches!(f.first(), Some(&0x4b) | Some(&0x00)) && f.get(1) == Some(&0xc4) {

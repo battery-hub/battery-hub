@@ -589,7 +589,8 @@ pub(super) fn entries() -> Vec<Entry> {
                     }
                 }),
             ],
-            ..Entry::new("Astro A50 Gen 4", "headset", 0x9886, &[0x002c])
+            // 002d and 002a are the Xbox edition's ids (WDBM astro.cpp, the same code), not confirmed on hardware.
+            ..Entry::new("Astro A50 Gen 4", "headset", 0x9886, &[0x002c, 0x002d, 0x002a])
         },
         // HeadsetControl logitech_astro_a50 (Gen 5 base, issue #53): 02 0c LEN 00 CMD HANDLE ...;
         // battery is CMD 0x06, reply byte 6 = percent, byte 8 = docked/charging. Matched on CMD.

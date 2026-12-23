@@ -8,7 +8,7 @@ use std::ffi::{CStr, CString};
 use super::table::helpers::pad;
 use super::table::{self, Entry};
 use super::tabled::{self, HidPort};
-use super::{akko, atk_holtek, audeze, barracuda_x, controllers, detect, gearhub, hyperx_instant_pair, kysona, lightspeed, logitech_g435, mchose_mouse, rapoo, rawm};
+use super::{akko, atk_holtek, audeze, barracuda_x, beken, controllers, detect, gearhub, hyperx_instant_pair, kysona, lightspeed, logitech_g435, mchose_mouse, rapoo, rawm};
 use crate::cable::family_of;
 use crate::device::{test_device, Channel};
 use crate::unconfirmed::is_unconfirmed;
@@ -1062,6 +1062,321 @@ fn hecate_g3_max_dock_a_0_link_byte_with_a_level_is_a_reading_on_the_g5_max_it_i
 #[test]
 fn the_mice_and_keyboards_are_on_the_not_confirmed_list() {
     for id in ["3710:5502", "24ae:1464", "1915:2346", "38a6:28f9", "379a:3334", "0c45:fefa", "3837:4018", "260d:1074"] {
+        assert!(asked_about(id), "{id}");
+    }
+}
+
+// ---- test/devices-30d.test.js: headsets, earbuds, microphones and the Attack Shark cables (upgrade-electron 5bc36cd) ----
+
+/// A device whose feature reports are read without asking: `answer` gets the report id.
+struct Features<F: Fn(u8) -> Vec<u8>>(F);
+
+impl<F: Fn(u8) -> Vec<u8>> HidPort for Features<F> {
+    fn acquire(&mut self, _path: &CStr) -> Res<()> {
+        Ok(())
+    }
+    fn read(&mut self, _path: &CStr, _timeout_ms: i32) -> Res<Vec<u8>> {
+        Ok(vec![])
+    }
+    fn read_queued(&mut self, _path: &CStr) -> Res<Vec<Vec<u8>>> {
+        Ok(vec![])
+    }
+    fn write(&mut self, _path: &CStr, bytes: &[u8]) -> Res<usize> {
+        Ok(bytes.len())
+    }
+    fn get_feature_report(&mut self, _path: &CStr, report_id: u8, _length: usize) -> Res<Vec<u8>> {
+        Ok((self.0)(report_id))
+    }
+    fn send_feature_report(&mut self, _path: &CStr, _bytes: &[u8]) -> Res<()> {
+        Ok(())
+    }
+}
+
+/// A headset that answers a feature report with an input report (JBL).
+struct Jbl {
+    link: u8,
+    level: u8,
+    queue: VecDeque<Vec<u8>>,
+}
+
+impl HidPort for Jbl {
+    fn acquire(&mut self, _path: &CStr) -> Res<()> {
+        Ok(())
+    }
+    fn read(&mut self, _path: &CStr, _timeout_ms: i32) -> Res<Vec<u8>> {
+        Ok(self.queue.pop_front().unwrap_or_default())
+    }
+    fn read_queued(&mut self, _path: &CStr) -> Res<Vec<Vec<u8>>> {
+        Ok(self.queue.drain(..).collect())
+    }
+    fn write(&mut self, _path: &CStr, _bytes: &[u8]) -> Res<usize> {
+        panic!("asked with feature reports only")
+    }
+    fn get_feature_report(&mut self, _path: &CStr, _report_id: u8, _length: usize) -> Res<Vec<u8>> {
+        Ok(vec![])
+    }
+    fn send_feature_report(&mut self, _path: &CStr, q: &[u8]) -> Res<()> {
+        let value = if q[9] == 0x35 { self.link } else { self.level };
+        self.queue.push_back(bytes(&[0x86, 0, 0xdd, 1, 0, 1, 0, 3, 0, 0, 0, q[9], 0, 1, 0, value]));
+        Ok(())
+    }
+}
+
+#[test]
+fn jbl_quantum_650_and_950_link_first_then_percent_or_bars() {
+    let ask = |pid, link, level| tabled::read_battery(&mut Jbl { link, level, queue: VecDeque::new() }, &device(0x0ecb, pid, &[(0xff12, 1, 1)]));
+    assert_eq!(ask(0x2125, 0xff, 0x03), ok(50, false), "three bars of six");
+    assert_eq!(ask(0x2127, 0x80, 0xdc), ok(92, true), "92 %, charging");
+    assert_eq!(ask(0x2127, 0x80, 0x04), ok(4, false), "this model speaks percent");
+    assert_eq!(ask(0x2125, 0x7f, 0x05), off("headset"));
+    let cable = family(0x0ecb, 0x2126, "tabled");
+    assert_eq!((cable.key.as_str(), cable.cable), ("family:JBL Quantum 650 Wireless", Some(true)));
+}
+
+#[test]
+fn jbl_quantum_610_takes_only_the_report_it_asked_for() {
+    let d = device(0x0ecb, 0x205c, &[(0xff13, 1, 1)]);
+    let mut on = Features(|id| if id == 0x68 { vec![0x68, 1] } else { vec![0x49, 0x5a] });
+    assert_eq!(tabled::read_battery(&mut on, &d), level(90));
+    assert_eq!(tabled::read_battery(&mut Features(|_| vec![0x68, 0]), &d), off("headset"));
+}
+
+#[test]
+fn astro_a50_gen_3_72_only_after_the_base_refused_7c_also_without_report_ids() {
+    let base = |link: u8, unnumbered: bool| {
+        move |q: &[u8]| {
+            if unnumbered && q[0] != 0 {
+                return refuse();
+            }
+            vec![bytes(match if unnumbered { q[2] } else { q[1] } {
+                0x54 => return vec![bytes(&[2, 2, 1, link])],
+                0x7c => &[2, 1, 5, 0x48, 0x49],
+                _ => &[2, 2, 16, 2, 1, 5, 0, 2, 2, 5, 0, 2, 3, 5, 0, 2, 4, 0xc3, 0],
+            })]
+        }
+    };
+    let page = (0xff32, 0x74, 1);
+    let (reading, sent) = setup(0x9886, 0x0015, page, base(2, false));
+    assert_eq!(reading, ok(67, true));
+    assert_eq!(sent.iter().map(|s| s[1]).collect::<Vec<_>>(), [0x54, 0x7c, 0x72]);
+    assert_eq!(read(0x9886, 0x0015, page, base(2, true)), ok(67, true));
+    assert_eq!(read(0x9886, 0x0015, page, base(0, false)), off("headset"));
+    // a Gen 4 is never sent the 72
+    let (reading, sent) = setup(0x9886, 0x002d, page, |q| vec![bytes(if q[1] == 0x54 { &[2, 2, 1, 2] } else { &[2, 2, 1, 0x50] })]);
+    assert_eq!(reading, ok(80, false));
+    assert!(!sent.iter().any(|s| s[1] == 0x72));
+}
+
+#[test]
+fn poly_bt700_epos_h3pro_and_jabra() {
+    let (reading, sent) = setup(0x047f, 0x02e6, (0xffa2, 3, 1), |q| {
+        if q[9] == 0x0a { vec![bytes(&[7, 1, 1, 0x10, 0x0a, 2, 0, 0, 3, 0x0a, 0x1a, 8, 11, 1, 0, 90])] } else { vec![] }
+    });
+    assert_eq!(reading, ok(80, true));
+    assert!(sent.iter().all(|s| s.len() == 504));
+    // the BTD 800's captured answer with the H3PRO's nodes
+    let epos = |node: u8| move |_: &[u8]| vec![bytes(&[1, 0xeb, 0xfe, 1, 0, 1, 0, node, 0, 6, 0, 0xf8, 0, 0x12, 0, 3, 0, 0x64, 0])];
+    assert_eq!(read(0x1395, 0x0303, (0xffff, 1, 1), epos(4)), level(100));
+    assert_eq!(read(0x1395, 0x0101, (0xffff, 1, 1), epos(0)), level(100));
+    let (reading, sent) = setup(0x0b0e, 0x1142, (0xff00, 1, 1), |q| vec![bytes(&[5, 0, q[1], q[3], 0xca, 0x12, 2, 0, 0x5e])]);
+    assert_eq!(reading, ok(94, false));
+    assert_eq!(sent[0][1], 1);
+}
+
+#[test]
+fn kone_xp_air_link_check_first_syn_max_air_in_millivolts() {
+    let xp = |linked: u8| {
+        move |q: &[u8]| {
+            vec![pad(&if q[2] == 0x44 { hx("06 01 44 08 11 02 01 28") } else { vec![6, 0, 0, 8, 9, 0, 0, 0, 0, 0, 0, 0, 0, linked] }, 30)]
+        }
+    };
+    let page = (0xff03, 0xff00, 1);
+    assert_eq!(read(0x10f5, 0x5017, page, xp(1)), ok(40, false));
+    assert_eq!(read(0x10f5, 0x5017, page, xp(0)), off("mouse"));
+    assert_eq!(read(0x1e7d, 0x2cb2, page, xp(1)), ok(40, true));
+    let syn = read(0x1e7d, 0x3a3f, (0xff00, 1, 1), |_| vec![bytes(&[0x8a, 0x83, 6, 2, 5, 0, 0xd8, 0x0e, 0, 0, 1])]);
+    assert_eq!(syn, Ok(Reading::new(60, true).with_voltage(3800)));
+}
+
+#[test]
+fn sony_pulse_explore_the_lower_earbud_and_no_level_for_another_headset_on_the_adapter() {
+    let adapter = |linked: u8, name: &'static str| {
+        let mut port = Features(move |id| match id {
+            0x82 => vec![0x82, linked],
+            0xa0 => [&[0xa0], name.as_bytes()].concat(),
+            _ => {
+                let mut b0 = bytes(&[0xb0]);
+                b0[55] = 0xae;
+                b0
+            }
+        });
+        tabled::read_battery(&mut port, &device(0x054c, 0x0ecc, &[(0xff01, 0x20, 1)]))
+    };
+    assert_eq!(adapter(1, "PULSE Explore"), level(67));
+    assert_eq!(adapter(0, "PULSE Explore"), off("headset"));
+    assert!(adapter(1, "PULSE Elite").unwrap_err().contains(" no battery level "));
+}
+
+#[test]
+fn hator_headsets_both_link_layouts_and_the_acknowledgement_skipped() {
+    let hator = |link: &'static [u8]| {
+        move |q: &[u8]| {
+            if q[1] == 0x07 {
+                vec![bytes(link)]
+            } else {
+                vec![
+                    bytes(&[0xce, 0xea, 0x80, 0, 6, 0, 0xff, 1, 2, 0xfc, 7]),
+                    bytes(&[0xce, 0xea, 0x80, 0, 8, 0, 0xff, 1, 4, 7, 0xc6, 0, 0, 0xaa]),
+                ]
+            }
+        }
+    };
+    let page = (0xff05, 1, 1);
+    assert_eq!(read(0x379a, 0x6008, page, hator(&[0xce, 8, 0xaa, 0xcc, 0, 2, 1, 2, 2, 1, 0])), ok(70, true));
+    assert_eq!(read(0x379a, 0x6608, page, hator(&[0xce, 9, 0xaa, 0xcc, 0, 2, 0, 1, 2, 2, 1])), ok(70, true));
+    assert_eq!(read(0x379a, 0x6008, page, hator(&[0xce, 8, 0xaa, 0xcc, 0, 2, 1, 2, 2, 0, 0])), off("headset"));
+    // HATOR's CRC (poly A001, from 0) over <length> <command> gives the two bytes in the link question
+    assert_eq!(crc16_reflected(&[0x01, 0x02], 0, 0xa001).to_le_bytes(), [0x80, 0x51]);
+}
+
+fn crc16_reflected(data: &[u8], init: u16, poly: u16) -> u16 {
+    data.iter().fold(init, |crc, &b| (0..8).fold(crc ^ u16::from(b), |c, _| if c & 1 != 0 { (c >> 1) ^ poly } else { c >> 1 }))
+}
+
+#[test]
+fn akko_verge_s9_ultra_the_crc_bytes_of_the_owners_captures() {
+    let (reading, sent) =
+        setup(0x36eb, 0x1087, (0x0c, 1, 3), |q| vec![bytes(if q[1] == 0x10 { &[2, 0x10, 1, 0, 1] } else { &[2, 0x12, 1, 0, 0x3c] })]);
+    assert_eq!(reading, level(60));
+    for s in sent {
+        assert_eq!(crc16_reflected(&s[..62], 0xffff, 0x8005).to_be_bytes(), s[62..]);
+    }
+}
+
+#[test]
+fn headsets_on_the_55_65_message_atk_n9_v2_iqunix_aula_a9_dark_project() {
+    let page = (0xff90, 1, 1);
+    let says = |a: u8, b: u8| move |_: &[u8]| vec![bytes(&[0x55, 0x65, a, b])];
+    assert_eq!(read(0x373b, 0x1262, page, says(80, 3)), ok(80, true));
+    assert_eq!(read(0x3869, 0x771a, page, says(55, 2)), ok(55, false));
+    assert_eq!(read(0x3869, 0x771a, page, says(0xfe, 0)), off("headset"));
+    assert_eq!(read(0x38a6, 0x001d, page, says(100, 4)), ok(100, true));
+    let hs5 = |product: &str| table::find(&test_device(0x10d6, 0xb011, product, &[(0xff90, 1)]));
+    assert_eq!(hs5("DP-HS-1015").unwrap().name, "Dark Project HS5 V2");
+    assert!(hs5("HATOR Phoenix").is_none());
+    let parsed = (hs5("DP-HS-1015").unwrap().steps[0].parse)(&hx("55 65 01 1c"), 0xb011, &table::Partial::default());
+    assert_eq!(parsed, Some(table::Part::level(28)));
+}
+
+#[test]
+fn hecate_edifier_ikf_vgn_siren_and_fractal_on_its_cable() {
+    let ff02 = (0xff02, 2, 1);
+    assert_eq!(read(0x35bb, 0xa239, ff02, |_| vec![frame("d0 35 bb 0a 00 01 55 00")]), ok(85, false));
+    assert_eq!(read(0x35bb, 0xa221, ff02, |_| vec![frame("d0 35 bb 0a 00 03 50 46")]), ok(70, false));
+    assert_eq!(read(0x35bb, 0xa221, ff02, |_| vec![frame("d0 35 bb 0a 00 01 d0 0a")]), ok(80, true), "only the left bud");
+    assert_eq!(read(0x2d99, 0xe049, (0xff14, 1, 1), |_| vec![frame("2f bb ec d0 00 01 86 fe")]), level(35));
+    let ikf = |_: &[u8]| vec![frame("03 55 80 00 05 00 ff 00 01 fe aa"), frame("03 55 80 00 08 00 ff 00 04 0c 5a 00 00 aa")];
+    assert_eq!(read(0x38b1, 0x3411, (0xff00, 1, 1), ikf), level(90));
+    assert_eq!(read(0x391d, 0x0003, (0x8c, 1, 1), |_| vec![pad(&[2, 0x0b, 1, 0, 6], 13)]), level(70));
+    let mut scape = bytes(&[2, 0xf1, 0x21, 0]);
+    (scape[15], scape[23]) = (64, 1);
+    assert_eq!(read(0x36bc, 0x2001, (0xff00, 1, 1), move |_| vec![scape.clone()]), ok(64, true));
+}
+
+#[test]
+fn wireless_microphones_the_lower_transmitter_off_when_neither_is_there() {
+    let lark = |l: u8, r: u8| {
+        let mut d = device(0x3547, 0x0407, &[(0xff00, 1, 0)]);
+        d.channels[0].path = CString::new("hid#vid_3547&pid_0407&mi_00&col04#x").unwrap();
+        tabled::read_battery(&mut Fake::new(move |_: &[u8]| vec![bytes(&[5, 3, 0xbb, 0xdd, 0x1f, 0, 6, l, r, 80, 55])]), &d)
+    };
+    assert_eq!(lark(1, 1), level(55));
+    assert_eq!(lark(1, 0), level(80));
+    let m2 = |l: u8, r: u8| move |_: &[u8]| vec![bytes(&[0x55, 0xbb, 0xdd, 0x10, 0x80, 0, 9, l, r, 40, 30])];
+    assert_eq!(read(0x3547, 0x0007, (0xff90, 1, 1), m2(1, 0)), level(40));
+    assert_eq!(read(0x3547, 0x0007, (0xff90, 1, 1), m2(0, 0)), off("headset"));
+    let rode = |states: [u8; 2]| {
+        move |q: &[u8]| {
+            let state = states[usize::from(q[1] - 0x0b)];
+            let mut f = bytes(&[0x0a, q[1], if state != 0 { 0x41 } else { 0x4e }]);
+            f[25] = state;
+            vec![f]
+        }
+    };
+    assert_eq!(read(0x19f7, 0x002a, (0xff00, 1, 1), rode([90, 72])), level(72));
+    assert_eq!(read(0x19f7, 0x002a, (0xff00, 1, 1), rode([90, 0])), level(90));
+    assert_eq!(read(0x19f7, 0x002a, (0xff00, 1, 1), rode([0, 0])), off("headset"));
+    let micro = |q: &[u8]| vec![bytes(&[2, 0x55, 0x41, if q[2] == 1 { 0x31 } else { 0 }, 2, 0, 0, 0, 0x23, 0, 66, 0, q[2]])];
+    assert_eq!(read(0x19f7, 0x006a, (0xff00, 1, 0), micro), level(66));
+}
+
+#[test]
+fn inphic_on_the_hs6219_receiver_the_old_level_of_a_mouse_that_is_off_is_not_taken() {
+    let says = |last: u8| move |_: &[u8]| vec![pad(&[0x0e, 0x20, 0, 0, 0, 0, 0, 0, 0x64, last], 32)];
+    assert_eq!(read(0x32c2, 0x0027, (0xff0f, 1, 1), says(0x8c)), ok(100, false));
+    assert_eq!(read(0x32c2, 0x0027, (0xff0f, 1, 1), says(0x0c)), off("mouse"));
+}
+
+#[test]
+fn attack_shark_cables_of_the_1d57_mice_and_the_373e_r6_r8_and_m5_ultra() {
+    assert_eq!(beken::parse_frame(&[3, 0x08, 0x40, 3, 77], 0x2126), Some(Reading::new(77, true)));
+    assert_eq!(beken::parse_frame(&[3, 0x85, 0x40, 1, 7], 0x2055), Some(Reading::new(70, false)));
+    for pid in [0x2126, 0xfa61, 0x22d6] {
+        assert_eq!(detect(&device(0x1d57, pid, &[(0x0a, 0, 1)])).map(|x| x.id()), Some("beken"), "{pid:04x}");
+        assert_eq!(family(0x1d57, pid, "beken").cable, Some(true), "{pid:04x}");
+    }
+    for pid in [0x0022, 0x0046, 0x0050] {
+        assert_eq!(detect(&device(0x373e, pid, &[(0xffff, 0, 1)])).map(|x| x.id()), Some("sinowealth"), "{pid:04x}");
+    }
+    let r8 = family(0x373e, 0x003a, "sinowealth");
+    assert_eq!((r8.key.as_str(), r8.cable), ("family:Attack Shark R8", Some(true)));
+}
+
+#[test]
+fn switch_pads_of_other_makers() {
+    let pad_of = |vid, pid| detect(&device(vid, pid, &[(1, 5, 1)])).map(|x| x.id());
+    for (vid, pid) in [(0x057e, 0x2017), (0x0e6f, 0x018c), (0x0f0d, 0x00f6)] {
+        assert_eq!(pad_of(vid, pid), Some("nintendo"), "{vid:04x}:{pid:04x}");
+    }
+    assert_ne!(pad_of(0x0e6f, 0x2009), Some("nintendo"));
+}
+
+#[test]
+fn turtle_beach_tunnel_a_gsi_text_split_over_replies() {
+    use audeze::{parse_tunnel, tunnel_steps, Parsed, Tunnel};
+    let replies = |text: &str| -> Vec<Vec<u8>> {
+        text.as_bytes().chunks(40).map(|t| pad(&[&[7, t.len() as u8, 0], t].concat(), 62)).collect()
+    };
+    let gsi = |kvp: &str| replies(&format!("\x05\x5b..{{\"OR\":\"GSI\",\"KVP\":{{{kvp}}}}}"));
+    let says = |reading| Some(Parsed::Level(reading));
+    let whole = gsi(r#""220":"Stealth Pro II","230":"1","240":"85","250":"1""#);
+    assert_eq!(parse_tunnel(&whole, true), says(Reading::new(85, true)));
+    assert_eq!(parse_tunnel(&gsi(r#""230":"1","240":"100","250":"0""#), false), says(Reading::level(100)));
+    assert_eq!(parse_tunnel(&gsi(r#""230":"0","240":"85""#), true), Some(Parsed::Off));
+    assert_eq!(parse_tunnel(&replies(r#"{"OR":"Inf","KVP":{"240":"85"}}"#), true), None, "another document");
+    let cut = pad(&[&[7, 60, 0], &br#"{"OR":"GSI","KVP":{"230":"1","240":"8"#[..]].concat(), 40);
+    assert_eq!(parse_tunnel(&[cut], true), None, "cut in the middle of the number");
+    // Swarm II's own requests, as captured (HaloBattery TurtleBeachProvider.Tables.cs)
+    let hex = |kind, i: usize| tunnel_steps(kind)[i].report.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert_eq!(hex(Tunnel::ProII, 0), "061800055a140002994801c04a0100000000000000610053496e66");
+    assert_eq!(hex(Tunnel::ProII, 1), "061800055a14000299480144140400000000000000610053475349");
+    assert_eq!(hex(Tunnel::Stealth700, 0), "060600055a02004299");
+    assert_eq!(hex(Tunnel::Stealth700, 1), "060e00055a0a00029940010001b3475349");
+    let (one, two) = (hex(Tunnel::Stealth600, 0), hex(Tunnel::Stealth600, 0));
+    assert_ne!(one, two);
+    assert!(one.starts_with("061600055a120002994801") && one.ends_with("b3475349") && one.len() == 50, "{one}");
+    assert!(tunnel_steps(Tunnel::Stealth600)[0].set_output);
+    assert_eq!(detect(&device(0x10f5, 0x2251, &[(0xff13, 1, 1)])).map(|x| x.id()), Some("audeze"));
+    assert!(detect(&device(0x10f5, 0x2251, &[(0x0c, 1, 1)])).is_none());
+    assert_eq!(family(0x10f5, 0x2253, "audeze").cable, Some(true));
+}
+
+#[test]
+fn the_headsets_and_microphones_are_on_the_not_confirmed_list() {
+    for id in [
+        "0ecb:2125", "9886:0015", "047f:02e6", "1395:0303", "0b0e:1142", "10f5:5017", "10f5:2251", "054c:0ecc", "379a:6008", "36eb:1087",
+        "373b:1262", "35bb:a239", "38b1:3411", "3547:0407", "19f7:002a", "32c2:0027", "1d57:2126", "373e:0022", "0f0d:00f6", "3329:4b1a",
+    ] {
         assert!(asked_about(id), "{id}");
     }
 }

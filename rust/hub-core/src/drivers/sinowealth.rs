@@ -66,8 +66,19 @@ const WLMOUSE: u16 = 0x36a7;
 const MCHOSE: u16 = 0x2023;
 /// Vendors whose mice show only the 0xFFFF collection.
 const FFFF_ONLY_VENDORS: [u16; 1] = [WLMOUSE];
-/// Products that show only the 0xFFFF collection: the Attack Shark R5 Ultra.
-const FFFF_ONLY_PRODUCTS: [(u16, u16); 1] = [(0x373e, 0x0047)];
+/// Products that show only the 0xFFFF collection: the Attack Shark R5 Ultra, its cable, and the R6, R8 and
+/// M5 Ultra receivers and cables: the same exchange in Attack Shark's own web driver (getBatPer) with its id
+/// list; those are not confirmed on hardware. (upgrade-electron 5bc36cd)
+const FFFF_ONLY_PRODUCTS: [(u16, u16); 8] = [
+    (0x373e, 0x0047),
+    (0x373e, 0x0046),
+    (0x373e, 0x0022),
+    (0x373e, 0x0021),
+    (0x373e, 0x003b),
+    (0x373e, 0x003a),
+    (0x373e, 0x0050),
+    (0x373e, 0x0051),
+];
 const PAGE_FEATURE: u16 = 0xffff;
 const PAGE_LAYOUT: u16 = 0xffa0;
 /// The report id and 64 bytes, both ways.

@@ -38,10 +38,19 @@ use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
 const VENDOR: u16 = 0x1d57;
 const RECEIVER: u16 = 0xfa60;
-/// The X6 / R1's own receiver (issue #304).
+/// The X6 / X3 / R1 on its cable (issue #304; Attack Shark's own web driver lists it as the cable).
 const RECEIVER_R1: u16 = 0xfa61;
 const RECEIVER_8K: u16 = 0xfa65;
 const PRODUCTS: [u16; 6] = [RECEIVER, RECEIVER_R1, 0xfa55, RECEIVER_8K, 0x2015, 0x212c];
+/// Attack Shark mice on their cable, from the maker's web driver (inputdrv.com product table) and Windows
+/// program: the same frame. 2125 and 2126 were read on hardware by other projects, the rest are not
+/// confirmed. (upgrade-electron 5bc36cd)
+pub const CABLES: [u16; 32] = [
+    0x2126, 0x2125, 0x22d7, 0x2158, 0x2414, 0x2120, 0x22d9, 0x2124, 0x22d6, 0x2111, 0x201c, 0x2155, 0x2298, 0x2224, 0x22d8, 0x22da,
+    0x2416, 0x22dd, 0x22a9, 0x22a6, 0x211d, 0x211f, 0x2121, 0x215a, 0x2299, 0x2297, 0x2122, 0x22db, 0x222c, 0x2412, 0x2055, 0x201b,
+];
+/// The ids whose models in [`TENS_MODELS`] count in tens.
+const TENS_PRODUCTS: [u16; 4] = [RECEIVER, RECEIVER_R1, 0x2055, 0x201b];
 /// A frame every ~2 s, 4 s on the G3 Pro; two equal ones confirm a reading.
 const LISTEN_MS: u64 = 5000;
 /// Frames that waited in the queue since a listen longer ago than this may be from before the
@@ -69,7 +78,7 @@ fn is_vendor_channel(c: &Channel) -> bool {
 }
 
 /// One broadcast frame to a reading, or `None` if it isn't one. `product_id` matters for the
-/// R1's tens (fa60, fa61) and the 8K receiver's "on power" state (fa65); the JS defaulted it to
+/// R1's tens (fa60, fa61 and two cables) and the 8K receiver's "on power" state (fa65); the JS defaulted it to
 /// fa60.
 pub fn parse_frame(f: &[u8], product_id: u16) -> Option<Reading> {
     if f.len() < 5 || f[0] != 0x03 {
@@ -88,7 +97,7 @@ pub fn parse_frame(f: &[u8], product_id: u16) -> Option<Reading> {
         return None;
     }
     let mut level = f[4];
-    if (product_id == RECEIVER || product_id == RECEIVER_R1) && TENS_MODELS.contains(&f[1]) && level <= 10 {
+    if TENS_PRODUCTS.contains(&product_id) && TENS_MODELS.contains(&f[1]) && level <= 10 {
         level *= 10;
     }
     if product_id == RECEIVER_8K && f[3] == 0x02 {
@@ -192,7 +201,7 @@ impl Driver for Beken {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        d.vendor_id == VENDOR && PRODUCTS.contains(&d.product_id) && d.channels.iter().any(is_vendor_channel)
+        d.vendor_id == VENDOR && (PRODUCTS.contains(&d.product_id) || CABLES.contains(&d.product_id)) && d.channels.iter().any(is_vendor_channel)
     }
 
     /// hid-client.js SLOW_DRIVERS: it listens up to 5 s per collection.
