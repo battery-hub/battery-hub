@@ -62,7 +62,7 @@ pub fn parse_frame(f: &[u8]) -> Option<Parsed> {
     }
     if f[1] == 0x01 {
         let level = f[3] & 0x7f;
-        return (1..=100).contains(&level).then(|| Parsed::Level(Reading::new(level, false)));
+        return (1..=100).contains(&level).then(|| Parsed::Level(Reading::level(level))); // nothing in it says charging
     }
     if f.len() >= 8 && f[1] == 0x67 {
         return Some(Parsed::Link(f[7]));
@@ -181,9 +181,9 @@ mod tests {
         let nrf52 = test_device(0x1ea7, 0x0067, "", &[(0x01, 0x02), (0xff00, 0x50)]);
         assert_ne!(crate::drivers::detect(&nrf52).map(|x| x.id()), Some("hs6209"));
         assert!(crate::unconfirmed::IDS.contains(&"1ea7:0067"));
-        assert_eq!(parse_frame(&[0xb5, 0x01, 0x01, 56, 27, 2, 14, 40]), Some(Parsed::Level(Reading::new(56, false)))); // PopGo sample
+        assert_eq!(parse_frame(&[0xb5, 0x01, 0x01, 56, 27, 2, 14, 40]), Some(Parsed::Level(Reading::level(56)))); // PopGo sample
         assert_eq!(parse_frame(&[0xb5, 0x01, 0x01, 0, 0, 0, 0, 0]), None);
-        assert_eq!(parse_frame(&[0xb5, 0x01, 0x01, 0x80 | 30, 0, 0, 0, 0]), Some(Parsed::Level(Reading::new(30, false))));
+        assert_eq!(parse_frame(&[0xb5, 0x01, 0x01, 0x80 | 30, 0, 0, 0, 0]), Some(Parsed::Level(Reading::level(30))));
         assert_eq!(parse_frame(&[0xb5, 0x67, 0x8e, 0x38, 0x89, 0xff, 0x09, 0x40]), Some(Parsed::Link(0x40)));
         assert!(crate::unconfirmed::IDS.contains(&"145f:0326"));
     }
@@ -203,7 +203,7 @@ mod tests {
         let d = device(0x32c2, 0x0066, "hs-plain");
         fake.dev("hs-plain").reads = [Ok(vec![0xb5, 0x01, 0x01, 99, 0, 0, 0, 0])].into(); // stale: dropped before asking
         fake.dev("hs-plain").on_write = Some(|_| vec![vec![0xb5, 0x67, 0, 0, 0, 0, 0, 0x40], vec![0xb5, 0x01, 0x01, 56, 27, 2, 14, 40]]);
-        assert_eq!(read_battery(&mut fake, &d), Ok(Reading::new(56, false)));
+        assert_eq!(read_battery(&mut fake, &d), Ok(Reading::level(56)));
         assert_eq!(fake.dev("hs-plain").sent[0], STATUS);
         assert!(fake.dev("hs-plain").outputs_sent.is_empty());
     }
@@ -213,7 +213,7 @@ mod tests {
         let mut fake = Fake::default();
         let d = device(0x1ea7, 0x0064, "hs-control");
         fake.dev("hs-control").on_output = Some(|_| vec![vec![0xb5, 0x01, 0x01, 42, 0, 0, 0, 0]]);
-        assert_eq!(read_battery(&mut fake, &d), Ok(Reading::new(42, false)));
+        assert_eq!(read_battery(&mut fake, &d), Ok(Reading::level(42)));
         assert_eq!(fake.dev("hs-control").outputs_sent, [STATUS.to_vec()]);
     }
 

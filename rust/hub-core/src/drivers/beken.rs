@@ -49,7 +49,9 @@ const LISTEN_MS: u64 = 5000;
 const QUEUED_MAX_AGE: Duration = Duration::from_secs(2 * 60);
 const READ_SLICE_MS: i32 = 100;
 const G3_PRO_MODEL: u8 = 0x0e;
-const TENS_MODEL: u8 = 0x10;
+/// R1, X3 and X6 send tenths (shark-deck, from the maker's software; upgrade-electron ba2d6f5).
+const TENS_MODELS: [u8; 3] = [0x10, 0x4d, 0x85];
+const X3_MAX_MODEL: u8 = 0x4e;
 const FURY_MODEL: u8 = 0x00;
 const FURY_TIERS: [u8; 8] = [0x13, 0x33, 0x73, 0xf3, 0x17, 0x37, 0x77, 0xf7];
 /// The receiver's status collection, which the broadcasts come on.
@@ -86,7 +88,7 @@ pub fn parse_frame(f: &[u8], product_id: u16) -> Option<Reading> {
         return None;
     }
     let mut level = f[4];
-    if (product_id == RECEIVER || product_id == RECEIVER_R1) && f[1] == TENS_MODEL && level <= 10 {
+    if (product_id == RECEIVER || product_id == RECEIVER_R1) && TENS_MODELS.contains(&f[1]) && level <= 10 {
         level *= 10;
     }
     if product_id == RECEIVER_8K && f[3] == 0x02 {
@@ -95,7 +97,8 @@ pub fn parse_frame(f: &[u8], product_id: u16) -> Option<Reading> {
     if level < 1 {
         return None;
     }
-    Some(Reading::new(level, f[3] == 0x03))
+    // On the X3 Max 02 is its cable (HaloBattery #228); other models use that value for something else.
+    Some(Reading::new(level, f[3] == 0x03 || (f[1] == X3_MAX_MODEL && f[3] == 0x02)))
 }
 
 /// The reading from one listen's frames: the first one confirmed by an equal frame right after

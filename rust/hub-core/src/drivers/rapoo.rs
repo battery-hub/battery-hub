@@ -15,6 +15,7 @@ use std::ffi::CStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use super::tabled::HidPort;
 use super::Driver;
 use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
@@ -41,7 +42,8 @@ const VENDOR: u16 = 0x24ae;
 /// from an MT760 receiver (1870); the MT760PRO NearLink receiver 186a (issue #413) sent
 /// BB B0 02 00 00 01 31 01 at 49 % (owner: 50 %). The first VT9 PRO 4K's receiver 1205 (issue
 /// #466) sends it every few seconds while it moves: BB B0 51 00 19 01 63 at the owner's 99 %. Nothing
-/// is written to these (`LISTEN_ONLY`). Charging isn't known for this frame. Not confirmed on hardware.
+/// is written to these (`LISTEN_ONLY`). Byte 5 = 2 is a level while charging (BB B0 71 84 03 02 5F from a
+/// VT1 Pro Max on its cable; upgrade-electron ba2d6f5). Not confirmed on hardware.
 ///
 /// Rapoo's V700DIY keyboards push a third frame on the same channel, report 0xBD, about every 5 s:
 ///
@@ -100,6 +102,29 @@ fn status_channel(d: &LogicalDevice) -> Option<&Channel> {
             None
         }
     })
+}
+
+/// A receiver can list ff00:0002 twice, and the mouse may report on either one (HaloBattery, on a 185a),
+/// so all of them are heard. That may be why the VT9 PRO 4K's receiver (issue #466) stays silent on some
+/// PCs. (upgrade-electron ba2d6f5)
+fn status_channels(d: &LogicalDevice) -> Vec<&Channel> {
+    let listed: Vec<&Channel> = d.channels.iter().filter(|c| c.usage_page == 0xff00 && c.usage == 0x02).collect();
+    if listed.is_empty() {
+        status_channel(d).into_iter().collect()
+    } else {
+        listed
+    }
+}
+
+/// One turn of listening: each collection for its share of READ_SLICE_MS, until one gives a level.
+fn hear<P: HidPort + ?Sized>(hid: &mut P, heard: &[&CStr]) -> Res<Option<Reading>> {
+    let slice = READ_SLICE_MS / i32::try_from(heard.len().max(1)).unwrap_or(1);
+    for path in heard {
+        if let Some(r) = parse_status(&hid.read(path, slice.max(1))?) {
+            return Ok(Some(r));
+        }
+    }
+    Ok(None)
 }
 
 fn command_channel(d: &LogicalDevice) -> Option<&Channel> {
@@ -184,12 +209,19 @@ fn ask(hid: &mut Hid, d: &LogicalDevice, request: &[u8]) -> Res<Option<Reading>>
 }
 
 /// Report 7 to a reading, or `None` for any other frame. The level reads 0 or 1 for a moment
-/// after plugging in, so only 2-100 counts. The Telink BB B0 frame: a level (charging unknown) when
-/// byte 5 says byte 6 is one. The V700DIY's BD frame: state at byte 7 (1 battery, 2 charging),
+/// after plugging in, so only 2-100 counts. The Telink BB B0 frame: a level when byte 5 says byte 6 is
+/// one (1, charging unknown; 2 while charging, when it can also be 7F, unknown). The V700DIY's BD frame: state at byte 7 (1 battery, 2 charging),
 /// percent at byte 8.
 pub fn parse_status(f: &[u8]) -> Option<Reading> {
     if f.len() >= 7 && f[0] == 0xbb && f[1] == 0xb0 {
-        return (f[5] == 1 && (1..=100).contains(&f[6])).then(|| Reading::level(f[6]));
+        if !(1..=100).contains(&f[6]) {
+            return None;
+        }
+        return match f[5] {
+            1 => Some(Reading::level(f[6])),
+            2 => Some(Reading::new(f[6], true)),
+            _ => None,
+        };
     }
     if f.len() >= 9 && f[0] == 0xbd {
         return ((f[7] == 1 || f[7] == 2) && (1..=100).contains(&f[8])).then(|| Reading::new(f[8], f[7] == 2));
@@ -197,9 +229,12 @@ pub fn parse_status(f: &[u8]) -> Option<Reading> {
     if f.len() < 9 || f[0] != 0x07 {
         return None;
     }
-    let link = f[1] & 0xf0;
-    if link != 0x10 && link != 0x20 {
+    let over = f[1] & 0x0f; // 0 receiver, 1 Bluetooth, 2 cable
+    if f[1] & 0xf0 > 0x20 || over > 2 {
         return None;
+    }
+    if f.len() == 19 && over == 0 && f[18] & 0x80 == 0 {
+        return None; // the receiver says no mouse is linked
     }
     if f[8] < 2 || f[8] > 100 {
         return None;
@@ -241,10 +276,22 @@ impl Driver for Rapoo {
         let status = status_channel(d).ok_or_else(|| "no status channel".to_string())?;
         let status_path = status.path.as_c_str();
         hid.acquire(status_path)?;
+        let mut heard = vec![status_path];
+        for c in status_channels(d) {
+            let path = c.path.as_c_str();
+            // the first one is enough
+            if path != status_path && hid.acquire(path).is_ok() {
+                heard.push(path);
+            }
+        }
         // A mouse that can be asked is asked first: only the answer carries the charging state, and a
         // pushed BB frame waiting in the queue could be old (issue #413: a wrong level while it charged
         // from the PC, where A HUB said charging). (upgrade-electron 20af38c)
-        let queued = newest(&hid.read_queued(status_path)?);
+        let mut waiting = Vec::new();
+        for path in &heard {
+            waiting.extend(hid.read_queued(path)?);
+        }
+        let queued = newest(&waiting);
         if let Some(request) = ask_request(d.product_id).filter(|_| cfg!(windows)) {
             if let Ok(Some(r)) = ask(hid, d, request) {
                 return Ok(r); // not taken: use the frames
@@ -267,7 +314,7 @@ impl Driver for Rapoo {
                     next_poke = Instant::now() + REPOKE;
                 }
             }
-            if let Some(r) = parse_status(&hid.read(status_path, READ_SLICE_MS)?) {
+            if let Some(r) = hear(hid, &heard)? {
                 return Ok(r);
             }
         }
@@ -385,13 +432,56 @@ mod tests {
         assert!(UNLOCK[3..].iter().all(|&b| b == 0));
         // only bit 1 of the flags is charging
         assert_eq!(parse_status(&[0x07, 0x21, 1, 0, 0, 0, 0, 0xfd, 60]), Some(Reading::new(60, false)));
-        assert_eq!(parse_status(&[0x07, 0x2f, 1, 0, 0, 0, 0, 0x02, 2]), Some(Reading::new(2, true)));
+        assert_eq!(parse_status(&[0x07, 0x22, 1, 0, 0, 0, 0, 0x02, 2]), Some(Reading::new(2, true)));
+        assert_eq!(parse_status(&[0x07, 0x2f, 1, 0, 0, 0, 0, 0x02, 2]), None);
         assert_eq!(parse_status(&[0x07, 0x21, 1, 0, 0, 0, 0, 0, 100]), Some(Reading::new(100, false)));
         assert_eq!(parse_status(&[0x07, 0x21, 1, 0, 0, 0, 0, 0, 101]), None);
-        assert_eq!(parse_status(&[0x07, 0x01, 1, 0, 0, 0, 0, 0, 50]), None); // no link
+        assert_eq!(parse_status(&[0x07, 0x01, 1, 0, 0, 0, 0, 0, 50]), Some(Reading::new(50, false)));
         assert_eq!(parse_status(&[0x06, 0x21, 1, 0, 0, 0, 0, 0, 50]), None);
         assert_eq!(parse_status(&[0x07, 0x21, 1, 0, 0, 0, 0, 0]), None); // too short
         assert_eq!(parse_status(&[]), None); // a read that timed out
+    }
+
+    // test/states-1223-brands.test.js 'Rapoo: charging, an unlinked receiver, and a second status collection'
+    #[test]
+    fn charging_an_unlinked_receiver_and_a_second_status_collection() {
+        assert_eq!(parse_status(&[0xbb, 0xb0, 0x71, 0x84, 0x03, 0x02, 0x5f]), Some(Reading::new(95, true)));
+        assert_eq!(parse_status(&[0xbb, 0xb0, 0x71, 0x84, 0x03, 0x02, 0x7f]), None);
+        assert_eq!(parse_status(&[0x07, 0x02, 0x01, 0xd0, 0x07, 0xd0, 0x07, 0x03, 0x64]), Some(Reading::new(100, true)));
+        let mut linked = [0x07, 0x20, 0x03, 0x20, 0x03, 0x20, 0x03, 0x01, 0x19, 0, 0x04, 0x84, 0, 0x17, 0x46, 0, 0x02, 0x03, 0xbc];
+        assert_eq!(parse_status(&linked).map(|r| r.capacity), Some(25));
+        linked[18] = 0x3c;
+        assert_eq!(parse_status(&linked), None);
+
+        /// Only the second collection ever sends anything.
+        struct Second;
+        impl HidPort for Second {
+            fn acquire(&mut self, _: &CStr) -> Res<()> {
+                Ok(())
+            }
+            fn read(&mut self, path: &CStr, _: i32) -> Res<Vec<u8>> {
+                Ok(if path == c"p1" { vec![0xbb, 0xb0, 0x51, 0xd0, 0x07, 0x01, 0x5e] } else { Vec::new() })
+            }
+            fn read_queued(&mut self, _: &CStr) -> Res<Vec<Vec<u8>>> {
+                Ok(Vec::new())
+            }
+            fn write(&mut self, _: &CStr, bytes: &[u8]) -> Res<usize> {
+                Ok(bytes.len())
+            }
+            fn get_feature_report(&mut self, _: &CStr, _: u8, _: usize) -> Res<Vec<u8>> {
+                Ok(Vec::new())
+            }
+            fn send_feature_report(&mut self, _: &CStr, _: &[u8]) -> Res<()> {
+                Ok(())
+            }
+        }
+        let twice = test_device(VENDOR, 0x1205, "", &[(0xff00, 2), (0xff00, 2), (0xff00, 0x0e)]);
+        let heard: Vec<&CStr> = status_channels(&twice).iter().map(|c| c.path.as_c_str()).collect();
+        assert_eq!(heard, [c"p0", c"p1"]);
+        assert_eq!(hear(&mut Second, &heard), Ok(Some(Reading::level(94))));
+        assert_eq!(hear(&mut Second, &heard[..1]), Ok(None));
+        // a receiver without ff00:0002 is still heard on its control collection
+        assert_eq!(status_channels(&test_device(VENDOR, 0x187b, "", &[(0xff00, 0x0e)])).len(), 1);
     }
 
     #[test]

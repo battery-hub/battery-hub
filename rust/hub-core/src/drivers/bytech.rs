@@ -47,6 +47,9 @@ pub fn parse_reply(f: &[u8]) -> Option<Reading> {
     if f.len() < 7 || f[0] != 0x03 || f[4] != 0x02 {
         return None;
     }
+    if f[2] == 0x50 && f[5] == 0x4f {
+        return None; // our own request read back
+    }
     let level = f[6] & 0x7f;
     if !(1..=100).contains(&level) {
         return None;

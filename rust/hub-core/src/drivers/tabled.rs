@@ -431,6 +431,11 @@ impl Driver for Tabled {
         if super::hs6209::matches(device) {
             return super::hs6209::read_battery(hid, device);
         }
+        // The same for ASUS's SPEEDNOVA receiver, which can hold a keyboard as well as a mouse
+        // (upgrade-electron ba2d6f5).
+        if super::rog_omni::RogOmni.matches(device) {
+            return super::rog_omni::RogOmni.read_battery(hid, device, None);
+        }
         read_battery(hid, device)
     }
 }

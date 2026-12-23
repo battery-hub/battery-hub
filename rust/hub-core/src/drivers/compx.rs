@@ -220,13 +220,18 @@ fn listen(
 }
 
 /// compx.js `readBattery`.
+/// A mouse that is off or asleep is still the one on this receiver.
+fn mouse_still_there(error: &str) -> bool {
+    error.ends_with(" is off") || error.ends_with(" is asleep")
+}
+
 pub(crate) fn read_battery(io: &mut impl HidIo, d: &LogicalDevice) -> Res<Reading> {
     let channel = channel_of(d).ok_or_else(|| "no command channel".to_string())?;
     let path = channel.path.as_c_str();
     if path_known(&MOUSE_RECEIVERS, path) {
         let result = kysona::read_mouse(io, d);
         if let Err(e) = &result {
-            if !e.ends_with(" is off") {
+            if !mouse_still_there(e) {
                 forget_path(&MOUSE_RECEIVERS, path); // ask the keyboard way again next time
             }
         }
@@ -493,10 +498,13 @@ mod tests {
         assert!(!fake.dev("c-fa09").sent.iter().any(|b| b[0] == 0x13), "no keyboard session the second time");
         assert!(started.elapsed() < Duration::from_millis(1500));
 
-        // A mouse read that fails for another reason than "is off" asks the keyboard way next time.
+        // Off or asleep, it is still a mouse; a read that fails for another reason asks the keyboard way next
+        // time.
         fake.dev("c-fa09").on_write = Some(mouse_asleep);
         assert_eq!(read_battery(&mut fake, &receiver), Err(kysona::ASLEEP.to_string()));
-        assert!(!path_known(&MOUSE_RECEIVERS, &CString::new("c-fa09").unwrap()));
+        assert!(path_known(&MOUSE_RECEIVERS, &CString::new("c-fa09").unwrap()));
+        assert!(mouse_still_there("mouse is off"));
+        assert!(!mouse_still_there("mouse is not answering"));
     }
 
     #[test]

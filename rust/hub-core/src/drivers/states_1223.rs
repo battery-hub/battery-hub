@@ -335,3 +335,32 @@ fn audeze_maxwell_0_percent_just_after_power_on_is_not_measured_yet() {
     assert_eq!(answer(0x00), Some(Parsed::Off));
     assert_eq!(answer(0xff), Some(Parsed::Off));
 }
+
+// ---- mouse and keyboard receivers shared by many brands (upgrade-electron ba2d6f5) ----
+
+#[test]
+fn attack_shark_x6_and_x3_send_tenths_the_x3_max_says_02_on_its_cable() {
+    let parse = |f: [u8; 5]| super::beken::parse_frame(&f, 0xfa60);
+    assert_eq!(parse([0x03, 0x85, 0x40, 0x01, 0x09]), Some(Reading::new(90, false)));
+    assert_eq!(parse([0x03, 0x4d, 0x40, 0x01, 0x09]), Some(Reading::new(90, false)));
+    assert_eq!(parse([0x03, 0x85, 0x40, 0x01, 0x2d]), Some(Reading::new(45, false)));
+    assert_eq!(parse([0x03, 0x4e, 0x40, 0x02, 0x43]), Some(Reading::new(67, true)));
+    assert_eq!(parse([0x03, 0x10, 0x40, 0x02, 0x43]), Some(Reading::new(67, false)));
+}
+
+#[test]
+fn lamzu_level_0_is_the_mouse_away_glorious_level_0_is_an_empty_battery() {
+    use super::sinowealth::{parse_reply, Reply};
+    let reply = |level: u8| [0, 0xa1, 0, 2, 2, 0, 0x83, 0, level];
+    assert_eq!(parse_reply(&reply(0), false, 0x373e), Some(Reply::Offline));
+    assert_eq!(parse_reply(&reply(0), false, 0x258a), Some(Reply::Level(Reading::new(1, false))));
+    assert_eq!(parse_reply(&reply(255), false, 0x373e), None);
+}
+
+#[test]
+fn fantech_helios_xd3_counts_in_tenths_by_tech_does_not_read_its_own_question() {
+    for pid in [0xfa55, 0xfa56] {
+        assert!(super::kysona::reads_tenths(&test_device(0x25a7, pid, "", &[])));
+    }
+    assert_eq!(super::bytech::parse_reply(&super::bytech::REQUEST), None);
+}

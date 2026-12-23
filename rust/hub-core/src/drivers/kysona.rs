@@ -95,8 +95,9 @@ const OTHER_BRANDS: [&str; 13] = [
 /// cable: Redragon's own software for it (OemDrv, read 2026-12-01) takes only levels 0-10 there and
 /// shows them x10. 0xfa4a: Ardor Gaming Renegade (issue #406); its owner on BatteryTray
 /// (qu1ncky/BatteryTray #18) captured 09 04 00 00 00 02 07 .. 3F while Ardor's own utility showed
-/// 70 %, the frame in #406's scan.
-const TENTHS_RECEIVERS: [u16; 4] = [0xfa3f, 0xfa07, 0xfa08, 0xfa4a];
+/// 70 %, the frame in #406's scan. fa55 / fa56: the first Fantech Helios XD3, receiver and cable;
+/// Fantech's own program counts 1-10 (GitterBois/fantech-helios-xd3-linux; upgrade-electron ba2d6f5).
+const TENTHS_RECEIVERS: [u16; 6] = [0xfa3f, 0xfa07, 0xfa08, 0xfa4a, 0xfa55, 0xfa56];
 
 /// Some receivers in this family, such as 25a7:fa07 (Redragon M901P-KS, issue #92) and 25a7:fa7c
 /// (AJAZZ AJ199, issue #196), have report 8 only as a 17-byte feature report, so the command

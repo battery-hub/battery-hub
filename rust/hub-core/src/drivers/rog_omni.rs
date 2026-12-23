@@ -14,7 +14,9 @@
 //! (rog_omni.rs, its issue #428) reads both the same way and checked the levels against ASUS's own
 //! software on a Harpe Ace Aim Lab Edition and an Azoth X. Armoury Crate itself is not read here.
 //! The mouse is asked first (one card per receiver); the keyboard when no mouse answers with a
-//! level. Only these two read-only questions are sent. Not confirmed on hardware in Battery Hub yet.
+//! level. The SPEEDNOVA receiver (0b05:1ad0) takes the same two questions, the mouse's on ff01 and the
+//! keyboard's on ff00: an Azoth 96 HE on it answered 02 12 01 .. 24 = 36 % and the mouse question FF AA
+//! (HaloBattery #238; upgrade-electron ba2d6f5). Only these two read-only questions are sent. Not confirmed on hardware in Battery Hub yet.
 
 use super::exchange::{exchange, pad};
 use super::Driver;
@@ -22,17 +24,20 @@ use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
 const ASUS: u16 = 0x0b05;
 const OMNI: u16 = 0x1ace;
+const SPEEDNOVA: u16 = 0x1ad0;
 
 /// One device slot on the receiver: the collection Windows names for it, and its request.
 struct Slot {
     /// rog-omni.js `path` (`/mi_02&col03/i`), lowercase.
     path: &'static str,
+    /// Its usage page on the SPEEDNOVA receiver.
+    page: u16,
     request: [u8; 3],
     parse: fn(&[u8]) -> Option<Answer>,
 }
 
-const MOUSE: Slot = Slot { path: "mi_02&col03", request: [0x03, 0x12, 0x07], parse: parse_mouse };
-const KEYBOARD: Slot = Slot { path: "mi_02&col02", request: [0x02, 0x12, 0x01], parse: parse_keyboard };
+const MOUSE: Slot = Slot { path: "mi_02&col03", page: 0xff01, request: [0x03, 0x12, 0x07], parse: parse_mouse };
+const KEYBOARD: Slot = Slot { path: "mi_02&col02", page: 0xff00, request: [0x02, 0x12, 0x01], parse: parse_keyboard };
 
 /// A slot's answer: a level, or FF AA (nothing paired there, or asleep).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +58,7 @@ pub fn parse_mouse(f: &[u8]) -> Option<Answer> {
         return None;
     }
     let charging = f[10] != 0;
-    if f[5] > 100 || (f[5] == 0 && !charging) {
+    if f[5] > 100 || f[5] == 0 {
         return Some(Answer::Asleep);
     }
     Some(Answer::Level(Reading::new(f[5], charging)))
@@ -83,7 +88,14 @@ fn vendor_channels(d: &LogicalDevice) -> impl Iterator<Item = &Channel> {
 /// The collection for a slot: the one Windows names mi_02&colNN; failing that (a path without
 /// it), every vendor collection, since Windows refuses a report id a collection doesn't have.
 fn candidates<'a>(d: &'a LogicalDevice, slot: &Slot) -> Vec<&'a Channel> {
-    let named: Vec<&Channel> = vendor_channels(d).filter(|c| c.path_str().to_ascii_lowercase().contains(slot.path)).collect();
+    let is_slot = |c: &&Channel| {
+        if d.product_id == SPEEDNOVA {
+            c.usage_page == slot.page
+        } else {
+            c.path_str().to_ascii_lowercase().contains(slot.path)
+        }
+    };
+    let named: Vec<&Channel> = vendor_channels(d).filter(is_slot).collect();
     if named.is_empty() {
         vendor_channels(d).collect()
     } else {
@@ -99,7 +111,7 @@ impl Driver for RogOmni {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        d.vendor_id == ASUS && d.product_id == OMNI && vendor_channels(d).next().is_some()
+        d.vendor_id == ASUS && (d.product_id == OMNI || d.product_id == SPEEDNOVA) && vendor_channels(d).next().is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
@@ -172,8 +184,8 @@ mod tests {
 
     #[test]
     fn edge_cases_of_the_replies() {
-        // a mouse at 0 % is a level only while charging; above 100 is asleep
-        assert_eq!(parse_mouse(&[0x03, 0x12, 0x07, 0, 0, 0, 0, 0, 0, 0, 1]), level(0, true));
+        // 0 % is no level, also while charging; above 100 is asleep
+        assert_eq!(parse_mouse(&[0x03, 0x12, 0x07, 0, 0, 0, 0, 0, 0, 0, 1]), Some(Answer::Asleep));
         assert_eq!(parse_mouse(&[0x03, 0x12, 0x07, 0, 0, 101, 0, 0, 0, 0, 0]), Some(Answer::Asleep));
         assert_eq!(parse_mouse(&[0x03, 0x12, 0x07, 0, 0, 40, 0, 0, 0, 0]), None); // too short
         assert_eq!(parse_keyboard(&[0x02, 0xff, 0xaa]), Some(Answer::Asleep));
@@ -196,6 +208,25 @@ mod tests {
 
     fn receiver() -> LogicalDevice {
         device(&[("mi_00", 0x0001), ("x&mi_02&col02", 0xff02), ("x&mi_02&col03", 0xff03), ("x&mi_02&col04", 0xff04)])
+    }
+
+    // test/states-1223-brands.test.js 'ROG SPEEDNOVA receiver 1ad0: a keyboard on it is read, a card saved by the table too'
+    #[test]
+    fn the_speednova_receiver_reads_a_keyboard_as_well_as_a_mouse() {
+        let speednova = test_device(ASUS, SPEEDNOVA, "", &[(0xff01, 1), (0xff00, 1)]);
+        assert_eq!(crate::drivers::detect(&speednova).map(|d| d.id()), Some("rog-omni"));
+        let family = family_of(ASUS, SPEEDNOVA, "", Some("rog-omni")).unwrap();
+        assert_eq!(family.key, "family:ASUS ROG Harpe II Ace");
+        let read = |mouse: &[u8], keyboard: &[u8]| {
+            read_fake(&speednova, |path, _| Ok(pad(if path == "p0" { mouse } else { keyboard }, 64)))
+        };
+        let azoth = [0x02, 0x12, 0x01, 0, 0, 0, 0x24, 0x02, 0x01, 0, 0x14, 0x24];
+        let (result, asked) = read(&[0x03, 0xff, 0xaa], &azoth);
+        assert_eq!(result, Ok(Reading::new(36, false)));
+        assert_eq!(asked, ["p0 03", "p1 02"]);
+        let harpe = [0x03, 0x12, 0x07, 0, 0, 0x35, 0x02, 0x14, 0xfd, 0x0e, 0];
+        assert_eq!(read(&harpe, &[0x02, 0xff, 0xaa]).0, Ok(Reading::new(53, false)));
+        assert_eq!(read(&[0x03, 0xff, 0xaa], &[0x02, 0xff, 0xaa]).0, Err("device is off".into()));
     }
 
     #[test]

@@ -14,8 +14,7 @@
 //! so does this driver (no level). Orbit sends feature report 9, 09 81 01, once after it opens the
 //! mouse; it is sent here once too, in case the mouse waits for it. Not confirmed on hardware.
 //!
-//! JS returns `{ charging: true }` with no level for a cable frame. A Rust reading always has a
-//! level, so the cable frame is the "waiting" error below instead: as the dongle card's cable member
+//! A cable frame is the "waiting" error below (JS throws "charging on its cable" since ba2d6f5): as the dongle card's cable member
 //! that makes the poller show the last level as charging (poller `commit_plugged_in`), and
 //! "waiting" counts as the device's normal life, not a failure.
 

@@ -225,7 +225,7 @@ mod tests {
             let _ = controllers::parse_gamesir_c2(f);
             let _ = controllers::parse_gamesir_g7(f);
             let _ = corsair_nxp::parse_battery(f);
-            let _ = darmoshark::parse_reply(f);
+            let _ = darmoshark::parse_reply(f, true);
             let _ = elecom::parse_report(f);
             let _ = glorious_v2::parse_push(f);
             let _ = hidpp::parse_charge(f);

@@ -133,13 +133,12 @@ pub fn request() -> Vec<u8> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reply {
     Level(Reading),
-    /// Status A4: the mouse is asleep (JS `{ offline: true }`).
+    /// Status A4: the mouse is asleep; or level 0 on a LAMZU-style mouse (JS `{ offline: true }`).
     Offline,
 }
 
 /// A reading, `Offline` for a sleeping mouse, or `None` when the answer isn't ready (JS
-/// `parseReply(raw, wired, vendorId)`; a JS `vendorId` of undefined is any id that is neither
-/// WLmouse's nor MCHOSE's). MCHOSE's driver takes the answer whatever its status byte says, so a
+/// `parseReply(raw, wired, vendorId)`; a JS `vendorId` of undefined is 0 here). MCHOSE's driver takes the answer whatever its status byte says, so a
 /// level is enough there.
 pub fn parse_reply(raw: &[u8], wired: bool, vendor_id: u16) -> Option<Reply> {
     if raw.len() < 9 || raw[6] != 0x83 {
@@ -153,7 +152,14 @@ pub fn parse_reply(raw: &[u8], wired: bool, vendor_id: u16) -> Option<Reply> {
     if raw[1] != 0xa1 && !(raw[1] == 0xa2 && vendor_id == WLMOUSE) && !mchose {
         return None;
     }
-    Some(Reply::Level(Reading::new(level.clamp(1, 100), raw[7] == 1 || (wired && level < 100))))
+    if level > 100 {
+        return None;
+    }
+    // LAMZU's web driver reads 0 as the mouse being away; Glorious' own shows it as 1 %.
+    if level == 0 && !wired && vendor_id != 0 && vendor_id != GLORIOUS {
+        return Some(Reply::Offline);
+    }
+    Some(Reply::Level(Reading::new(level.max(1), raw[7] == 1 || (wired && level < 100))))
 }
 
 /// The session.js calls a read makes, so the tests can play the receiver.
@@ -207,7 +213,7 @@ fn read(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
             }
         }
     }
-    Err(last_error)
+    Err(if last_error.starts_with("timeout") { "mouse is not answering".into() } else { last_error })
 }
 
 impl Driver for Sinowealth {
@@ -342,7 +348,7 @@ mod tests {
     #[test]
     fn levels_are_clamped_and_short_answers_are_not_ready() {
         assert_eq!(parse_reply(&reply(0xa1, 0), false, 0), level(1, false));
-        assert_eq!(parse_reply(&reply(0xa1, 200), false, 0), level(100, false));
+        assert_eq!(parse_reply(&reply(0xa1, 200), false, 0), None);
         assert_eq!(parse_reply(&reply(0xa1, 100), true, 0), level(100, false)); // full on its cable
         assert_eq!(parse_reply(&reply(0x00, 101), false, 0x2023), None); // MCHOSE: 1-100 only
         assert_eq!(parse_reply(&reply(0xa1, 50)[..8], false, 0), None);
@@ -494,14 +500,14 @@ mod tests {
         let d = dev(0x373e, 0x001e, &[(0xffa0, 1, -1), (0xffff, 1, -1), (0xffff, 0, -1)]);
         // Never ready: six tries on each collection, then a timeout.
         let mut fake = Fake::default();
-        assert_eq!(read(&mut fake, &d), Err(TIMEOUT.to_string()));
+        assert_eq!(read(&mut fake, &d), Err("mouse is not answering".into()));
         assert_eq!((asked_on(&fake, "p1"), asked_on(&fake, "p2")), (6, 6));
         // A timeout, then a refusal: the refusal.
         let mut fake = Fake { refuse: vec!["p2".into()], ..Default::default() };
         assert_eq!(read(&mut fake, &d), Err(ERR_SEND_FEATURE.to_string()));
         // A refusal, then a timeout: the timeout.
         let mut fake = Fake { refuse: vec!["p1".into()], ..Default::default() };
-        assert_eq!(read(&mut fake, &d), Err(TIMEOUT.to_string()));
+        assert_eq!(read(&mut fake, &d), Err("mouse is not answering".into()));
         // Nothing to ask.
         assert_eq!(read(&mut Fake::default(), &dev(0x373e, 0x001e, &[(1, 2, 0)])), Err("no command channel".to_string()));
     }
