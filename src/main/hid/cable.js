@@ -21,6 +21,7 @@
 const table = require('./drivers/table');
 const razerDevices = require('./drivers/razer-devices');
 const { GLORIOUS, GLORIOUS_MODELS } = require('./drivers/sinowealth');
+const { CABLES: BEKEN_CABLES } = require('./drivers/beken');
 
 const hex4 = (n) => (n || 0).toString(16).padStart(4, '0');
 const idOf = (vendorId, productId) => `${hex4(vendorId)}:${hex4(productId)}`;
@@ -42,10 +43,14 @@ const EXPLICIT = new Map([
   ['373b:1203', { key: 'family:ATK N9 Ultra', cable: true }],
   // Xenta/Beken 2.4G receivers and wired cables (beken.js)
   ['1d57:fa60', { key: 'beken:1d57', cable: false }],
-  ['1d57:fa61', { key: 'beken:1d57', cable: false }],
+  ['1d57:fa61', { key: 'beken:1d57', cable: true }],
   ['1d57:fa65', { key: 'beken:1d57', cable: false }],
   ['1d57:2015', { key: 'beken:1d57', cable: true }],
   ['1d57:212c', { key: 'beken:1d57', cable: true }],
+  ...[...BEKEN_CABLES].map((id) => [idOf(0x1d57, id), { key: 'beken:1d57', cable: true }]),
+  // Attack Shark R5 Ultra, R6, R8 and M5 Ultra (sinowealth.js)
+  ...[['0047', '0046', 'R5 Ultra'], ['0022', '0021', 'R6'], ['003b', '003a', 'R8'], ['0050', '0051', 'M5 Ultra']].flatMap(([rx, wired, model]) => [
+    [`373e:${rx}`, { key: `family:Attack Shark ${model}`, cable: false }], [`373e:${wired}`, { key: `family:Attack Shark ${model}`, cable: true }]]),
   // Cosmic Byte Aether: dongle and cable (cosmic-byte.js)
   ['248a:5b4a', { key: 'family:Cosmic Byte Aether', cable: false }],
   ['248a:5b49', { key: 'family:Cosmic Byte Aether', cable: true }],
@@ -92,6 +97,12 @@ const EXPLICIT = new Map([
   ['3837:4013', { key: 'yjx:3837', cable: true }],
   ['3329:4b18', { key: 'family:Audeze Maxwell Xbox', cable: false }],
   ['3329:4b1e', { key: 'family:Audeze Maxwell Xbox', cable: true }],
+  ['3329:4b19', { key: 'family:Audeze Maxwell', cable: false }],
+  ['3329:4b1a', { key: 'family:Audeze Maxwell', cable: true }],
+  // Turtle Beach transmitters, and the headset on its cable (audeze.js)
+  ...[['Stealth 700 Gen 3', ['2250', '2251', '2262', '2267'], '2253'], ['Stealth Pro II (white)', ['229b', '229c', '229d'], '229e'],
+    ['Stealth Pro II (Xbox)', ['2283', '2284', '2285'], '2286'], ['Stealth Pro II (PC)', ['2287', '2288'], '2289'], ['Atlas Air', ['225e'], '2260']]
+    .flatMap(([model, receivers, wired]) => [...receivers.map((id) => [id, false]), [wired, true]].map(([id, cable]) => [`10f5:${id}`, { key: `family:Turtle Beach ${model}`, cable }])),
 ]);
 
 // Drivers that read one maker's mice or keyboards both on the receiver and on the cable.

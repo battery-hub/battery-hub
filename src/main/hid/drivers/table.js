@@ -1517,7 +1517,8 @@ const DEVICES = [
     // off, so the link (0x54, bit 1) is asked first. Battery 0x7c: bit 7 charging, the rest percent.
     // The replies don't say which request they answer, and a late link reply (02 02 01 02) read as the
     // battery showed 2 % now and then (issue #266), so a battery of 3 % or less isn't taken.
-    name: 'Astro A50 Gen 4', kind: 'headset', vendorId: 0x9886, productIds: [0x002c],
+    // 002d and 002a are the Xbox edition's ids (WDBM astro.cpp, the same code), not confirmed on hardware.
+    name: 'Astro A50 Gen 4', kind: 'headset', vendorId: 0x9886, productIds: [0x002c, 0x002d, 0x002a],
     channel: { usagePage: 0xff32, usage: 0x74 },
     steps: [
       { request: pad([0x02, 0x54, 0x00], 64), parse: (f) => (f.length < 4 || f[0] !== 0x02 || f[1] !== 0x02 ? null : f[3] & 0x02 ? {} : OFFLINE) },
@@ -3480,6 +3481,7 @@ const DEVICES = [
   ...require('./table-more')({
     OFFLINE, levelIn, nordicRequest, nordicBattery, vaxeeStep, ninjutsoSteps: NINJUTSO_STEPS, finalmouseBattery, pulsarSteps: PULSAR_FUSION2_STEPS, gwolvesOld, gwolvesNew,
   }),
+  ...require('./table-audio')({ OFFLINE, levelIn, jabraStep, eposCrc, maonoBattery, mchoseStatus, hecate }),
 ];
 
 // An entry with `product` (a regex on the HID product string) only claims a device whose name fits:
