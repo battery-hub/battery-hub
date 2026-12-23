@@ -256,9 +256,9 @@ fn sonix_keyboards_charging_state_2_is_charging_too() {
 fn waizowl_ogm_8k_an_answer_whose_bytes_do_not_add_up_is_still_the_level() {
     let mut f = pad(&[0x41, 0x00, 0x8c, 0x01, 0, 0, 0x1d, 0, 0x01, 0x03, 0x06], 64);
     f[63] = 0x2c;
-    assert_eq!(step(0x1915, 0x0728, 0, &f), level(29));
+    assert_eq!(step(0x1915, 0x0728, 0, &f), both(29, false));
     f[3] = 0x03;
-    assert_eq!(step(0x1915, 0x0728, 0, &f), level(29));
+    assert_eq!(step(0x1915, 0x0728, 0, &f), both(29, false));
     let own = entry(0x1915, 0x0728).steps[0].request.build(&Partial::default()).unwrap();
     assert_eq!(step(0x1915, 0x0728, 0, &own[1..]), None, "our own question");
 }

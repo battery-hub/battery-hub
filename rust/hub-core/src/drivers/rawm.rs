@@ -27,7 +27,13 @@ use super::Driver;
 use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
 const VENDOR: u16 = 0x1915;
-const RECEIVER: u16 = 0x232a;
+/// 3.0: RAWM's 8K receivers (library.min.js device list; 232b and 2346 read on hardware by three projects,
+/// #598) and its mice on their own cable (234a and 2334 on hardware), which answer without the channel byte.
+/// (upgrade-electron a0ac74d)
+const RECEIVERS: [u16; 5] = [0x232a, 0x232b, 0x2335, 0x2346, 0x234b];
+pub const CABLES: [u16; 15] = [
+    0x2328, 0x2329, 0x232c, 0x232d, 0x232e, 0x232f, 0x2330, 0x2331, 0x2332, 0x2334, 0x2336, 0x2337, 0x2338, 0x2339, 0x234a,
+];
 const REPORT_LENGTH: usize = 64;
 pub const RECEIVER_CHANNEL: u8 = 0xff;
 pub const MOUSE_CHANNEL: u8 = 0;
@@ -39,7 +45,10 @@ const OS_PC: u8 = 0x03;
 const MAGIC: [u8; 4] = [0xff; 4];
 const RECEIVER_MS: u64 = 1500;
 const ALIVE_MS: u64 = 3000;
-const READ_MS: i32 = 100;
+/// The device sends only while the PC keeps writing, so the hub's keep-alive goes out until the answer is
+/// whole (krisgfx9 docs/rawm.md).
+const PING: [u8; 4] = [0x0e, 0x04, 0x00, 0x00];
+const PING_EVERY_MS: u64 = 80;
 
 static BATTERY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""battery"\s*:\s*(\d+)"#).unwrap());
 static CHR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""chr"\s*:\s*(\d+)"#).unwrap());
@@ -156,7 +165,7 @@ pub fn reading_of(frame: &Frame) -> Option<Reading> {
 }
 
 /// What a read needs from the HID session (a fake in the tests).
-trait Io {
+pub(super) trait Io {
     fn acquire(&mut self, path: &CStr) -> Res<()>;
     fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>>;
     fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<()>;
@@ -178,11 +187,24 @@ impl Io for Hid {
     }
 }
 
-/// Reads for up to `ms`, feeding every report to `reader`, until `pick` takes a frame.
-fn wait_for<T>(io: &mut impl Io, path: &CStr, reader: &mut Reader, ms: u64, mut pick: impl FnMut(&Frame) -> Option<T>) -> Res<Option<T>> {
+/// Reads for up to `ms`, pinging `channel` and feeding every report to `reader`, until `pick` takes a frame.
+fn wait_for<T>(
+    io: &mut impl Io,
+    path: &CStr,
+    reader: &mut Reader,
+    ms: u64,
+    channel: u8,
+    mut pick: impl FnMut(&Frame) -> Option<T>,
+) -> Res<Option<T>> {
+    let every = Duration::from_millis(PING_EVERY_MS);
     let deadline = Instant::now() + Duration::from_millis(ms);
+    let mut next_ping = Instant::now() + every;
     while Instant::now() < deadline {
-        let report = io.read(path, READ_MS)?;
+        if Instant::now() >= next_ping {
+            io.write(path, &packet(channel, &PING))?;
+            next_ping = Instant::now() + every;
+        }
+        let report = io.read(path, PING_EVERY_MS as i32)?;
         for frame in reader.feed(&report) {
             if let Some(found) = pick(&frame) {
                 return Ok(Some(found));
@@ -192,7 +214,7 @@ fn wait_for<T>(io: &mut impl Io, path: &CStr, reader: &mut Reader, ms: u64, mut 
     Ok(None)
 }
 
-fn read_with(io: &mut impl Io, d: &LogicalDevice, now: impl Fn() -> u64) -> Res<Reading> {
+pub(super) fn read_with(io: &mut impl Io, d: &LogicalDevice, now: impl Fn() -> u64) -> Res<Reading> {
     let channel = channel_of(d).ok_or_else(|| "no battery channel".to_string())?;
     let path = channel.path.as_c_str();
     io.acquire(path)?;
@@ -207,7 +229,10 @@ fn read_with(io: &mut impl Io, d: &LogicalDevice, now: impl Fn() -> u64) -> Res<
         }
     }
     io.write(path, &packet(RECEIVER_CHANNEL, &query_frame(now())))?;
-    let receiver = wait_for(io, path, &mut reader, RECEIVER_MS, |f| {
+    if CABLES.contains(&d.product_id) {
+        return wait_for(io, path, &mut reader, ALIVE_MS, RECEIVER_CHANNEL, reading_of)?.ok_or_else(|| "mouse is not answering".into());
+    }
+    let receiver = wait_for(io, path, &mut reader, RECEIVER_MS, RECEIVER_CHANNEL, |f| {
         if f.channel == MOUSE_CHANNEL {
             pushed = reading_of(f).or(pushed);
         }
@@ -217,7 +242,7 @@ fn read_with(io: &mut impl Io, d: &LogicalDevice, now: impl Fn() -> u64) -> Res<
         return pushed.ok_or_else(|| "receiver is not answering".into());
     }
     io.write(path, &packet(MOUSE_CHANNEL, &query_frame(now())))?;
-    let reading = wait_for(io, path, &mut reader, ALIVE_MS, |f| if f.channel == MOUSE_CHANNEL { reading_of(f) } else { None })?;
+    let reading = wait_for(io, path, &mut reader, ALIVE_MS, MOUSE_CHANNEL, |f| if f.channel == MOUSE_CHANNEL { reading_of(f) } else { None })?;
     reading.or(pushed).ok_or_else(|| "mouse is off".into())
 }
 
@@ -233,7 +258,7 @@ impl Driver for Rawm {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        d.vendor_id == VENDOR && d.product_id == RECEIVER && channel_of(d).is_some()
+        d.vendor_id == VENDOR && (RECEIVERS.contains(&d.product_id) || CABLES.contains(&d.product_id)) && channel_of(d).is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
@@ -248,6 +273,8 @@ mod tests {
     use super::*;
     use crate::device::test_device;
     use crate::drivers::detect;
+
+    const RECEIVER: u16 = RECEIVERS[0];
 
     fn pad(bytes: &[u8], n: usize) -> Vec<u8> {
         let mut v = bytes.to_vec();
@@ -331,6 +358,9 @@ mod tests {
             Ok(Vec::new())
         }
         fn write(&mut self, _path: &CStr, bytes: &[u8]) -> Res<()> {
+            if bytes[2..5] == PING[..3] || bytes[3..6] == PING[..3] {
+                return Ok(());
+            }
             self.writes.push(bytes[..3].to_vec());
             if bytes[1] == 0x8d {
                 self.queue.extend(reports(0xff, &json_frame(r#"{"dn":"RAWM Receiver","esb_ch":0}"#)));

@@ -28,7 +28,12 @@ const MCHOSE_ALT: u16 = 0x5253;
 /// Product ids M HUB lists with these collections next to the reported ones. 0x100a: A7 V2 Pro
 /// (#234). 0x1009 (A7X Ultra receiver), the A5 V2 Ultra on 41e4:1101 / 1102 and the G3 Ultra on
 /// Realtek's 0bda:4762 are in M HUB's list for this read too.
-const PRODUCT_IDS: [u16; 7] = [0x1001, 0x4150, 0x4022, 0x100a, 0x100b, 0x100c, 0x1009];
+///
+/// The same mice on their cable (M HUB ryMouseFilters; upgrade-electron a0ac74d): AX5 V2, A7X Ultra, L7 Pro+, L7
+/// Ultra+, A7 V2 Pro, Ultra, Ultra+, Pro+, A7 Ultra (RE).
+const PRODUCT_IDS: [u16; 16] = [
+    0x1001, 0x4150, 0x4022, 0x100a, 0x100b, 0x100c, 0x1009, 0x4010, 0x4011, 0x4015, 0x4016, 0x4018, 0x4019, 0x4021, 0x4023, 0x4110,
+];
 const OTHER_IDS: [&str; 3] = ["41e4:1101", "41e4:1102", "0bda:4762"];
 const PAGES: [u16; 2] = [0xff01, 0xff0b];
 const REPORT_ID: u8 = 0x11;
@@ -100,7 +105,7 @@ fn read_from(io: &mut impl HidIo, channel: &Channel) -> Res<Reading> {
 }
 
 /// mchose-mouse.js `readBattery`: each 0xFF01 / 0xFF0B collection in turn.
-fn read_battery(io: &mut impl HidIo, d: &LogicalDevice) -> Res<Reading> {
+pub(super) fn read_battery(io: &mut impl HidIo, d: &LogicalDevice) -> Res<Reading> {
     let mut last_error = "no command channel".to_string();
     for channel in channels_of(d) {
         match read_from(io, channel) {

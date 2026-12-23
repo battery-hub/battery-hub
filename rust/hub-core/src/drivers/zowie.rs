@@ -21,7 +21,8 @@ use super::Driver;
 use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
 const VENDOR: u16 = 0x04a5;
-const RECEIVER: u16 = 0x800a;
+/// 8008: the standard receiver of the U2 (two projects; upgrade-electron a0ac74d).
+const RECEIVERS: [u16; 2] = [0x800a, 0x8008];
 pub const CABLE: u16 = 0x800d;
 const LENGTH: usize = 16;
 const CHARGING_MV: u32 = 4250;
@@ -130,7 +131,7 @@ impl Driver for Zowie {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        d.vendor_id == VENDOR && (d.product_id == RECEIVER || d.product_id == CABLE) && command_channel(d).is_some() && reply_channel(d).is_some()
+        d.vendor_id == VENDOR && (RECEIVERS.contains(&d.product_id) || d.product_id == CABLE) && command_channel(d).is_some() && reply_channel(d).is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
@@ -187,11 +188,11 @@ mod tests {
     // test/check-1203 'ZOWIE DW receiver 04a5:800a (#339): 08 B4 15 on FF03, voltage reply on FF04'
     #[test]
     fn receiver_is_asked_on_ff03_and_answers_on_ff04() {
-        assert_eq!(crate::drivers::detect(&receiver(RECEIVER)).map(|d| d.id()), Some("zowie"));
+        assert_eq!(crate::drivers::detect(&receiver(RECEIVERS[0])).map(|d| d.id()), Some("zowie"));
         assert_ne!(crate::drivers::detect(&receiver(0x8005)).map(|d| d.id()), Some("zowie"), "the EC-CW receiver speaks something else");
         // 0x0186 = 390 -> 3.90 V, just over the 50 % LED threshold
         let mut io = fake(&[vec![0x01, 0x02], reply(0x01, 0x86)]);
-        assert_eq!(read_with(&mut io, &receiver(RECEIVER)), Ok(Reading::new(52, false)));
+        assert_eq!(read_with(&mut io, &receiver(RECEIVERS[0])), Ok(Reading::new(52, false)));
         assert_eq!(io.written[0].0, "cmd");
         assert_eq!(io.written[0].1.len(), 16);
         assert_eq!(io.written[0].1[..3], [0x08, 0xb4, 0x15]);
@@ -201,10 +202,10 @@ mod tests {
     // answering", cable charges'
     #[test]
     fn off_charging_silence_and_cable() {
-        assert_eq!(read_with(&mut fake(&[reply(0, 0)]), &receiver(RECEIVER)), Err("mouse is off".into()));
+        assert_eq!(read_with(&mut fake(&[reply(0, 0)]), &receiver(RECEIVERS[0])), Err("mouse is off".into()));
         // 4.39 V on the dock
-        assert_eq!(read_with(&mut fake(&[reply(0x01, 0xb7)]), &receiver(RECEIVER)), Ok(Reading::new(100, true)));
-        assert_eq!(read_with(&mut fake(&[]), &receiver(RECEIVER)), Err("mouse is not answering".into()));
+        assert_eq!(read_with(&mut fake(&[reply(0x01, 0xb7)]), &receiver(RECEIVERS[0])), Ok(Reading::new(100, true)));
+        assert_eq!(read_with(&mut fake(&[]), &receiver(RECEIVERS[0])), Err("mouse is not answering".into()));
         // 3.82 V on the EC-DW's cable
         assert_eq!(read_with(&mut fake(&[reply(0x01, 0x7e)]), &receiver(CABLE)), Ok(Reading::new(37, true)));
         assert_eq!(millivolts_of(&[0x09, 0xe6, 0x00, 0x00, 0xc8]), None, "the E6 frame is not a battery reply");
@@ -216,7 +217,7 @@ mod tests {
     // test/check-1203 'ZOWIE cable and receiver are one mouse'
     #[test]
     fn cable_and_receiver_are_one_mouse() {
-        let rx = crate::cable::family_of(VENDOR, RECEIVER, "", Some("zowie")).unwrap();
+        let rx = crate::cable::family_of(VENDOR, RECEIVERS[0], "", Some("zowie")).unwrap();
         let wire = crate::cable::family_of(VENDOR, CABLE, "", Some("zowie")).unwrap();
         assert_eq!(rx.key, wire.key);
         assert_eq!(wire.cable, Some(true));

@@ -33,6 +33,16 @@ const OTHER_DONGLES: &[&str] = &[
     "347a:a302", "347a:a305", "379a:1804", "379a:1807", "38a9:0002",
     "374a:a205", "374a:a217", "374a:a220", "374a:a223", "374a:a226", "374a:a229", "374a:a234", "374a:a237", "374a:a251", "374a:a263", "374a:a268", "374a:a311", "374a:a314", "374a:a319", "374a:a322", "374a:a329",
     "391d:1a04", "391d:1a08", "391d:1a0e", "391d:1a13", "391d:1a25", "391d:1a2b", "391d:1a41", "391d:1a4e", "391d:2a05", "391d:2a07", "391d:2a0f",
+    // 3.0, from HATOR's, Akko's and MonsGeek's own lists (type "dongle", ffff:0002) and krisgfx9's; not confirmed:
+    // HATOR Quasar 4 family, Stellar 2, Happyfine L1 and keyboards; Akko / MonsGeek V5; CHERRY MX 8.2; VALKYRIE VK 87
+    // Max V2 (issue #597) and VK 99 Max V2; other brands (upgrade-electron a0ac74d)
+    "379a:3334", "379a:3337", "379a:3346", "379a:3349", "379a:3358", "379a:3611", "379a:3627", "379a:3900", "379a:3903", "379a:1810", "379a:d001",
+    "38ee:0000", "38ee:0002", "38ee:0004", "38ee:0039", "38ee:0052", "046a:012f", "374a:a272", "374a:a281", "374a:a355", "374a:a364",
+    "391d:1a34", "145f:03b5", "145f:03b6", "14a5:c045", "39ab:7001", "39ab:9019",
+];
+/// Of those, the keyboards'.
+const KEYBOARD_DONGLES: [&str; 9] = [
+    "379a:3627", "379a:1810", "38ee:0000", "38ee:0002", "38ee:0004", "046a:012f", "374a:a272", "374a:a281", "374a:a364",
 ];
 /// Feature report 0 is read into 65 bytes (the report id, then 64).
 const REPLY_LENGTH: usize = 65;
@@ -57,13 +67,13 @@ pub enum Kind {
     Keyboard,
 }
 
-/// A keyboard by its name (JS `/keyboard|kb\b/i` on the product string), else a mouse. The JS
+/// A keyboard by its id or its name (JS `/keyboard|kb\b/i` on the product string), else a mouse. The JS
 /// pattern has no `u` flag, so case folding and the word boundary are ASCII-only, as here.
 pub fn kind_of(d: &LogicalDevice) -> Kind {
     let name = d.product.to_ascii_lowercase();
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let kb = name.match_indices("kb").any(|(i, _)| !name[i + 2..].chars().next().is_some_and(word));
-    if name.contains("keyboard") || kb {
+    if KEYBOARD_DONGLES.contains(&d.id_hex().as_str()) || name.contains("keyboard") || kb {
         Kind::Keyboard
     } else {
         Kind::Mouse
@@ -93,6 +103,11 @@ pub fn parse_reply(f: &[u8], kind: Kind) -> Option<Reply> {
         Kind::Keyboard => (f[2], f[4]),
         Kind::Mouse => (f[3], f[5]),
     };
+    // The MonsGeek M5W's receiver (3151:4011) says 34 34 00 01 01 01 00 with its keyboard connected at 52 %
+    // (krisgfx9's recorded frame): the ready byte repeats the level and nothing is named as paired.
+    if paired == Kind::Keyboard && f.get(7) == Some(&0) && f[1] == f[2] && (1..=100).contains(&level) {
+        return Some(Reply::Level(Reading::level(level)));
+    }
     if link != 0 {
         return Some(Reply::Offline);
     }
@@ -123,8 +138,9 @@ impl Driver for Gearhub {
             hid.send_feature_report(path, &REQUEST)?;
             sleep_ms(SETTLE_MS);
             match parse_reply(&hid.get_feature_report(path, 0, REPLY_LENGTH)?, kind_of(d)) {
-                // "mouse" even for a keyboard: the JS message, which the poller reads as "off"
-                Some(Reply::Offline) => return Err("mouse is off".into()),
+                Some(Reply::Offline) => {
+                    return Err(format!("{} is off", if kind_of(d) == Kind::Keyboard { "keyboard" } else { "mouse" }));
+                }
                 Some(Reply::Level(r)) => return Ok(r),
                 None => {}
             }

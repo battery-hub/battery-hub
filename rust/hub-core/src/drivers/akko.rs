@@ -46,6 +46,9 @@ const BURST_STEP_MS: u64 = 150;
 /// The wait before the second burst: the silent stretch of the keyboard's cycle.
 const GAP_MS: u64 = 2600;
 
+/// Read by the table instead: Rapoo's VT2 ULTRA V2 has its own command on this collection.
+const NOT_AKKO: u16 = 0x24ae;
+
 pub struct Akko;
 
 fn channel_of(d: &LogicalDevice) -> Option<&Channel> {
@@ -122,7 +125,7 @@ impl Driver for Akko {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        channel_of(d).is_some()
+        d.vendor_id != NOT_AKKO && channel_of(d).is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
@@ -131,15 +134,15 @@ impl Driver for Akko {
     }
 }
 
-/// akko.js `keyboardBursts`: two bursts of `BURST` plain requests, `gap_ms` apart, stopping at the
+/// akko.js `keyboardBursts`: two bursts of `BURST` times `request`, `gap_ms` apart, stopping at the
 /// first answer. Only a timeout moves on to the next try; any other error ends the read.
-fn keyboard_bursts(gap_ms: u64, ask: &mut impl FnMut(&[u8], u64) -> Res<Reply>) -> Res<Reply> {
+fn keyboard_bursts(gap_ms: u64, request: &[u8], ask: &mut impl FnMut(&[u8], u64) -> Res<Reply>) -> Res<Reply> {
     for round in 0..2 {
         if round > 0 {
             sleep_ms(gap_ms);
         }
         for _ in 0..BURST {
-            match ask(&REQUEST, BURST_STEP_MS) {
+            match ask(request, BURST_STEP_MS) {
                 Err(e) if is_timeout(&e) => {}
                 Ok(Reply::Refused) => {}
                 other => return other,
@@ -179,7 +182,9 @@ fn mouse_read(d: &LogicalDevice, ask: &mut impl FnMut(&[u8], u64) -> Res<Reply>)
 /// `ask(request, timeout_ms)` is one exchange; `gap_ms` the wait between bursts.
 pub(super) fn read_with(d: &LogicalDevice, gap_ms: u64, mut ask: impl FnMut(&[u8], u64) -> Res<Reply>) -> Res<Reading> {
     let kind = if is_keyboard(d) { "keyboard" } else { "mouse" };
-    let reply = if kind == "keyboard" { keyboard_bursts(gap_ms, &mut ask) } else { mouse_read(d, &mut ask) };
+    // CHERRY's keyboards (MX-LP 2.1 01b7 / 01b2, PIXIU 75 01e4) take only CHERRY's own form (krisgfx9, on hardware)
+    let bursts = if d.vendor_id == CHERRY { &REQUEST_CHERRY } else { &REQUEST };
+    let reply = if kind == "keyboard" { keyboard_bursts(gap_ms, bursts, &mut ask) } else { mouse_read(d, &mut ask) };
     match reply {
         Ok(Reply::Level(r)) => Ok(r),
         Ok(Reply::Offline) => Err(format!("{kind} is off")),

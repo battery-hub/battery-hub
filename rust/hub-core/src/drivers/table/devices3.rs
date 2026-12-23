@@ -255,7 +255,15 @@ fn yealink_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Par
 /// Ultra-Link 8K, also sold under Keychron's SKN brand (issue #164), and VGN's "vgn-kc2" mice, which
 /// read the same b3 06 (its web driver; vendor driver decoded): cables and receivers.
 const ULTRA_LINK: &[(u16, &str, &[u16])] = &[
-    (0x3434, "Keychron Ultra-Link 8K", &[0xd028]),
+    (
+        0x3434,
+        "Keychron Ultra-Link 8K",
+        &[
+            0xd028, 0xd029, 0xd05a, // d029: Link-KM Type C
+            // the 8K mice on their cable: M6, M5, M3, M3 Mini, M2, M4, M1, M2 Mini, M7 (krisgfx9 read d064 and d060)
+            0xd064, 0xd060, 0xd062, 0xd048, 0xd049, 0xd050, 0xd051, 0xd052, 0xd053, 0xd054, 0xd055, 0xd056, 0xd06d,
+        ],
+    ),
     (0x362d, "SKN Ultra-Link 8K", &[0xd028]),
     // Keychron's Wireless Link-KM 362d:d107 (Type A, issue #342) / d108 (Type C): the Launcher always uses
     // this 8K mouse protocol when 0xFFC1/0x0001 is there (read 2026-12-13). Not confirmed on hardware.
@@ -280,7 +288,12 @@ const ULTRA_LINK: &[(u16, &str, &[u16])] = &[
 /// <level> (its "monitor-base" frame; #164's scan: b6 e2 01 01 00 55 = 85 %, the owner's level).
 fn ultra_link(vendor_id: u16, name: &str, product_ids: &[u16]) -> Entry {
     Entry {
-        channel: Some(vec![Rule::page(0xffc1).usage(0x01)]),
+        // the JD Jingzao JZM5 behind d107 answers on 008C (JZM5-Battery, measured; issue #342)
+        channel: Some(if product_ids.contains(&0xd107) {
+            vec![Rule::page(0xffc1).usage(0x01), Rule::page(0x008c).usage(0x01)]
+        } else {
+            vec![Rule::page(0xffc1).usage(0x01)]
+        }),
         steps: vec![Step::new(pad(&[0xb3, 0x06], 64), |f, _, _| {
             if f.len() >= 6 && f[0] == 0xb6 && f[1] == 0xe2 {
                 return if f[3] != 1 {
@@ -376,12 +389,8 @@ pub(super) fn entries() -> Vec<Entry> {
         // device files with the G5 Max code (Connecter_G5Max), on these collections: the dock base a22b
         // and the receiver a226 (asked on col03, woken on col04); on the cable a22a and a225 (col02 /
         // col03). Read 2026-12-10. Not confirmed on hardware.
-        Entry { family: Some("HECATE G3 Max".to_string()), ..hecate("HECATE G3 Max", &[0xa22b, 0xa226], 0xd0, "(?i)mi_03&col03", "(?i)mi_03&col04") },
-        Entry {
-            family: Some("HECATE G3 Max".to_string()),
-            wired: true,
-            ..hecate("HECATE G3 Max (cable)", &[0xa22a, 0xa225], 0xe0, "(?i)mi_03&col02", "(?i)mi_03&col03")
-        },
+        hecate_g3_max("HECATE G3 Max", &[0xa22b, 0xa226], 0xd0, "(?i)mi_03&col03", "(?i)mi_03&col04"),
+        Entry { wired: true, ..hecate_g3_max("HECATE G3 Max (cable)", &[0xa22a, 0xa225], 0xe0, "(?i)mi_03&col02", "(?i)mi_03&col03") },
         // ATK NearLink mice and dongles (issue #129), as ATK's own hub reads them (hub.atk.pro
         // 3.2.34, EVISION controller, class qr extends Aee; read 2026-12-01): every id on collection
         // 0xFFB2/1; <request code lo hi> 1a = power info; the reply starts with the same request

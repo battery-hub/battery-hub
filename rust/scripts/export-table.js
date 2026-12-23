@@ -15,7 +15,8 @@ const list = (x) => (x == null ? null : Array.isArray(x) ? x : [x]);
 
 const rule = (r) => ({
   page: r.usagePage ?? null,
-  usage: r.usage === undefined ? 'any' : r.usage === null ? 'none' : r.usage,
+  // node-hid leaves a usage of 0 out, so 0 can only mean the collection without one
+  usage: r.usage === undefined ? 'any' : r.usage || 'none',
   interface: r.interface ?? null,
   path: pattern(r.path),
 });
@@ -57,6 +58,7 @@ const out = DEVICES.map((e) => ({
   steps: e.steps.map(step),
   fallbackSteps: e.fallbackSteps ? e.fallbackSteps.map(step) : null,
   fallbackOnRefusal: !!e.fallbackOnRefusal,
+  stepsOn: Object.entries(e.stepsOn || {}).map(([page, steps]) => ({ page: Number(page), steps: steps.map(step) })),
   wake: e.wake ? { channel: list(e.wake.channel).map(rule), request: Array.from(e.wake.request), wait: e.wake.waitMs ?? 200 } : null,
 }));
 const to = path.join(__dirname, '../hub-core/src/drivers/table/electron-table.json');

@@ -912,11 +912,13 @@ pub fn qhw_request() -> Vec<u8> {
 /// <level> <charge>. On the receiver (D0) <linked> 1 is the headset on the air and anything else is
 /// the headset off; on the cable (E0) it is always there. The level is <level> % 101; charging only
 /// when <charge> % 3 == 1 (2 is full). A length of 1 is the request read back.
-pub fn hecate_battery(f: &[u8], report: u8) -> Option<Part> {
+/// The G3 MAX dock says 0 there with the headset on (D0 35 BB 0A 00 00 49 00 = 73 %, EdifierGuard's
+/// capture), so for the G3 MAX (`link_always_said` false) only a 0 without a level is off.
+pub fn hecate_battery(f: &[u8], report: u8, link_always_said: bool) -> Option<Part> {
     if f.len() < 8 || f[0] != report || f[1] != 0x35 || f[2] != 0xbb || f[3] < 3 || f[4] != 0 {
         return None;
     }
-    if report == 0xd0 && f[5] != 1 {
+    if report == 0xd0 && f[5] != 1 && (link_always_said || f[6] == 0) {
         return Some(OFFLINE);
     }
     let level = f[6] % 101;
@@ -935,9 +937,18 @@ pub fn hecate(name: &str, product_ids: &[u16], report: u8, query: &str, wake: &s
     Entry {
         family: Some("HECATE G5 Max".to_string()),
         channel: Some(vec![Rule::path(query), Rule::page(0xff02).usage(0x02)]),
-        steps: vec![Step::new(vec![report, 0x35, 0xbb, 0x01, 0x00], move |f, _, _| hecate_battery(f, report))],
+        steps: vec![Step::new(vec![report, 0x35, 0xbb, 0x01, 0x00], move |f, _, _| hecate_battery(f, report, true))],
         wake: Some(Wake { channel: vec![Rule::path(wake)], request: vec![0xed, 0x01], wait_ms: Some(200) }),
         ..Entry::new(name, "headset", 0x35bb, product_ids)
+    }
+}
+
+/// [`hecate`] with the JS `{ family: 'HECATE G3 Max' }` extra: its own family and link byte.
+pub fn hecate_g3_max(name: &str, product_ids: &[u16], report: u8, query: &str, wake: &str) -> Entry {
+    Entry {
+        family: Some("HECATE G3 Max".to_string()),
+        steps: vec![Step::new(vec![report, 0x35, 0xbb, 0x01, 0x00], move |f, _, _| hecate_battery(f, report, false))],
+        ..hecate(name, product_ids, report, query, wake)
     }
 }
 
@@ -1343,13 +1354,17 @@ pub fn nordic_request(kind: u8, last: u8) -> Vec<u8> {
 
 /// The base-info reply of the Nordic framing: the level at byte 6, or at 11 when bytes 6-7 are 15 19.
 /// An answer doesn't have to sum to 0xA1 (41 00 8c 01 00 00 1d .. at 29 %, HaloBattery PR #613; the
-/// maker's hub never checks it), and byte 3 is 1 or 3.
+/// maker's hub never checks it), and byte 3 is 1 or 3. The charge state is at 5, or at 10 in the second
+/// form: 1 and 3 charging, 2 full (darmoshark.cc, Keychron Launcher); anything else isn't one.
 pub fn nordic_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     if f.len() < 64 || (f[0] & 0x3f) != 0x01 || (f[3] != 0x01 && f[3] != 0x03) {
         return None;
     }
-    let level = if f[6] == 0x15 && f[7] == 0x19 { f[11] } else { f[6] };
-    (1..=100).contains(&level).then(|| Part::level(level))
+    let (level, state) = if f[6] == 0x15 && f[7] == 0x19 { (f[11], f[10]) } else { (f[6], f[5]) };
+    if !(1..=100).contains(&level) {
+        return None;
+    }
+    Some(if state <= 3 { Part::new(level, state == 1 || state == 3) } else { Part::level(level) })
 }
 
 /// SteelSeries Aerox 3 Wireless Gen 2 (rivalcfg branch device_aerox3_wireless_gen2): the reply to
@@ -1740,6 +1755,14 @@ pub fn vgn_king() -> Step {
             Some(Part::level(f[17]))
         }
     })
+}
+
+/// table.js `PULSAR_FUSION2_STEPS`: register 81 the level (FF = the dongle has no mouse), 83 charging.
+pub fn pulsar_fusion2_steps() -> Vec<Step> {
+    vec![
+        pulsar_fusion2(0x81, |v| if v == 0xff { Some(OFFLINE) } else { (1..=100).contains(&v).then(|| Part::level(v)) }),
+        pulsar_fusion2(0x83, |v| Some(Part::charging(v == 1))).optional(),
+    ]
 }
 
 /// Pulsar's Sonix "Fusion2" dongles and mice (pulsar-mouse-linux): feature report 0, register
@@ -2202,7 +2225,7 @@ mod tests {
             assert_eq!(find(pid).name, "HECATE G5 Max (cable)");
         }
         assert_eq!(request(&find(0xa23f).steps[0])[0], 0xd0);
-        assert_eq!(hecate_battery(&[0xd0, 0x35, 0xbb, 0x0a, 0x00, 0x01, 101, 0], 0xd0), None, "101 % 101 is no level");
+        assert_eq!(hecate_battery(&[0xd0, 0x35, 0xbb, 0x0a, 0x00, 0x01, 101, 0], 0xd0, true), None, "101 % 101 is no level");
     }
 
     // test/recheck-1201.test.js 'Keychron Nape Pro: the receiver slot holds the pid little-endian (0440)'
@@ -2338,8 +2361,10 @@ mod tests {
         reply[3] = 0x01;
         reply[6] = 63;
         reply[63] = 0xa1u8.wrapping_sub(reply[..63].iter().fold(0u8, |a, b| a.wrapping_add(*b)));
-        assert_eq!(nordic_battery(&reply, 0x073c, &none()), Some(Part::level(63)));
+        assert_eq!(nordic_battery(&reply, 0x073c, &none()), Some(Part::new(63, false)));
         reply[63] = reply[63].wrapping_add(1);
+        assert_eq!(nordic_battery(&reply, 0x073c, &none()), Some(Part::new(63, false)));
+        reply[5] = 0x32; // no charge state
         assert_eq!(nordic_battery(&reply, 0x073c, &none()), Some(Part::level(63)));
         // the level at 11 when bytes 6-7 are 15 19
         let mut b = vec![0u8; 64];
@@ -2349,7 +2374,7 @@ mod tests {
         b[7] = 0x19;
         b[11] = 72;
         b[63] = 0xa1u8.wrapping_sub(b[..63].iter().fold(0u8, |a, x| a.wrapping_add(*x)));
-        assert_eq!(nordic_battery(&b, 0x0728, &none()), Some(Part::level(72)));
+        assert_eq!(nordic_battery(&b, 0x0728, &none()), Some(Part::new(72, false)));
         assert_eq!(nordic_battery(&b[..63], 0x0728, &none()), None, "short");
         assert_eq!(nordic_request(0x41, 0xde)[1..5], [0x41, 0x00, 0x81, 0x01]);
     }

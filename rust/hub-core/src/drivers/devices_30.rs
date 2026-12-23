@@ -8,7 +8,7 @@ use std::ffi::{CStr, CString};
 use super::table::helpers::pad;
 use super::table::{self, Entry};
 use super::tabled::{self, HidPort};
-use super::{akko, audeze, barracuda_x, controllers, detect, hyperx_instant_pair, lightspeed, logitech_g435};
+use super::{akko, atk_holtek, audeze, barracuda_x, controllers, detect, gearhub, hyperx_instant_pair, kysona, lightspeed, logitech_g435, mchose_mouse, rapoo, rawm};
 use crate::cable::family_of;
 use crate::device::{test_device, Channel};
 use crate::unconfirmed::is_unconfirmed;
@@ -100,6 +100,64 @@ impl<F: Fn(&[u8]) -> Vec<Vec<u8>>> barracuda_x::Io for Fake<F> {
         Ok(self.take(timeout_ms))
     }
     fn sleep(&mut self, _ms: u64) {}
+}
+
+impl<F: Fn(&[u8]) -> Vec<Vec<u8>>> kysona::HidIo for Fake<F> {
+    fn acquire(&mut self, _path: &CStr) -> Res<()> {
+        Ok(())
+    }
+    fn read(&mut self, _path: &CStr, timeout_ms: i32) -> Res<Vec<u8>> {
+        Ok(self.take(timeout_ms))
+    }
+    fn read_queued(&mut self, _path: &CStr) -> Res<Vec<Vec<u8>>> {
+        Ok(self.queue.drain(..).collect())
+    }
+    fn write(&mut self, _path: &CStr, bytes: &[u8]) -> Res<usize> {
+        self.wrote(bytes)
+    }
+    fn write_keeping_handle(&mut self, _path: &CStr, bytes: &[u8]) -> Res<usize> {
+        self.wrote(bytes)
+    }
+    fn send_output_report(&mut self, _path: &CStr, bytes: &[u8]) -> Res<()> {
+        self.wrote(bytes).map(|_| ())
+    }
+    fn get_feature_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>> {
+        HidPort::get_feature_report(self, path, report_id, length)
+    }
+    fn send_feature_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()> {
+        HidPort::send_feature_report(self, path, bytes)
+    }
+}
+
+impl<F: Fn(&[u8]) -> Vec<Vec<u8>>> rawm::Io for Fake<F> {
+    fn acquire(&mut self, _path: &CStr) -> Res<()> {
+        Ok(())
+    }
+    fn read_queued(&mut self, _path: &CStr) -> Res<Vec<Vec<u8>>> {
+        Ok(self.queue.drain(..).collect())
+    }
+    fn write(&mut self, _path: &CStr, bytes: &[u8]) -> Res<()> {
+        self.wrote(bytes).map(|_| ())
+    }
+    fn read(&mut self, _path: &CStr, timeout_ms: i32) -> Res<Vec<u8>> {
+        Ok(self.take(timeout_ms))
+    }
+}
+
+/// ATK's Holtek receivers answer a feature report with an input report.
+impl<F: Fn(&[u8]) -> Vec<Vec<u8>>> atk_holtek::Io for Fake<F> {
+    fn acquire(&mut self, _path: &CStr) -> Res<()> {
+        Ok(())
+    }
+    fn read_queued(&mut self, _path: &CStr) -> Res<Vec<Vec<u8>>> {
+        Ok(self.queue.drain(..).collect())
+    }
+    fn send_feature_report(&mut self, _path: &CStr, bytes: &[u8]) -> Res<()> {
+        self.wrote(bytes).map(|_| ())
+    }
+    fn read(&mut self, _path: &CStr, timeout_ms: i32) -> Res<Vec<u8>> {
+        Ok(self.take(timeout_ms))
+    }
 }
 
 /// A collection: usage page, usage, interface.
@@ -731,6 +789,279 @@ fn a_cable_joins_the_card_of_its_receiver_and_every_new_id_is_asked_about() {
         assert_eq!((x.cable, y.cable), (Some(false), Some(true)));
     }
     for id in ["1b1c:2b2a", "1b1c:2b1b", "0b05:1dbf", "413c:a515", "20bc:5073", "2dc8:2069"] {
+        assert!(asked_about(id), "{id}");
+    }
+}
+
+// ---- test/devices-30c.test.js: mice and keyboards (upgrade-electron a0ac74d) ----
+
+fn silent(kind: &str) -> Res<Reading> {
+    Err(format!("{kind} is not answering"))
+}
+
+#[test]
+fn compx_frame_mice_of_pulsar_g_wolves_dareu_hator_hecate_hitscan_endorfy_and_endgame_gear() {
+    let reply = |q: &[u8]| match q[1] {
+        0x04 => vec![pad(&[8, 4, 0, 0, 0, 2, 50, 1, 0x0f, 0x17], 17)],
+        0x03 => vec![pad(&[8, 3, 0, 0, 0, 1, 1], 17)],
+        _ => vec![],
+    };
+    for (vid, pid) in [(0x33e4, 0x3619), (0x260d, 0x1154), (0x379a, 0x3308), (0x35bb, 0xd018), (0x3770, 0x0200), (0x3299, 0x00a7)] {
+        let d = device(vid, pid, &[(0xff02, 2, 1)]);
+        assert_eq!(detect(&d).map(|x| x.id()), Some("kysona"), "{vid:04x}:{pid:04x}");
+        let r = kysona::read_battery(&mut Fake::new(reply), &d).unwrap();
+        assert_eq!((r.capacity, r.charging), (50, Some(true)), "{vid:04x}:{pid:04x}");
+    }
+    // Pulsar's level comes from the voltage (pulsarLevel), as its own page shows it
+    let r = kysona::read_battery(&mut Fake::new(reply), &device(0x3710, 0x5502, &[(0xff02, 2, 1)])).unwrap();
+    assert_eq!((r.capacity, r.charging), (48, Some(true)));
+    assert!(detect(&device(0x3710, 0x5601, &[(0xff05, 1, 1)])).is_none(), "only on its collection");
+}
+
+#[test]
+fn ninjutso_sora_v2_and_sprime_pm1_0_is_full_a_sleeping_mouse_is_no_reading() {
+    let page = (0xffa0, 1, 1);
+    let reply = |level: u8, charging: u8, online: u8| move |_: &[u8]| vec![pad(&[5, 0x15, 0, 0, 1, 0, 0, 4, 0, level, charging, 0, online], 32)];
+    assert_eq!(read(0x1915, 0xae1c, page, reply(64, 0, 1)), ok(64, false));
+    assert_eq!(read(0x1915, 0xad8c, page, reply(0, 0, 1)), ok(100, false));
+    assert_eq!(read(0x1915, 0xae11, page, reply(64, 1, 0)), ok(64, true));
+    assert_eq!(read(0x1915, 0xae1c, page, |q| vec![q.to_vec()]), silent("mouse"));
+    assert_eq!(family(0x1915, 0xae11, "tabled").key, family(0x1915, 0xae1c, "tabled").key);
+}
+
+#[test]
+fn finalmouse_starlight_x_battery_charging_and_link_frames_on_report_2() {
+    let answer = |frames: &'static [&'static [u8]]| move |q: &[u8]| if q[2] == 0xe0 { frames.iter().map(|f| f.to_vec()).collect() } else { vec![] };
+    assert_eq!(read(0x361d, 0x0300, (0xff00, 1, 1), answer(&[&[2, 3, 0x25, 1, 1], &[2, 5, 0x26, 3, 72, 0x74, 0x0e]])), ok(72, true));
+    assert_eq!(read(0x361d, 0x0301, (0xff00, 1, 1), answer(&[&[2, 3, 0x24, 1, 0]])), off("mouse"));
+}
+
+#[test]
+fn scyrox_395a_level_charging_and_a_mouse_that_is_not_connected() {
+    let page = (0xff00, 2, 1);
+    let f = |level: u8, charging: u8, linked: u8| move |_: &[u8]| vec![bytes(&[8, 0x2e, 0, 0, level, charging, linked])];
+    let (reading, sent) = setup(0x395a, 0x0004, page, f(77, 0, 1));
+    assert_eq!(reading, ok(77, false));
+    assert_eq!((sent[0].len(), sent[0][63]), (64, 0x36));
+    assert_eq!(read(0x395a, 0x0016, page, f(77, 0, 0)), off("mouse"));
+    assert_eq!(read(0x395a, 0x0004, page, |q| vec![q.to_vec()]), silent("mouse"), "the question read back");
+    assert_eq!(family(0x395a, 0x0003, "tabled").cable, Some(true));
+}
+
+#[test]
+fn pulsar_es_x2_v3_on_its_cable_the_chosen_x_and_vaxee_on_its_cable() {
+    let vaxee = |q: &[u8]| vec![bytes(&[0x0e, 0xa5, q[2], 1, 1, if q[2] == 0x0b { 13 } else { 1 }])];
+    for (vid, pid) in [(0x3710, 0x5602), (0x3710, 0x9604), (0x3057, 0x1004)] {
+        assert_eq!(read(vid, pid, (0xff05, 1, 1), vaxee), ok(65, true), "{pid:04x}");
+    }
+    assert_eq!(family(0x3057, 0x1010, "tabled").key, family(0x3057, 0x1001, "tabled").key);
+    let fusion = |q: &[u8]| vec![pad(&[0, 1, 8, q[3], 1, 0, 0, if q[3] == 0x81 { 88 } else { 1 }], 65)];
+    assert_eq!(read(0x3710, 0x3402, (0xffff, 1, 1), fusion), ok(88, true));
+    assert_eq!(read(0x3710, 0x5405, (1, 0, 1), |_| vec![bytes(&[0xa7]), bytes(&[0xb4, 61])]), ok(61, false));
+    assert_eq!(read(0x3710, 0x5405, (1, 0, 1), |_| vec![bytes(&[0xa3])]), off("mouse"));
+}
+
+#[test]
+fn g_wolves_old_protocol_on_receiver_and_cable_asleep_the_fenrirs_two_frames_and_hitscan() {
+    let page = (0xffff, 1, 1);
+    let old = |q: &[u8]| vec![pad(&[0xa1, 2, 0x8f, q[4], 0, 72], 65)];
+    assert_eq!(read(0x33e4, 0x5807, page, old), ok(72, false));
+    assert_eq!(read(0x33e4, 0x5808, page, old), ok(72, false));
+    assert_eq!(read(0x33e4, 0x7913, page, |_| vec![pad(&[0xa0, 2, 0x8f], 65)]), off("mouse"));
+    let newer = |q: &[u8]| if q[6] == 0x83 { vec![pad(&[0xa1, 0, 2, 2, 0, 0x83, 1, 89], 65)] } else { vec![] };
+    assert_eq!(read(0x33e4, 0x3517, page, newer), ok(89, true));
+    assert_eq!(read(0x3770, 0x0300, page, newer), ok(89, true));
+}
+
+#[test]
+fn darmoshark_8k_waizowl_triaina_and_keychron_4k_share_the_nordic_frame() {
+    let page = (0xff0a, 1, 1);
+    let says = |b: &'static [u8]| move |_: &[u8]| vec![bytes(b)];
+    assert_eq!(read(0x1915, 0x0801, page, |_| vec![frame("01 00 99 01 01 06 15 19 08 08 00 48")]), ok(72, false));
+    assert_eq!(read(0x1915, 0x0801, page, |_| vec![frame("01 00 87 03 00")]), off("mouse"));
+    assert_eq!(read(0x1915, 0x0734, page, says(&[0x41, 0, 0x8c, 1, 0, 3, 55])), ok(55, true));
+    assert_eq!(read(0x1915, 0x0735, page, says(&[1, 0, 0x8c, 1, 0, 2, 100])), ok(100, false));
+    for pid in [0x0735, 0x0808, 0x073c] {
+        assert_eq!(family(0x1915, pid, "tabled").key, family(0x1915, 0x0723, "tabled").key);
+    }
+    let triaina = |awake: u8| move |_: &[u8]| vec![bytes(&[1, 0, 0x99, 1, awake, 0, 0x15, 0x19, 0, 0, 0, 61])];
+    assert_eq!(read(0x1915, 0x3301, page, triaina(1)), level(61));
+    assert_eq!(read(0x1915, 0x3301, page, triaina(0)), off("mouse"));
+    assert_eq!(read(0x1915, 0x3302, page, triaina(1)), ok(61, true));
+    assert_eq!(read(0x3434, 0xd038, page, says(&[0x41, 0, 0x8c, 1, 0, 1, 80])), ok(80, true));
+    // the OGM's cable says 100 whatever the level is: charging, and the card keeps its last level
+    assert_eq!(read(0x1915, 0x0726, page, says(&[1, 0, 0x8c, 1, 0, 1, 100])), Err("waiting for device to report".into()));
+    assert_eq!(family(0x1915, 0x0726, "tabled").cable, Some(true));
+}
+
+#[test]
+fn aula_mice_sc580se_zowie_ec_cw_hecate_g5m_pro_inzone_mouse_a_kone_pro_air_and_mi_mouse_4_pro() {
+    let mut aula = bytes(&[0x0b, 0x81]);
+    aula[17] = 1;
+    aula[18] = 64;
+    assert_eq!(read(0x38a6, 0x28f9, (0xffa8, 2, 1), |_| vec![aula.clone()]), ok(64, true));
+    let se = |_: &[u8]| vec![pad(&hx("0C 01 20 00 01 01 10 00 4D 30 35 37 70 01 00 25 56 02 4C 00 FF 01"), 33)];
+    assert_eq!(read(0x248d, 0x5b5f, (0xff00, 1, 1), se), ok(76, false));
+    let zowie = |_: &[u8]| vec![frame("D0 0F 55 EC")];
+    assert_eq!(read(0x04a5, 0x8006, (0xff01, 1, 1), zowie), Ok(Reading::level(85).with_voltage(4048)));
+    assert_eq!(read(0x04a5, 0x8005, (0x00ff, 1, 1), zowie), Ok(Reading::new(85, true).with_voltage(4048)));
+    assert_eq!(read(0x04a5, 0x8006, (0xff01, 1, 1), |_| vec![frame("00 00 00 EC")]), off("mouse"));
+    let g5m = |level: u8, state: u8| {
+        move |_: &[u8]| {
+            let mut f = bytes(&[0xa1, 2]);
+            f[26..34].copy_from_slice(&[2, 0x25, 1, level, 2, 0x26, 1, state]);
+            vec![f]
+        }
+    };
+    assert_eq!(read(0x35bb, 0xd3f9, (0xffa0, 2, 1), g5m(60, 1)), ok(60, true));
+    assert!(read(0x35bb, 0xd3f9, (0xffa0, 2, 1), g5m(0xbc, 1)).is_err());
+    let inzone = |q: &[u8]| vec![bytes(&[0xa0, q[2], 1, 1, if q[2] == 4 { 2 } else { 1 }])];
+    assert_eq!(read(0x054c, 0x0faf, (0xff90, 0xff00, 1), inzone), ok(65, true));
+    assert_eq!(read(0x1e7d, 0x2c8e, (0xff00, 1, 1), |_| vec![frame("90 0A 04 00 00 32 00 00 E4 0A 36")]), ok(54, false));
+    assert_eq!(read(0x1e7d, 0x2c8e, (0xff00, 1, 1), |_| vec![frame("90 0A 03")]), off("mouse"));
+    assert_eq!(read(0x2717, 0x50fc, (0xff03, 0, 1), |_| vec![frame("16 02 01 2A")]), level(42));
+}
+
+#[test]
+fn mice_that_only_send_mchose_g3_and_rapoo_nothing_yet_means_waiting_not_a_fault() {
+    let hears = |vendor_id, product_id, product: &str, channel: Coll, stream: &[&[u8]]| {
+        let mut d = device(vendor_id, product_id, &[channel]);
+        d.product = product.into();
+        assert_eq!(detect(&d).map(|x| x.id()), Some("tabled"));
+        let mut port = Fake::new(|_: &[u8]| vec![]);
+        port.queue.extend(stream.iter().map(|f| f.to_vec()));
+        let reading = tabled::read_battery(&mut port, &d);
+        assert!(port.sent.is_empty());
+        reading
+    };
+    let g3 = |stream: &[&[u8]]| hears(0x258a, 0x0138, "Wireless Mouse", (0xff02, 2, 1), stream);
+    assert_eq!(g3(&[&[9, 0x0a, 3, 1], &[9, 0x0a, 5, 80], &[9, 0x0a, 5, 79]]), ok(79, false), "the newest");
+    assert_eq!(g3(&[&[9, 0x0a, 2, 0]]), off("mouse"));
+    assert_eq!(g3(&[]), Err(tabled::WAITING.into()));
+    assert!(table::find(&test_device(0x258a, 0x0138, "Gaming MS", &[])).is_none());
+    let mut se = pad(&[8, 0, 0, 0, 0, 0, 0, 2, 44], 32);
+    se[18] = 0x80;
+    assert_eq!(hears(0x24ae, 0x1a11, "", (0xff00, 0x0f, 1), &[&se]), ok(44, true));
+    assert_eq!(read(0x24ae, 0x1472, (0xff1c, 0x92, 1), |_| vec![bytes(&[4, 0, 0, 0xad, 6, 0, 0, 0, 66, 1])]), ok(66, true));
+    // Rapoo's own driver reads the rest
+    for (pid, usage) in [(0x185a, 2), (0x1874, 0x0e), (0x1464, 2)] {
+        assert_eq!(detect(&device(0x24ae, pid, &[(0xff00, usage, 1)])).map(|x| x.id()), Some("rapoo"), "{pid:04x}");
+    }
+    assert!(detect(&device(0x24ae, 0x1464, &[(0xff00, 0x0e, 1)])).is_none(), "a VT mouse isn't heard on the control collection");
+    assert_eq!(rapoo::parse_status(&[0xbb, 0xb0, 1, 0x40, 6, 1, 0x58]).map(|r| r.capacity), Some(88));
+    let vt = [7, 0x20, 3, 0x20, 3, 0x20, 3, 1, 25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80];
+    assert_eq!(rapoo::parse_status(&vt), Some(Reading::new(25, false)));
+}
+
+#[test]
+fn atk_holtek_vgn_and_mchose_mice_on_their_cable() {
+    let holtek = |pid: u16| {
+        let d = device(0x373b, pid, &[(0xff10, 1, 1)]);
+        assert_eq!(detect(&d).map(|x| x.id()), Some("atkHoltek"));
+        atk_holtek::read(&mut Fake::new(|_: &[u8]| vec![vec![0x82, 1, 1, 1, 1, 1, 1, 0, 0x80 | 45, 0]]), &d)
+    };
+    assert_eq!(holtek(0x10d8), ok(45, true), "no link byte on a cable");
+    assert_eq!(holtek(0x1178), off("mouse"));
+    let wire = family(0x373b, 0x10ec, "atkHoltek");
+    assert_eq!((wire.key, wire.cable), (family(0x373b, 0x10f0, "atkHoltek").key, Some(true)));
+    assert_eq!(read(0x391d, 0x1015, (0xffff, 2, 1), |_| vec![pad(&[0, 0, 71], 65)]), ok(71, true));
+    assert_eq!(family(0x391d, 0x1015, "tabled").key, family(0x391d, 0x1a04, "gearhub").key);
+    let d = device(0x3837, 0x4018, &[(0xff01, 1, 1)]);
+    assert_eq!(detect(&d).map(|x| x.id()), Some("mchose-mouse"));
+    let mut reply = vec![0x11, 0x06 ^ 0xff];
+    reply.extend([0, 0, 0, 0, 0, 0, 0, 0, 0, 58, 1, 0, 0].map(|b: u8| b ^ 0xff));
+    assert_eq!(mchose_mouse::read_battery(&mut Fake::new(|_: &[u8]| vec![reply.clone()]), &d), ok(58, true));
+    assert!(table::find(&test_device(0x3837, 0x403c, "", &[])).is_some());
+    for pid in [0x1008, 0x4012, 0x4013] {
+        assert_eq!(detect(&device(0x3837, pid, &[(0xff01, 0x10, 1)])).map(|x| x.id()), Some("yjx"), "{pid:04x}");
+        assert_eq!(family(0x3837, pid, "yjx").key, "yjx:3837");
+    }
+    assert_eq!(detect(&device(0x04a5, 0x8008, &[(0xff03, 1, 1), (0xff04, 1, 1)])).map(|x| x.id()), Some("zowie"));
+}
+
+#[test]
+fn rawm_the_8k_receiver_and_a_mouse_on_its_cable_without_the_channel_byte() {
+    let text = |json: &str| {
+        let mut b = vec![0xff, 0xff, 0xff, 0xff, 0x02, json.len() as u8 + 3];
+        b.extend(json.as_bytes());
+        b.push(0);
+        b
+    };
+    let report = |b: Vec<u8>, channel: bool| {
+        let mut out = if channel { vec![0xc0] } else { vec![] };
+        out.push(0x80 | b.len() as u8);
+        out.extend(b);
+        pad(&out, 64)
+    };
+    let rx = |pid| device(0x1915, pid, &[(0xff00, 1, 1)]);
+    assert_eq!(detect(&rx(0x234a)).map(|x| x.id()), Some("rawm"));
+    // the device sends only while the PC keeps writing: here the answer comes with the first keep-alive
+    let mut wired = Fake::new(|q: &[u8]| if q[2] == 0x0e { vec![report(text(r#"{"battery":92,"chr":1}"#), false)] } else { vec![] });
+    assert_eq!(rawm::read_with(&mut wired, &rx(0x234a), || 0), ok(92, true));
+    assert_eq!(wired.sent[1][..5], [0x00, 0x84, 0x0e, 0x04, 0x00]);
+    let mut receiver = Fake::new(|q: &[u8]| {
+        if q[1] == 0xc0 {
+            if q[3] & 0x0f == 1 { vec![report(text(r#"{"battery":80,"chr":0}"#), true)] } else { vec![] }
+        } else if q[2] & 0x0f == 1 {
+            vec![report(text(r#"{"n":"r"}"#), false)]
+        } else {
+            vec![]
+        }
+    });
+    assert_eq!(rawm::read_with(&mut receiver, &rx(0x2346), || 0), ok(80, false));
+    let (wire, air) = (family(0x1915, 0x234a, "rawm"), family(0x1915, 0x2346, "rawm"));
+    assert_eq!((&wire.key, wire.cable, air.cable), (&air.key, Some(true), Some(false)));
+}
+
+#[test]
+fn keyboards_aula_and_ajazz_on_sonix_receivers_and_cable_era75_dareu_cherry_and_the_monsgeek_m5w() {
+    let info = |q: &[u8]| {
+        if q[1] != 0xaa {
+            return vec![];
+        }
+        let mut f = bytes(&[0x55, 0x10, q[3], q[4], q[5]]);
+        f[25] = 63;
+        f[26] = 2;
+        vec![f]
+    };
+    let ff68 = (0xff68, 0x61, 1);
+    let (reading, sent) = setup(0x0c45, 0xfefe, ff68, info);
+    assert_eq!(reading, ok(63, true));
+    assert!(sent.iter().all(|q| q[1] == 0xaa), "never asked 20 01 on FF68");
+    for (vid, pid) in [(0x0c45, 0xfefc), (0x0c45, 0xfefa), (0x38a6, 0x2768)] {
+        assert_eq!(read(vid, pid, ff68, info), ok(63, true), "{pid:04x}");
+    }
+    assert_eq!(family(0x38a6, 0x2768, "tabled").key, family(0x0c45, 0xfefc, "tabled").key);
+    let era = |q: &[u8]| if q[1] == 0x11 { vec![pad(&[0x11, 0x16, 0, 0, 0, 1, 0, 0, 90, 1], 32)] } else { vec![] };
+    assert_eq!(read(0x6d66, 0x0784, (0xff60, 0x61, 1), era), ok(90, true));
+    let tg = |slot: u8| move |q: &[u8]| if q[1] == slot { vec![pad(&[q[0], 2, 4, 7, 0x80, 0, 0, 1, 55, 100], 65)] } else { vec![] };
+    assert_eq!(read(0x260d, 0x0210, (0x0c, 1, 1), tg(0x10)), ok(55, true));
+    assert_eq!(read(0x260d, 0x0046, (0x0c, 1, 1), tg(0x00)), ok(55, true));
+    let m5w = [0x00, 0x34, 0x34, 0x00, 0x01, 0x01, 0x01, 0x00];
+    assert_eq!(gearhub::parse_reply(&m5w, gearhub::Kind::Keyboard), Some(gearhub::Reply::Level(Reading::level(52))));
+    assert_eq!(gearhub::parse_reply(&m5w, gearhub::Kind::Mouse), Some(gearhub::Reply::Offline));
+    assert_eq!(gearhub::kind_of(&test_device(0x374a, 0xa272, "2.4G Dongle", &[])), gearhub::Kind::Keyboard);
+    let mut cherry = device(0x046a, 0x01b7, &[(0xff1c, 0x92, 1)]);
+    cherry.product = "CHERRY Wireless Keyboard".into();
+    let reading = akko::read_with(&cherry, 0, |request, _| {
+        if request[1] != 0x72 {
+            return Err(super::exchange::TIMEOUT.into());
+        }
+        Ok(akko::parse_reply(&bytes(&[4, 0, 0, 0x1a, 3, 0, 0, 0, 81, 0])).unwrap())
+    });
+    assert_eq!(reading, ok(81, false));
+}
+
+#[test]
+fn hecate_g3_max_dock_a_0_link_byte_with_a_level_is_a_reading_on_the_g5_max_it_is_off() {
+    let f = frame("D0 35 BB 0A 00 00 49 00");
+    assert_eq!(parsed(0x35bb, 0xa22b, &f), Some(table::Part::new(73, false)));
+    assert_eq!(parsed(0x35bb, 0xa00b, &f), Some(table::Part::Offline));
+}
+
+#[test]
+fn the_mice_and_keyboards_are_on_the_not_confirmed_list() {
+    for id in ["3710:5502", "24ae:1464", "1915:2346", "38a6:28f9", "379a:3334", "0c45:fefa", "3837:4018", "260d:1074"] {
         assert!(asked_about(id), "{id}");
     }
 }

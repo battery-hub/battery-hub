@@ -214,7 +214,7 @@ mod tests {
         let ids: Vec<u16> = vec![0, 1, 2, 3, 0x5b49, 0x5b4a, 0xffff];
         frames(&heads, |f| {
             let _ = akko::parse_reply(f);
-            let _ = atk_holtek::parse_reply(f);
+            let _ = atk_holtek::parse_reply(f, false);
             let _ = bloody::parse_status(f);
             let _ = bytech::parse_reply(f);
             let _ = bytech_8k::parse_frame(f);
@@ -304,7 +304,7 @@ mod tests {
     fn waiting_issues_12_13_darmoshark_mad_g_atk_8k_rapoo_187b_g_pro_2() {
         use crate::device::test_device;
         let id = |d: &LogicalDevice| detect(d).map(|x| x.id());
-        assert_eq!(table::find(&test_device(0x1915, 0x0725, "", &[])).unwrap().name, "Waizowl OGM 8K");
+        assert_eq!(table::find(&test_device(0x1915, 0x0725, "", &[])).unwrap().name, "Darmoshark receiver");
         assert_eq!(id(&test_device(0x373b, 0x100f, "", &[(0xff10, 0x01)])), Some("atkHoltek"));
         assert_eq!(id(&test_device(0x373b, 0x1010, "", &[(0xff10, 0x01)])), Some("atkHoltek"));
         assert!(lightspeed::SINGLE_RECEIVER_PIDS.contains(&0xc543));

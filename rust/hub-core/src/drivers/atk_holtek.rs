@@ -22,6 +22,9 @@ const ATK: u16 = 0x373b;
 /// read 2026-12-13) lists them as "MAD G Dongle" on ff10:0001 and reads them with this 0x82 request:
 /// battery byte 8 (0x80 charging), link byte 9. Not confirmed on hardware. (upgrade-electron 5b32f6e)
 const PRODUCTS: [u16; 5] = [0x10f0, 0x10f1, 0x1178, 0x100f, 0x1010];
+/// ATK X1, U2 Pro and A9 Pro (Holtek) on their cable, from ATK HUB 3.2.37, which looks at the link byte on
+/// dongles only. Not confirmed on hardware. (upgrade-electron a0ac74d)
+const CABLES: [u16; 3] = [0x10d8, 0x10ec, 0x112d];
 const PAGE: u16 = 0xff10;
 const GET_CONFIG: u8 = 0x82;
 const REPLY_MS: u64 = 1500;
@@ -43,23 +46,23 @@ pub enum Reply {
 }
 
 /// A reading, `Offline` when the mouse isn't there, or `None` for any other frame.
-pub fn parse_reply(f: &[u8]) -> Option<Reply> {
+pub fn parse_reply(f: &[u8], on_cable: bool) -> Option<Reply> {
     if f.len() < 9 || f[0] != GET_CONFIG {
         return None;
     }
     // byte 9: link status; ATK's hub counts the mouse offline when it is 0
-    if f.len() >= 10 && f[9] == 0 {
+    if !on_cable && f.len() >= 10 && f[9] == 0 {
         return Some(Reply::Offline);
     }
     let level = f[8] & 0x7f;
     if level == 0 || level > 100 {
-        return Some(Reply::Offline);
+        return (!on_cable).then_some(Reply::Offline);
     }
     Some(Reply::Level(Reading::new(level, f[8] >= 0x80)))
 }
 
 /// The session.js calls a read makes, so the tests can play the receiver.
-trait Io {
+pub(super) trait Io {
     fn acquire(&mut self, path: &CStr) -> Res<()>;
     fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>>;
     fn send_feature_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()>;
@@ -83,7 +86,7 @@ impl Io for Hid {
 
 /// Drop stale reports, send get-config as a feature report, and wait up to 1.5 s for the input
 /// report that answers it.
-fn read(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
+pub(super) fn read(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
     let channel = channel_of(d).ok_or_else(|| "no command channel".to_string())?;
     let path = channel.path.as_c_str();
     io.acquire(path)?;
@@ -91,7 +94,7 @@ fn read(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
     io.send_feature_report(path, &REQUEST)?;
     let deadline = Instant::now() + Duration::from_millis(REPLY_MS);
     while Instant::now() < deadline {
-        match parse_reply(&io.read(path, READ_SLICE_MS)?) {
+        match parse_reply(&io.read(path, READ_SLICE_MS)?, CABLES.contains(&d.product_id)) {
             Some(Reply::Offline) => return Err("mouse is off".into()),
             Some(Reply::Level(reading)) => return Ok(reading),
             None => {}
@@ -106,7 +109,7 @@ impl Driver for AtkHoltek {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        d.vendor_id == ATK && PRODUCTS.contains(&d.product_id) && channel_of(d).is_some()
+        d.vendor_id == ATK && (PRODUCTS.contains(&d.product_id) || CABLES.contains(&d.product_id)) && channel_of(d).is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
@@ -131,11 +134,11 @@ mod tests {
     #[test]
     fn atk_holtek_receivers_answer_get_config_82_with_level_and_charging_at_byte_8() {
         assert_eq!(REQUEST, [0x00, 0x82, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 83, 1]), level(83, false));
-        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 0x80 | 50, 1]), level(50, true));
-        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 0, 0]), Some(Reply::Offline));
-        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 83, 0]), Some(Reply::Offline), "link status 0: the mouse is not linked");
-        assert_eq!(parse_reply(&[0x07, 0xa1, 1, 0, 3, 2, 0, 0x1f, 0, 0x65]), None);
+        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 83, 1], false), level(83, false));
+        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 0x80 | 50, 1], false), level(50, true));
+        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 0, 0], false), Some(Reply::Offline));
+        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 83, 0], false), Some(Reply::Offline), "link status 0: the mouse is not linked");
+        assert_eq!(parse_reply(&[0x07, 0xa1, 1, 0, 3, 2, 0, 0x1f, 0, 0x65], false), None);
         let nano = test_device(0x373b, 0x1178, "", &[(0xff10, 1), (1, 2), (1, 6), (0xff00, 1), (0x0c, 1), (0xff11, 1)]);
         assert_eq!(detect(&nano).map(|d| d.id()), Some("atkHoltek"));
     }
@@ -143,13 +146,13 @@ mod tests {
     #[test]
     fn edge_frames() {
         // Without the link status byte, the level decides.
-        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 83]), level(83, false));
-        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 0x80]), Some(Reply::Offline)); // charging, level 0
-        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 0x80 | 100, 1]), level(100, true));
-        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 101, 1]), Some(Reply::Offline));
-        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 0xff, 1]), Some(Reply::Offline)); // 0x7f = 127
-        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0]), None);
-        assert_eq!(parse_reply(&[]), None);
+        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 83], false), level(83, false));
+        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 0x80], false), Some(Reply::Offline)); // charging, level 0
+        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 0x80 | 100, 1], false), level(100, true));
+        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 101, 1], false), Some(Reply::Offline));
+        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0, 0xff, 1], false), Some(Reply::Offline)); // 0x7f = 127
+        assert_eq!(parse_reply(&[0x82, 3, 1, 0, 0, 0, 0, 0], false), None);
+        assert_eq!(parse_reply(&[], false), None);
     }
 
     #[test]

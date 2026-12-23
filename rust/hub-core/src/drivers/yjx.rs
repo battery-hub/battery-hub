@@ -49,7 +49,10 @@ const VGN_ON_MCHOSE: (u16, u16) = (0x3837, 0x4042);
 /// mchose_g3.rs and MyFinder mchose_g3v2.py send the same 55 30 and 55 ED). M HUB itself was not
 /// reachable to re-read.
 const MCHOSE: u16 = 0x3837;
-const MCHOSE_G3V2: [u16; 2] = [0x4245, 0x418c];
+/// A7e / A7e Pro: receiver 1008, cables 4012 and 4013 (gmouse asks 55 ED on the receiver only). Not
+/// confirmed. (upgrade-electron a0ac74d)
+const MCHOSE_G3V2: [u16; 3] = [0x4245, 0x418c, 0x1008];
+const MCHOSE_A7E_CABLES: [u16; 2] = [0x4012, 0x4013];
 const PAGE: u16 = 0xff01;
 const USAGE: u16 = 0x10;
 /// Report id 0 and the 64-byte report.
@@ -233,7 +236,8 @@ impl Driver for Yjx {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        (VENDORS.contains(&d.vendor_id) || is_g3a(d) || is_g3v2(d) || is_vgn_yjx(d)) && channel_of(d).is_some()
+        let a7e_cable = d.vendor_id == MCHOSE && MCHOSE_A7E_CABLES.contains(&d.product_id);
+        (VENDORS.contains(&d.vendor_id) || is_g3a(d) || is_g3v2(d) || is_vgn_yjx(d) || a7e_cable) && channel_of(d).is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {

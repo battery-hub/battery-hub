@@ -6,6 +6,7 @@
 //! - `mod.rs` (this file): the data model shared by everything below, `find`, `devices()`.
 //! - `helpers.rs`: table.js lines 1-470 (OFFLINE, evisionPower, hidppVoltageStep, bragiStep, ...).
 //!   Its top has the guide for writing entries.
+//! - `table_more.rs`: table-more.js, the last entries of `DEVICES`.
 //! - `devices1.rs` .. `devices4.rs`: the `DEVICES` entries, in table.js order, split in four
 //!   consecutive runs. `devices()` concatenates them in that order; order matters because
 //!   `find` returns the first match (entries with a `product` pattern come before same-id ones).
@@ -30,6 +31,7 @@ mod devices1;
 mod devices2;
 mod devices3;
 mod devices4;
+mod table_more;
 
 /// What the JS parse returned: `{ offline: true }`, or fields to merge (`{}` = `Fields::default()`),
 /// or `Fail` for a parse that threw: the answer is understood and the read fails with that message
@@ -209,6 +211,9 @@ pub enum Via {
     Feature,
     /// `via: 'feature-input'`: send the request as a feature report, then read input reports.
     FeatureInput,
+    /// `via: 'listen'`: ask nothing: the newest report the device sent by itself since the last read,
+    /// else one that comes within `timeout_ms`.
+    Listen,
 }
 
 pub struct Step {
@@ -300,6 +305,11 @@ impl Step {
     /// `{ noReply: true, wait, request, parse: () => null }`: a setup frame, nothing to read.
     pub fn no_reply(request: Vec<u8>, wait_ms: u64) -> Self {
         Step { request: Request::Bytes(request), no_reply: true, wait_ms: Some(wait_ms), ..Step::default() }
+    }
+
+    /// `{ via: 'listen', parse }`: a device that only sends its level by itself.
+    pub fn listen(parse: impl Fn(&[u8], u16, &Partial) -> Option<Part> + Send + Sync + 'static) -> Self {
+        Step { via: Via::Listen, parse: Box::new(parse), ..Step::default() }
     }
 
     /// Sets a fixed `request`.
@@ -439,6 +449,9 @@ pub struct Entry {
     pub steps: Vec<Step>,
     pub fallback_steps: Option<Vec<Step>>,
     pub fallback_on_refusal: bool,
+    /// `stepsOn`: (usage page, steps) for a collection the maker reads another way, in place of `steps`
+    /// and `fallback_steps`.
+    pub steps_on: Vec<(u16, Vec<Step>)>,
     pub wake: Option<Wake>,
 }
 
@@ -456,6 +469,7 @@ impl Default for Entry {
             steps: Vec::new(),
             fallback_steps: None,
             fallback_on_refusal: false,
+            steps_on: Vec::new(),
             wake: None,
         }
     }
@@ -480,6 +494,7 @@ static DEVICES: std::sync::LazyLock<Vec<Entry>> = std::sync::LazyLock::new(|| {
     all.extend(devices2::entries());
     all.extend(devices3::entries());
     all.extend(devices4::entries());
+    all.extend(table_more::entries());
     all
 });
 
@@ -531,7 +546,7 @@ mod tests {
         let one = |r: &Rule| {
             let usage = match r.usage {
                 UsageRule::Any => json!("any"),
-                UsageRule::Absent => json!("none"),
+                UsageRule::Absent | UsageRule::Is(0) => json!("none"),
                 UsageRule::Is(u) => json!(u),
             };
             json!({ "page": r.usage_page, "usage": usage, "interface": r.interface, "path": r.path.as_ref().map(Regex::as_str) })
@@ -553,6 +568,7 @@ mod tests {
                 Via::Exchange => "exchange",
                 Via::Feature => "feature",
                 Via::FeatureInput => "feature-input",
+                Via::Listen => "listen",
             };
             json!({
                 "via": via, "request": request, "noReply": s.no_reply, "reportId": s.report_id, "reportIds": s.report_ids, "length": s.length,
@@ -576,6 +592,7 @@ mod tests {
                 "product": e.product.as_ref().map(Regex::as_str), "wired": e.wired, "channel": e.channel.as_deref().map(rules_json),
                 "steps": steps_json(&e.steps), "fallbackSteps": e.fallback_steps.as_deref().map(steps_json),
                 "fallbackOnRefusal": e.fallback_on_refusal,
+                "stepsOn": e.steps_on.iter().map(|(page, steps)| json!({ "page": page, "steps": steps_json(steps) })).collect::<Vec<_>>(),
                 "wake": e.wake.as_ref().map(|w| json!({ "channel": rules_json(&w.channel), "request": w.request, "wait": w.wait_ms.unwrap_or(200) })),
             });
             for (key, js) in js.as_object().unwrap() {

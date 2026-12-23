@@ -86,6 +86,11 @@ fn explicit(id: &str) -> Option<Family> {
         "3537:10be" => fam("family:GameSir T3XS", Some(false), false),
         "3537:105a" => fam("family:GameSir T3XS", Some(true), false),
         "0b05:1d54" => fam("family:ASUS ProArt Keyboard KD300", Some(false), false), // its receiver, rog_omni.rs
+        // ATK's Holtek mice on their cable (atk_holtek.rs), VGN's Dragonfly mice on theirs (their receivers:
+        // gearhub.rs), and a MCHOSE A7e with its receiver (yjx.rs) (upgrade-electron a0ac74d)
+        "373b:10d8" | "373b:10ec" | "373b:112d" => fam("atkHoltek:373b", Some(true), false),
+        "391d:1004" | "391d:1008" | "391d:1015" | "391d:1028" | "391d:102f" | "391d:1048" => fam("gearhub:391d", Some(true), false),
+        "3837:4012" | "3837:4013" => fam("yjx:3837", Some(true), false),
         "3329:4b18" => fam("family:Audeze Maxwell Xbox", Some(false), false),
         "3329:4b1e" => fam("family:Audeze Maxwell Xbox", Some(true), false),
         _ => return None,
@@ -132,6 +137,7 @@ pub fn family_of(vendor_id: u16, product_id: u16, product: &str, driver_id: Opti
             Some(Family { key: format!("family:{key}"), cable: entry.wired.then_some(true), companion: false })
         }
         Some("darmoshark") => Some(fam("family:Darmoshark", Some(false), false)),
+        Some("rawm") => Some(fam("family:RAWM", Some(crate::drivers::rawm::CABLES.contains(&product_id)), false)),
         // the EC-DW on its cable (04a5:800d) and the DW mice's receiver
         Some("zowie") => Some(fam("family:ZOWIE DW", Some(product_id == crate::drivers::zowie::CABLE), false)),
         Some("turtle-beach") => {

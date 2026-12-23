@@ -7,6 +7,8 @@
 //!   `report_id` (`length` bytes, at least 65; at `length` itself when Windows refuses the padded
 //!   buffer) up to `tries` times, `wait` ms apart.
 //! - `via: FeatureInput` sends the request as a feature report, then reads input reports.
+//! - `via: Listen` asks nothing: the newest report the device sent by itself since the last read, else
+//!   one that comes within `timeout_ms`.
 //! - `no_reply` writes the request and waits `wait` ms: a setup frame with nothing to read.
 //! - `request` may be dynamic, for a frame that changes every time (a sequence number).
 //! - `report_ids`: report ids to put in the request's first byte, tried in turn while Windows
@@ -272,6 +274,21 @@ fn exchange_trying_ids<P: HidPort + ?Sized>(
     Err("Cannot write: no report id was taken".into())
 }
 
+/// tabled.js `WAITING`: not a failure, the device sends its level now and then.
+pub const WAITING: &str = "waiting for the device to send its level";
+
+/// tabled.js `listen`: the newest usable report that queued up since the last read, else one that comes
+/// within `timeoutMs`.
+fn listen_only<P: HidPort + ?Sized>(hid: &mut P, path: &CStr, step: &Step, accept: &mut dyn FnMut(&[u8]) -> Option<Part>) -> Res<Part> {
+    hid.acquire(path)?;
+    let queued = hid.read_queued(path)?.iter().filter_map(|f| accept(f)).last();
+    if let Some(newest) = queued {
+        return Ok(newest);
+    }
+    let timeout_ms = step.timeout_ms.filter(|&t| t != 0).unwrap_or(EXCHANGE_TIMEOUT_MS);
+    listen(hid, path, accept, timeout_ms).map_err(|e| if timed_out(&e) { WAITING.to_string() } else { e })
+}
+
 /// tabled.js `runStep`: one step on one collection. The parser sees the reading so far; the
 /// request is built once per step.
 pub fn run_step<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, step: &Step, product_id: u16, reading: &Partial) -> Res<Part> {
@@ -291,6 +308,7 @@ pub fn run_step<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, step: &Step
     match step.via {
         Via::Feature => return feature_read(hid, channel, step, request.as_deref(), reading, &mut accept),
         Via::FeatureInput => return feature_then_input(hid, channel, step, request.as_deref(), &mut accept),
+        Via::Listen => return listen_only(hid, channel.path.as_c_str(), step, &mut accept),
         Via::Exchange => {}
     }
     let request = request.unwrap_or_default();
@@ -331,6 +349,9 @@ pub fn run_steps<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, entry: &En
 /// tabled.js `readChannel`: the steps, then the fallback steps when they got no answer at all
 /// (a timeout), or with `fallback_on_refusal` when Windows refused the write.
 fn read_channel<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, entry: &Entry, product_id: u16) -> Res<Reading> {
+    if let Some((_, own)) = entry.steps_on.iter().find(|(page, _)| *page == channel.usage_page) {
+        return run_steps(hid, channel, entry, own, product_id); // a collection the maker reads another way
+    }
     match run_steps(hid, channel, entry, &entry.steps, product_id) {
         Ok(reading) => Ok(reading),
         Err(e) => {
