@@ -143,7 +143,7 @@ test('AULA mice, SC580SE, ZOWIE EC-CW, HECATE G5M PRO, INZONE Mouse-A, Kone Pro 
   await off(read(0x04a5, 0x8006, page(0xff01, 1), () => [frame('00 00 00 EC')]), /off/);
   const g5m = (level, state) => () => { const f = frame([0xa1, 2]); f.splice(26, 8, 2, 0x25, 1, level, 2, 0x26, 1, state); return [f]; };
   assert.deepEqual(await read(0x35bb, 0xd3f9, page(0xffa0, 2), g5m(60, 1)), { capacity: 60, charging: true });
-  await off(read(0x35bb, 0xd3f9, page(0xffa0, 2), g5m(0xbc, 1)));
+  await assert.rejects(read(0x35bb, 0xd3f9, page(0xffa0, 2), g5m(0xbc, 1)), /waiting/);
   const inzone = (q) => [frame([0xa0, q[2], 1, 1, q[2] === 4 ? 2 : 1])];
   assert.deepEqual(await read(0x054c, 0x0faf, page(0xff90, 0xff00), inzone), { capacity: 65, charging: true });
   assert.deepEqual(await read(0x1e7d, 0x2c8e, page(0xff00, 1), () => [frame('90 0A 04 00 00 32 00 00 E4 0A 36')]), { capacity: 54, charging: false });

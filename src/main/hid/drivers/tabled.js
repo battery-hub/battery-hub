@@ -14,15 +14,19 @@
 //                         refuses the write ("Cannot write"): for a vendor whose own app takes the id
 //                         from the collection's report descriptor, which the scans don't show. The id
 //                         Windows took is tried first next time.
-//   optional: true        the step may stay unanswered or be refused: what the other steps read still counts
+//   optional: true        the step may stay unanswered or be refused: what the other steps read still counts,
+//                         and an "off" it answers after the level is known doesn't undo that level
+//   againMs               asks again that often while it waits for the answer
+//   silentIsOff: true     no answer means the device is off, so no other collection is asked for it
 // An entry's fallbackSteps run when its steps got no answer at all: a second framing for a device
 // whose sources disagree. With fallbackOnRefusal they also run when Windows refuses the request
-// ("Cannot write"), e.g. a report id the collection doesn't have.
+// ("Cannot write", or "could not send feature report"), e.g. a report id the collection doesn't have.
 const { exchange } = require('./exchange');
 const session = require('../session');
 const table = require('./table');
 
 const READ_SLICE_MS = 100;
+const REFUSED = /cannot write|could not (send|get) feature report/i; // node-hid's words
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The collections a table entry names, in the order named (a list is tried rule by rule); with
@@ -137,7 +141,7 @@ async function runStep(channel, step, productId, reading) {
     await sleep(step.wait ?? 50);
     return {};
   }
-  return exchange(channel, request, accept, step.timeoutMs);
+  return exchange(channel, request, accept, step.timeoutMs, step.againMs);
 }
 
 async function runSteps(channel, entry, steps, productId) {
@@ -147,9 +151,11 @@ async function runSteps(channel, entry, steps, productId) {
     try {
       part = await runStep(channel, step, productId, reading);
     } catch (e) {
+      if (step.silentIsOff && /^timeout/.test(e.message)) throw new Error(`${entry.kind} is off`);
       if (!step.optional) throw e;
       part = {};
     }
+    if (part.offline && step.optional && typeof reading.capacity === 'number') continue;
     if (part.offline) throw new Error(`${entry.kind} is off`);
     Object.assign(reading, part);
   }
@@ -165,7 +171,7 @@ async function readChannel(channel, entry, productId) {
   try {
     return await runSteps(channel, entry, entry.steps, productId);
   } catch (e) {
-    const refused = entry.fallbackOnRefusal && /cannot write/i.test(e.message);
+    const refused = entry.fallbackOnRefusal && REFUSED.test(e.message);
     if (!entry.fallbackSteps || !(refused || /^timeout/.test(e.message))) throw e;
     return runSteps(channel, entry, entry.fallbackSteps, productId);
   }

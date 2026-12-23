@@ -167,7 +167,7 @@ test('table parsers: AK820 MAX, NuPhy, AJ200, Nape Pro, GameSir Nova', () => {
   const b2 = new Array(32).fill(0); b2[0] = 0xb2; b2.splice(7, 5, 0x34, 0x34, 0x40, 0x04, 1);
   assert.deepEqual(step(0x3434, 0xd026)(b2, 0xd026), {});
   b2[11] = 0;
-  assert.equal(step(0x3434, 0xd026)(b2, 0xd026), null);
+  assert.deepEqual(step(0x3434, 0xd026)(b2, 0xd026), { offline: true });
   assert.deepEqual(step(0x3434, 0xd026, 1)([0xa7, 0x31, 64, 1]), { capacity: 64, charging: true });
   assert.equal(step(0x3434, 0xd026, 1)([0xa7, 0x31, 0, 0]), null);
   const gs = new Array(64).fill(0); gs[0] = 0x5c; gs[18] = 73; // bytes 0-5: the receiver's address

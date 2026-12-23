@@ -710,6 +710,23 @@ test('on a known cable id that cannot be read: the last level, charging, not "of
   });
 });
 
+test('a wired keyboard whose id many models share does not make a wireless one show as charging', async () => {
+  const dongle = { id: '3141:65276:', vendorId: 0x0c45, productId: 0xfefc, product: 'AULA', channels: [] };
+  const wired = { id: '3141:32777:', vendorId: 0x0c45, productId: 0x8009, product: 'Another keyboard', channels: [] };
+  await withCards([{ id: dongle.id, driverId: 'tabled', product: 'AULA' }], async () => {
+    hidClient.enumerate = async () => [dongle, wired];
+    driverImpl.detectDriver = () => ({ id: 'tabled', matches: () => true });
+    driverImpl.driverById = () => ({ id: 'tabled', matches: () => true });
+    let onCable = () => { throw new Error('timeout waiting for battery response'); };
+    hidClient.readBattery = async (driverId, device) => (device.id === wired.id ? onCable() : { capacity: 60, charging: false });
+    await poller.pollOnce(() => {}, { force: true });
+    assert.deepEqual(devices[dongle.id].lastReading, { capacity: 60, charging: false });
+    onCable = () => ({ capacity: 61, charging: true }); // its own cable gives a level
+    await poller.pollOnce(() => {}, { force: true });
+    assert.deepEqual(devices[dongle.id].lastReading, { capacity: 61, charging: true });
+  });
+});
+
 test('the MCHOSE headset on its cable: charging, the dongle\'s "off" ignored, back to normal when pulled out', async () => {
   await withCards([{ id: '14391:24586:0123456789AB', driverId: 'mchose', lastReading: { capacity: 40, charging: false }, lastReadingAt: Date.now() }], async () => {
     const hs = '14391:24586:0123456789AB';

@@ -107,7 +107,7 @@ async function readOnCable(card, members) {
       // Not readable on its cable: the card's own connection may still answer.
     }
   }
-  return { pluggedIn: members.some((m) => m.family.cable === true) };
+  return { pluggedIn: members.some((m) => m.family.cable === true && !m.family.manyModels) };
 }
 
 // Cards that came back online without a level yet: their next reading still has the time they were off

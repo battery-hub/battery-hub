@@ -36,6 +36,11 @@ const SONIX_INFO_STEPS = [
   // the second packet, as AJAZZ's driver asks for it too; nothing in it is needed
   { request: ajazzInfoRequest(24, true), parse: (f) => (f[0] === 0x55 && f[1] === 0x10 && f[3] === 24 ? {} : null) },
 ];
+// The makers' sites ask in one 48-byte packet where the reports are 64 bytes long; Windows refuses it on 32-byte ones.
+const SONIX_LONG_STEPS = [
+  { ...SONIX_INFO_STEPS[0], request: pad([0x00, 0xaa, 0x10, 0x30, 0, 0, 0, 0x01], 65), optional: true, timeoutMs: 500 },
+  ...SONIX_INFO_STEPS.map((step) => ({ ...step, request: (reading = {}) => (reading.capacity ? null : step.request) })),
+];
 const era75 = (frame) => ({
   request: pad([0x00, ...frame], 33), timeoutMs: 1000,
   parse: (f) => (f.length < 10 || f[0] !== frame[0] || f[1] !== 0x16 || f[2] !== 0 || f[5] < 1 ? null : levelIn(f[8], f[9] === 1 || f[9] === 2)),
@@ -643,12 +648,15 @@ function hecate(name, productIds, report, query, wake, extra = {}) {
   };
 }
 
-// The Keychron Link-KM's answer to B2: {} when a Nape Pro (pid 4004) is linked in one of its slots.
+// The Keychron Link-KM's answer to B2: {} when a Nape Pro is linked in one of its slots, OFFLINE when it has a
+// slot but isn't linked, null when it has none.
 function napeLinked(f) {
   if (f.length < 17 || f[0] !== 0xb2) return null;
   // each slot: vid lo hi, pid lo hi, status (Keychron Launcher: getVpid([re[3],re[2]],[re[5],re[4]])); the
   // Nape Pro is 3434:0440 in Keychron's product list
-  return [2, 7, 12].some((o) => ((f[o + 3] << 8) | f[o + 2]) === 0x0440 && f[o + 4] === 1) ? {} : null;
+  const slot = [2, 7, 12].find((o) => ((f[o + 3] << 8) | f[o + 2]) === 0x0440);
+  // Paired but not linked: it is off. Another mouse on the same receiver must not lend it its level.
+  return slot === undefined ? null : f[slot + 4] === 1 ? {} : OFFLINE;
 }
 
 // MCHOSE's 55 65 status, as its M HUB reads it: 2 on battery, 3 charging, 4 full, 26 asleep. A 55 0A
@@ -739,10 +747,11 @@ function slipstreamV2(endpoint, parse = bragiBattery) {
   };
 }
 
+// On its cable it can't be off: an error answer means the other session byte is the right one.
 const vanguardCable = (sessionByte) => {
   const step = (property, parse, extra) => ({
     request: pad([0x00, 0x00, 0x01, sessionByte, 0x02, property], 65), ...extra,
-    parse: (f) => (f.length < 7 || f[0] !== 0x00 || f[2] > 0x01 || f[3] !== 0x02 ? null : f[4] !== 0x00 ? OFFLINE : parse(f[5] | (f[6] << 8))),
+    parse: (f) => (f.length < 7 || f[0] !== 0x00 || f[2] > 0x01 || f[3] !== 0x02 || f[4] !== 0x00 ? null : parse(f[5] | (f[6] << 8))),
   });
   return [step(0x0f, bragiBattery), step(0x10, bragiCharge, { optional: true, timeoutMs: 600 })];
 };
@@ -793,7 +802,8 @@ function beitongBattery(f) {
   const [level, state] = f[1] === 0xad ? [beitongDecode(f[2]), beitongDecode(f[4])] : [f[2], f[4]];
   return level < 1 || level > 100 ? null : { capacity: level, charging: (state & 0x0f) === 1 };
 }
-const beitongStep = (command) => ({ request: pad([0x02, command], 64), timeoutMs: 3000, parse: beitongBattery });
+// The 5146 answers about one question in five while awake.
+const beitongStep = (command) => ({ request: pad([0x02, command], 64), timeoutMs: 3000, againMs: 400, parse: beitongBattery });
 
 // Alienware's mice answer C0 0A <length> ..; 03 there means the mouse is asleep.
 const alienwareMouse = (parse, asleep = true) => ({
@@ -1859,7 +1869,7 @@ const DEVICES = [
     // The F108 Pro V2, F87 Pro V2D and V2Z dongles have FF68/61 instead, asked only with GET_DEVICE_INFO (hub.aulacn.com).
     name: 'AULA, EWEADN keyboards (SONiX 2.4G receiver)', family: 'AULA keyboards (SONiX)', kind: 'keyboard', vendorId: 0x0c45, productIds: [0xfefe],
     channel: [{ usagePage: 0xff60, usage: 0x61 }, { usagePage: 0xff68, usage: 0x61 }],
-    stepsOn: { 0xff68: SONIX_INFO_STEPS },
+    stepsOn: { 0xff68: SONIX_LONG_STEPS },
     steps: [{
       request: [0,32,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,33],
       parse: (f) => (f.length >= 4 && f[0] === 0x20 && f[1] === 0x01 && f[2] === 0x00 && f[3] >= 1 && f[3] <= 100 ? { capacity: f[3] } : null),
@@ -1974,12 +1984,12 @@ const DEVICES = [
     // confirmed on hardware.
     name: 'AJAZZ, Epomaker, GANSS keyboards (SONiX 2.4G receiver)', family: 'AULA keyboards (SONiX)', kind: 'keyboard', vendorId: 0x0c45, productIds: [0xfefa],
     channel: [{ usagePage: 0xff68, usage: 0x61 }, { usagePage: 0xff80, usage: 0x01 }, { usagePage: 0xff60 }, { usagePage: 0xff00 }, { usagePage: 0xff01 }],
-    steps: SONIX_INFO_STEPS,
+    steps: SONIX_LONG_STEPS,
   },
   {
     // AULA's keyboards on their cable (hub.aulacn.com): F87 Pro V2, F108 Pro V2, F75 V2, F75 Master, NOVA75 Pro, NOVA87,
     // NOVA98, F87S 8K, MG75, F75 HE. The hub always shows the cable as charging. Not confirmed on hardware.
-    name: 'AULA keyboards (cable)', family: 'AULA keyboards (SONiX)', kind: 'keyboard', wired: true, vendorId: 0x38a6,
+    name: 'AULA keyboards (cable)', manyModels: true, family: 'AULA keyboards (SONiX)', kind: 'keyboard', wired: true, vendorId: 0x38a6,
     productIds: [0x2710, 0x2711, 0x2712, 0x2736, 0x2737, 0x2738, 0x2746, 0x2747, 0x2748, 0x271a, 0x2739, 0x273a, 0x2749, 0x273f, 0x2768, 0x2758,
       0x275c, 0x275a, 0x275e, 0x273b, 0x275d, 0x2908, 0x276d, 0x2729, 0x2742],
     channel: { usagePage: 0xff68, usage: 0x61 },
@@ -2092,7 +2102,7 @@ const DEVICES = [
     stepsOn: { 0xffc1: [keychronMouse] },
     steps: [
       { request: [0x00, 0xb2], parse: (f, productId) => (productId === 0x0440 ? {} : napeLinked(f)) },
-      { request: [0x00, 0xa7, 0x31], parse: (f) => (f.length < 4 || f[0] !== 0xa7 || f[1] !== 0x31 || f[2] < 1 || f[2] > 100 ? null : { capacity: f[2], charging: f[3] === 1 }) },
+      { request: [0x00, 0xa7, 0x31], silentIsOff: true, parse: (f) => (f.length < 4 || f[0] !== 0xa7 || f[1] !== 0x31 || f[2] < 1 || f[2] > 100 ? null : { capacity: f[2], charging: f[3] === 1 }) },
     ],
   },
   {
@@ -3073,7 +3083,7 @@ const DEVICES = [
     channel: { usagePage: 0x000c, usage: 0x01 }, steps: [dareuTg(0x0a, 0x10)],
   },
   {
-    name: 'DAREU keyboards (cable)', family: 'DAREU 2.4G receiver (TG)', kind: 'keyboard', wired: true, vendorId: 0x260d,
+    name: 'DAREU keyboards (cable)', manyModels: true, family: 'DAREU 2.4G receiver (TG)', kind: 'keyboard', wired: true, vendorId: 0x260d,
     productIds: [0x0030, 0x0043, 0x0046, 0x0051, 0x0056, 0x0060, 0x0070, 0x0136, 0x0161, 0x0178, 0x0206],
     channel: { usagePage: 0x000c, usage: 0x01 }, steps: [dareuTg(0x00, 0x00)], fallbackSteps: [dareuTg(0x0a, 0x00)], fallbackOnRefusal: true,
   },

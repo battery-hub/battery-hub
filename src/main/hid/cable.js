@@ -7,6 +7,8 @@
 //   key    identities with the same key are the same kind of device from one maker
 //   cable  true: the device on its cable; false: its receiver or dongle; null: can't tell which
 //          (both ids are read by the same driver, which doesn't say)
+//   manyModels: true for a cable id many keyboards share, wired-only ones too: that one is connected doesn't say
+//          this card's keyboard is on its cable, only a level read there does
 //   companion: true for an id that comes with the receiver itself and is never read
 //
 // Where it comes from:
@@ -93,7 +95,7 @@ const EXPLICIT = new Map([
   // and a MCHOSE A7e with its receiver (yjx.js)
   ...['10d8', '10ec', '112d', '100d', '10c6'].map((id) => [`373b:${id}`, { key: 'atkHoltek:373b', cable: true }]),
   ...['1004', '1008', '1015', '1028', '102f', '1048'].map((id) => [`391d:${id}`, { key: 'gearhub:391d', cable: true }]),
-  ['258a:019d', { key: 'compx:3554', cable: true }], // AULA F68 on its cable; its receiver is compx.js's
+  ['258a:019d', { key: 'compx:3554', cable: true, manyModels: true }], // AULA F68 on its cable; its receiver is compx.js's
   ['3837:4012', { key: 'yjx:3837', cable: true }],
   ['3837:4013', { key: 'yjx:3837', cable: true }],
   ['3329:4b18', { key: 'family:Audeze Maxwell Xbox', cable: false }],
@@ -129,7 +131,8 @@ function familyOf(device, driverId) {
   if (driverId === 'tabled') {
     const entry = table.find(device);
     if (!entry) return null;
-    return { key: `family:${entry.family || entry.name.replace(/ \(cable\)$/, '')}`, cable: entry.wired ? true : null };
+    return { key: `family:${entry.family || entry.name.replace(/ \(cable\)$/, '')}`, cable: entry.wired ? true : null,
+      ...(entry.manyModels && { manyModels: true }) };
   }
   if (driverId === 'darmoshark') return { key: 'family:Darmoshark', cable: false };
   if (driverId === 'turtle-beach') {
@@ -143,6 +146,7 @@ function familyOf(device, driverId) {
     const index = GLORIOUS_MODELS.findIndex((pair) => pair.includes(device.productId));
     if (index >= 0) return { key: `glorious:${index}`, cable: GLORIOUS_MODELS[index][0] === device.productId };
   }
+  if (driverId === 'gearhub' && device.vendorId === 0x391d && device.productId >> 8 === 0x2a) return { key: 'gearhub:391d keyboards', cable: null };
   if (SAME_DRIVER_ON_CABLE.has(driverId)) return { key: `${driverId}:${hex4(device.vendorId)}`, cable: null };
   return null;
 }
@@ -181,7 +185,7 @@ function cableMembers(card, cards, live) {
 // so Add device can leave it out.
 function belongsToCard(device, driverId, cards) {
   const family = familyOf(device, driverId);
-  if (!family || (family.cable !== true && !family.companion)) return false;
+  if (!family || family.manyModels || (family.cable !== true && !family.companion)) return false;
   return cards.filter((c) => !c.hidden && (familyOfCard(c) || {}).key === family.key).length === 1;
 }
 

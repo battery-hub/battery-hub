@@ -82,7 +82,7 @@ function matches(logicalDevice) {
 // Alienware AW920H (krisgfx9 alienware.cpp, HaloBattery; on hardware): 06 C0 0A, answered in input report 7 by
 // 07 C0 0A 09 00 <1 charging in 7> .. level at 6 (at 11 when byte 8 is 1), 13 = XOR of bytes 3-12.
 const isAw920 = (d) => d.vendorId === 0x413c && d.productId === 0xa515;
-const AW920_REQUEST = pad([REPORT_OUT, 0xc0, 0x0a], REPORT_SIZE);
+const AW920_STEPS = ['06c00a:s:50:10:40']; // SetOutputReport, as both do; report-dialog.ps1 pads it
 function parseAw920(reports) {
   for (const f of reports) {
     if (f.length < 14 || f[1] !== 0xc0 || f[2] !== 0x0a || f[13] !== f.slice(3, 13).reduce((x, b) => x ^ b, 0)) continue;
@@ -189,7 +189,9 @@ async function readBattery(logicalDevice) {
   const ways = [() => readRace(logicalDevice), () => readTunnel(logicalDevice, 'stealth600')];
   if (TUNNEL_FIRST.has(logicalDevice.productId)) ways.reverse();
   // Either way's silence can only mean "off" once the other one has been asked too.
-  try { return await ways[0](); } catch (_) { return ways[1](); }
+  let first;
+  try { return await ways[0](); } catch (e) { first = e; }
+  try { return await ways[1](); } catch (e) { throw / is off$/.test(first.message) ? first : e; }
 }
 
 async function readRace(logicalDevice) {
@@ -197,7 +199,7 @@ async function readRace(logicalDevice) {
   for (const channel of candidates(logicalDevice)) {
     let reports;
     try {
-      reports = await exchange(channel.path, isAw920(logicalDevice) ? AW920_REQUEST : undefined);
+      reports = isAw920(logicalDevice) ? await dialog(channel.path, AW920_STEPS) : await exchange(channel.path);
     } catch (e) {
       lastError = e; // this collection doesn't take the request
       continue;

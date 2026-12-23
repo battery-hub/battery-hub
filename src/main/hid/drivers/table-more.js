@@ -28,7 +28,7 @@ module.exports = ({ OFFLINE, levelIn, nordicRequest, nordicBattery, vaxeeStep, n
   const slx = { request: [0x01, 0x02, 0xe0, 0x00], timeoutMs: 3000, parse: (f, id, reading) => finalmouseBattery(f, id, reading, 0x02) };
   const slxEntry = (name, productIds, wired) => ({
     name, family: 'Finalmouse Starlight X', kind: 'mouse', wired, vendorId: 0x361d, productIds, channel: [{ usagePage: 0xff00, usage: 0x01 }, { usagePage: 0xff00 }],
-    steps: [{ request: [0x01, 0x02, 0xb9, 0x00], noReply: true, wait: 30, parse: () => null }, slx], fallbackSteps: [slx],
+    steps: [{ request: [0x01, 0x02, 0xb9, 0x00], noReply: true, wait: 30, parse: () => null }, slx],
   });
 
   // Scyrox's 395a mice (S-center 2.0; ScyroxTray): 08 2E, the checksum at the end: level at 4, 5 = charging, 6 = the
@@ -77,13 +77,15 @@ module.exports = ({ OFFLINE, levelIn, nordicRequest, nordicBattery, vaxeeStep, n
   const g5mPro = {
     request: pad([0xa0, 0x02], 64),
     parse: (f) => (f.length < 34 || f[0] !== 0xa1 || f[1] !== 0x02 || f[27] !== 0x25 || f[31] !== 0x26 ? null
-      : levelIn(f[29], (f[33] === 1 || f[33] === 3) && f[29] < 100)),
+      : f[29] === 0xbc ? { _noLevel: true } : levelIn(f[29], (f[33] === 1 || f[33] === 3) && f[29] < 100)),
   };
   // Sony INZONE Mouse-A (HaloBattery; inzone-mac PROTOCOL.md): A0 04 = four steps, A0 09 = 1 while charging.
   const inzoneMouse = (index, parse, extra) => ({
     request: pad([0x00, 0xa0, index], 65), ...extra, parse: (f) => (f.length < 5 || f[0] !== 0xa0 || f[1] !== index || !f[3] ? null : parse(f[4])),
   });
-  const inzoneSteps = [inzoneMouse(0x04, (v) => (v > 3 ? null : { capacity: [15, 40, 65, 90][v] })), inzoneMouse(0x09, (v) => ({ charging: v === 1 }), { optional: true })];
+  const inzoneSteps = [
+    inzoneMouse(0x03, (v) => (v === 0xdd ? OFFLINE : v === 0xcc ? {} : null), { optional: true, timeoutMs: 600 }), // the link
+    inzoneMouse(0x04, (v) => (v > 3 ? null : { capacity: [15, 40, 65, 90][v] })), inzoneMouse(0x09, (v) => ({ charging: v === 1 }), { optional: true })];
   // ROCCAT Kone Pro Air (OpenMouse, on hardware): 90 0A 04 .. <charging at 6> .. <level at 10>; 90 0A 03 = asleep.
   const konePro = {
     request: pad([0x00, 0x90, 0x0a], 65),
@@ -144,15 +146,17 @@ module.exports = ({ OFFLINE, levelIn, nordicRequest, nordicBattery, vaxeeStep, n
   };
   // AJAZZ's SONiX keyboards on their cable (ajazz.driveall.cn): the whole device info in one 48-byte packet, level at 25,
   // charging at 26 (MyFinder read the 8039 so); on 32-byte reports in two packets, as on the dongles.
+  // Up to six pages are asked twice each, and a whole read may take 12 s: a short wait for each.
+  const SONIX_WAIT = { timeoutMs: 700 };
   const sonixCable = {
-    request: pad([0x00, 0xaa, 0x10, 0x30, 0, 0, 0, 0x01], 65),
+    request: pad([0x00, 0xaa, 0x10, 0x30, 0, 0, 0, 0x01], 65), ...SONIX_WAIT,
     parse: (f) => (f.length < 27 || f[0] !== 0x55 || f[1] !== 0x10 || f[3] || f[4] ? null : levelIn(f[25], f[26] === 1 || f[26] === 2)),
   };
   const SONIX_PAGES = [{ usagePage: 0xff68 }, { usagePage: 0xff80 }, { usagePage: 0xff60 }, { usagePage: 0xff00 }, { usagePage: 0xff01 }, { usagePage: 0xff1b }];
   // AJAZZ's mice on SONiX chips (the same driver): A0 = the mouse's info, 24 the mode, 25 the level, 26 charging. It
   // sends 55 FB 02 <charging> <level> by itself.
   const sonixMouse = (length, data, last) => ({
-    request: pad([0x00, 0xaa, 0xa0, data, 0, 0, 0, last], length),
+    request: pad([0x00, 0xaa, 0xa0, data, 0, 0, 0, last], length), ...SONIX_WAIT,
     parse: (f) => (f.length < 5 || f[0] !== 0x55 ? null
       : f[1] === 0xfb && f[2] === 0x02 ? levelIn(f[4], f[3] === 1)
         : f.length < 27 || f[1] !== 0xa0 ? null : levelIn(f[25], f[26] === 1)),
@@ -194,9 +198,10 @@ module.exports = ({ OFFLINE, levelIn, nordicRequest, nordicBattery, vaxeeStep, n
   const hyzenReply = (f, command) => f.length >= 9 && f[0] === 0x04 && f[3] === command;
   const hyzenSteps = (receiver) => [
     { request: hyzen(0x01), noReply: true, wait: 30, parse: () => null },
-    ...(receiver ? [{ request: hyzen(0xaa), parse: (f) => (!hyzenReply(f, 0xaa) ? null : f[8] ? {} : OFFLINE) }] : []),
-    { request: hyzen(0x1a), parse: (f) => (hyzenReply(f, 0x1a) ? levelIn(f[8], receiver ? null : true) : null) },
+    ...(receiver ? [{ request: hyzen(0xaa), parse: (f) => (!hyzenReply(f, 0xaa) ? null : f[8] ? {} : { _off: true }) }] : []),
+    { request: (reading = {}) => (reading._off ? null : hyzen(0x1a)), parse: (f) => (hyzenReply(f, 0x1a) ? levelIn(f[8], receiver ? null : true) : null) },
     { request: hyzen(0x02), noReply: true, wait: 30, parse: () => null },
+    ...(receiver ? [{ request: (reading = {}) => { if (reading._off) throw new Error('keyboard is off'); return null; }, parse: () => null }] : []), // only once it is ended
   ];
   // Attack Shark X3 Air and R1 PRO (the maker's web driver, "ch585"): report 3, <model> 40|41 <state> <level>, sent by
   // the mouse; 3 = charging. Nobody has shown yet that it comes without that page open.
@@ -214,7 +219,7 @@ module.exports = ({ OFFLINE, levelIn, nordicRequest, nordicBattery, vaxeeStep, n
   return [
     keyboard('AJAZZ, AULA, Epomaker keyboards (SONiX) (cable)', 0x0c45, [0x8009, 0x800a, 0x800d, 0x800f, 0x8029, 0x8033, 0x8039, 0x8043, 0x8044, 0x8045, 0x8046, 0x8049,
       0x8050, 0x8051, 0x8052, 0x8053, 0x8054, 0x8070, 0x8099, 0x809b, 0x80a0, 0x80b0, 0x80b1, 0x80b2], SONIX_PAGES, [sonixCable],
-    { fallbackSteps: sonixSteps, fallbackOnRefusal: true, ...cable('AULA keyboards (SONiX)') }),
+    { fallbackSteps: sonixSteps.map((step) => ({ ...step, ...SONIX_WAIT })), fallbackOnRefusal: true, manyModels: true, ...cable('AULA keyboards (SONiX)') }),
     mouse('AJAZZ mouse (SONiX receiver)', 0x0c45, [0xfef8], SONIX_PAGES, SONIX_MOUSE.steps, { ...SONIX_MOUSE, family: 'AJAZZ mouse (SONiX)' }),
     mouse('AJAZZ mouse (SONiX) (cable)', 0x0c45, [0xfb00, 0xfb01], SONIX_PAGES, SONIX_MOUSE.steps, { ...SONIX_MOUSE, ...cable('AJAZZ mouse (SONiX)') }),
     // BY Tech keyboards read with the V98Pro V4's question (VGN HUB's and ATK HUB's lists).
@@ -227,7 +232,7 @@ module.exports = ({ OFFLINE, levelIn, nordicRequest, nordicBattery, vaxeeStep, n
       { request: pad([0x00, 0xaa, 0x10, 0, 0, 0, 0x01], 33), parse: atkEvisionStart }, { request: pad([0x00, 0xaa, 0x30, 0, 0, 0, 0x02], 33), parse: atkEvisionPower }], cable('ATK YOGO 75')),
     keyboard('ATK A87 PRO, A98, A98 Pro', 0x373b, [0x111f, 0x114e, 0x1152], FF60, [hfdLink, hfdLevel]),
     keyboard('ATK A87 PRO, A98, A98 Pro (cable)', 0x373b, [0x111e, 0x114d, 0x1151], FF60, [hfdLevel], cable('ATK A87 PRO, A98, A98 Pro')),
-    keyboard('PMO keyboard (cable)', 0x36b0, [0x3009, 0x3004, 0x302b, 0x3012], FF60, pmoCable, cable('PMO keyboard (2.4G receiver)')),
+    keyboard('PMO keyboard (cable)', 0x36b0, [0x3009, 0x3004, 0x302b, 0x3012], FF60, pmoCable, { manyModels: true, ...cable('PMO keyboard (2.4G receiver)') }),
     keyboard('WOB Rainy75 V2', 0x36b0, [0x3071], FF60, [rainyV2]), keyboard('WOB Rainy75 V2 (cable)', 0x36b0, [0x3075], FF60, [rainyV2], cable('WOB Rainy75 V2')),
     keyboard('Lofree Hyzen', 0x388d, [0x0025], { usagePage: 0xff1c, usage: 0x92 }, hyzenSteps(true)),
     keyboard('Lofree Hyzen (cable)', 0x388d, [0x0024, 0x0029], { usagePage: 0xff1c, usage: 0x92 }, hyzenSteps(false), cable('Lofree Hyzen')),

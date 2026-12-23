@@ -93,7 +93,7 @@ test('AJAZZ keyboards on their cable: one long packet, or two short ones', async
   same(await read(0x0c45, 0x8039, page(0xff68, 0x61), (q) => (q[4] === 0x30 || q[3] === 0x30 ? [info(83, 1)] : [])), 83, true);
   const short = (q) => { if (q.length > 33) refuse(); const f = info(40, 0).slice(0, 32); f[3] = q[4]; return [f]; };
   same(await read(0x0c45, 0x8049, page(0xff60, 0x61), short), 40, false);
-  assert.deepEqual(family(0x0c45, 0x8009), { key: 'family:AULA keyboards (SONiX)', cable: true });
+  assert.deepEqual(family(0x0c45, 0x8009), { key: 'family:AULA keyboards (SONiX)', cable: true, manyModels: true });
   assert.equal(family(0x0c45, 0xfefa).key, 'family:AULA keyboards (SONiX)');
 });
 
@@ -192,6 +192,11 @@ test('Keychron: 1001-byte report first, then the short one; a mouse on the Link-
   const mouse = (q) => (q[0] === 0xb3 ? [Object.assign(new Array(64).fill(0), { 0: 0xb4, 1: 6, 20: 57 })] : []);
   same(await read(0x3434, 0xd026, [VIA, page(0xffc1, 1)], mouse), 57, false);
   same(await read(0x362d, 0xd033, page(0xffc1, 1), mouse), 57, false);
+  // a Nape Pro that is paired but off, or linked but asleep, doesn't get that mouse's level
+  for (const linked of [0, 1]) {
+    const nape = (q) => (q[1] === 0xb2 ? [frame([0xb2, 0, 0x34, 0x34, 0x40, 0x04, linked])] : mouse(q));
+    await assert.rejects(read(0x3434, 0xd026, [VIA, page(0xffc1, 1)], nape), /mouse is off/);
+  }
 });
 
 test('AULA F68 on its cable, Royal Kludge receivers, Attack Shark X3 Air', async () => {
@@ -200,6 +205,33 @@ test('AULA F68 on its cable, Royal Kludge receivers, Attack Shark X3 Air', async
   same(await read(0x258a, 0x01bb, page(0xff02, 2), rk), 100, false);
   same(await read(0x1a86, 0xfa60, page(0xff01, 1, { stream: [[3, 0x53, 0x40, 3, 68]] }), () => []), 68, true);
   await assert.rejects(read(0x1a86, 0xfab1, page(0xff01, 1, { stream: [[3, 0x10, 0x40, 3, 68]] }), () => []), /waiting/); // another model byte
+});
+
+test('DAREU EK75 Pro: report id 0 refused in node-hid\'s own words, then 0A', async () => {
+  const tg = (q) => {
+    if (q[0] !== 0x0a) throw new Error('could not send feature report to device');
+    return frame([0x0a, 2, 4, 7, 0x80, 0, 0, 1, 55, 100], 65);
+  };
+  same(await read(0x260d, 0x0042, page(0x0c, 1), tg), 55, true);
+});
+
+test('Silent devices with many collections give up inside the 12 s a read may take', async () => {
+  const pages = [0xff68, 0xff80, 0xff60, 0xff00, 0xff01, 0xff1b].map((p) => page(p, 0x61));
+  const xpanel = [page(0xff00, 1), page(0xff00, 2)];
+  await Promise.all([[0x0c45, 0x8009, pages], [0x0c45, 0xfef8, pages], [0x361d, 0x0310, xpanel], [0x361d, 0x0300, xpanel]].map(async ([vid, pid, channels]) => {
+    const start = Date.now();
+    await assert.rejects(read(vid, pid, channels, () => []));
+    assert.ok(Date.now() - start < 11000, `${pid.toString(16)}: ${Date.now() - start} ms`);
+  }));
+});
+
+test('Corsair Void v2: a refused charging question after the level is not "off"', async () => {
+  const answer = (q) => {
+    const from = q[1] === 0x09 ? 1 : 0;
+    if (q[3] === 0x0f) return [frame([1, from, 2, 0, 0x20, 0x03])];
+    return [frame([1, from, 2, q[3] === 0x10 ? 5 : 0, 0, 0])];
+  };
+  same(await read(0x1b1c, 0x2a08, page(0xff42, 1), answer), 80, null);
 });
 
 test('Everything new here says "not confirmed yet"', () => {
