@@ -16,7 +16,7 @@ pub fn icon_for(product: &str, driver_id: &str) -> &'static str {
     {
         return "headset";
     }
-    if driver_id == "playstation" || p.contains("xbox") {
+    if driver_id == "playstation" || p.contains("xbox") || razer_pad(&p) {
         return "controller";
     }
     if driver_id == "kysona" || driver_id == "hs6209" || driver_id == "cosmic-byte" || driver_id == "beken" || p.contains("mouse") || is_mx_mouse(&p) {
@@ -39,6 +39,12 @@ pub fn icon_for(product: &str, driver_id: &str) -> &'static str {
 /// icons.js `/\b(barracuda|blackshark|kraken|nari)\b/`: Razer headsets don't say "headset".
 fn razer_headset(p: &str) -> bool {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b(barracuda|blackshark|kraken|nari)\b").unwrap());
+    RE.is_match(p)
+}
+
+/// icons.js `/\b(wolverine|raiju)\b/`: Razer's controllers (upgrade-electron 584ef59).
+fn razer_pad(p: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b(wolverine|raiju)\b").unwrap());
     RE.is_match(p)
 }
 

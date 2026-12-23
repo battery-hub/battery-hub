@@ -3,7 +3,7 @@
 //! of `...asusMice()` sit where the JS spreads them).
 
 use super::helpers::*;
-use super::{re, Entry, Fields, Part, Partial, Rule, Step, Via};
+use super::{re, Entry, Fields, Part, Partial, Request, Rule, Step, Via};
 
 /// JBL Quantum's read-only feature report 0x68: 1 = headset on, else off.
 /// EVGA X20 (issue #518), as EVGA Unleash RGB 1.0.28.0 reads it (EDispNetLib.dll
@@ -131,7 +131,7 @@ fn atk_evision_reply(f: &[u8], code: u8) -> bool {
 }
 
 /// table.js `pmoReply`: PMO's SDK replies (KRUX Drox): AA <cmd> echoed, 55 at byte 7 when done.
-fn pmo_reply(f: &[u8], cmd: u8) -> bool {
+pub(super) fn pmo_reply(f: &[u8], cmd: u8) -> bool {
     f.len() >= 9 && f[0] == 0xaa && f[1] == cmd && f[7] == 0x55
 }
 
@@ -149,7 +149,7 @@ fn pmo_steps() -> Vec<Step> {
 }
 
 /// table.js `atkEvisionStart`: the start (AA 10) reply; an error means the keyboard isn't there.
-fn atk_evision_start(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+pub(super) fn atk_evision_start(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     if !atk_evision_reply(f, 0x01) {
         None
     } else if f[2] == 0xff {
@@ -161,7 +161,7 @@ fn atk_evision_start(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<P
 
 /// table.js `atkEvisionPower`: the power_info (AA 30) reply: level at byte 8 (capped at 100), byte 9
 /// = 2 charging; level 0 while not charging is off.
-fn atk_evision_power(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+pub(super) fn atk_evision_power(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     if !atk_evision_reply(f, 0x02) {
         return None;
     }
@@ -173,6 +173,25 @@ fn atk_evision_power(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<P
         return Some(OFFLINE);
     }
     Some(if f[8] == 0 { Part::charging(charging) } else { Part::new(f[8].min(100), charging) })
+}
+
+/// table.js `KEYCHRON_1K`: Keychron's 1K mouse question (see the Keychron Link entry), at the report's real
+/// length and at the short one. (upgrade-electron 584ef59)
+fn keychron_1k() -> Vec<Step> {
+    let step = |length| {
+        Step::feature(0x51, length, |f, _, _| {
+            if f.len() < 13 || f[0] != 0x51 || f[1] != 0x06 {
+                None
+            } else {
+                level_in(f[11], f[12] & 3 != 0)
+            }
+        })
+        .with_request(pad(&[0x51, 0x06], 21))
+        .with_wait(200)
+        .with_tries(4)
+    };
+    let unless_read = |r: &Partial| r.capacity.is_none().then(|| pad(&[0x51, 0x06], 21));
+    vec![step(1001).optional(), Step { request: Request::Skippable(Box::new(unless_read)), ..step(21) }]
 }
 
 /// The Redragon M690 PRO's feature report 5 (8 bytes), sent then read back.
@@ -425,7 +444,8 @@ pub(super) fn entries() -> Vec<Entry> {
                 Step::new(pad(&[0x00, 0xaa, 0x10, 0, 0, 0, 0x01, 0x00], 65), atk_evision_start),
                 Step::new(pad(&[0x00, 0xaa, 0x30, 0, 0, 0, 0x02, 0x00], 65), atk_evision_power),
             ]),
-            ..Entry::new("ATK YOGO 75 PRO (dongle)", "keyboard", 0x373b, &[0x11ff])
+            family: Some("ATK YOGO 75".into()),
+            ..Entry::new("ATK YOGO 75 PRO (dongle)", "keyboard", 0x373b, &[0x11ff, 0x1200])
         },
         // KRUX Drox keyboard on its 2.4G dongle 3299:2736 (issue #332). Krux's web driver
         // (krux.tech/drox-soft, read 2026-12-10) talks to this id in PMO's AA frames on 0xFF60/0x61: AA
@@ -452,19 +472,21 @@ pub(super) fn entries() -> Vec<Entry> {
         // GetFeature 0x51: 06 <version 2> <vid 2> <pid 2> .. <mode at 10> <level at 11> <state at 12,
         // non-zero charging>. Keychron keyboards on the Link have no battery command (Keychron's QMK
         // firmware), so they give no reading. Not confirmed on hardware. (upgrade-electron b3f42d5)
+        // The report is 1001 bytes long there, so Windows refuses a shorter read (krisgfx9, on a real M3); the short
+        // one stays as the second try. The cables of the M3, M1, M3 Mini, M2, M2 Mini, M6 and M7 take the same
+        // command. (upgrade-electron 584ef59)
         Entry {
+            family: Some("Keychron 1K mouse".into()),
             channel: Some(vec![Rule::page(0x008c).usage(0x0001)]),
-            steps: vec![Step::feature(0x51, 21, |f, _, _| {
-                if f.len() < 13 || f[0] != 0x51 || f[1] != 0x06 || !(1..=100).contains(&f[11]) {
-                    None
-                } else {
-                    Some(Part::new(f[11], f[12] & 3 != 0))
-                }
-            })
-            .with_request(pad(&[0x51, 0x06], 21))
-            .with_wait(200)
-            .with_tries(4)],
+            steps: keychron_1k(),
             ..Entry::new("Keychron mouse (Keychron Link)", "mouse", 0x3434, &[0xd030, 0xd031])
+        },
+        Entry {
+            family: Some("Keychron 1K mouse".into()),
+            wired: true,
+            channel: Some(vec![Rule::page(0x008c).usage(0x0001)]),
+            steps: keychron_1k(),
+            ..Entry::new("Keychron 1K mouse (cable)", "mouse", 0x3434, &[0xd033, 0xd035, 0xd036, 0xd03b, 0xd03d, 0xd03f, 0xd044])
         },
         // ATK "Waizowl" mice (ATK's web hub, class Qr; vendor driver decoded, not hardware-confirmed):
         // report 2, 0E 81 01 = get control data; byte 5 the level, 6 the state (1 charging, 2 asleep or
@@ -1647,7 +1669,8 @@ mod tests {
     fn keychron_link_mouse_bridge_link_km_and_the_pmo_receiver() {
         let find = |v, pid| crate::drivers::table::find(&test_device(v, pid, "", &[])).unwrap();
         let link = &find(0x3434, 0xd030).steps[0];
-        assert_eq!((link.via, link.report_id, link.length, link.wait_ms, link.tries), (Via::Feature, 0x51, 21, Some(200), Some(4)));
+        assert_eq!((link.via, link.report_id, link.length, link.wait_ms, link.tries), (Via::Feature, 0x51, 1001, Some(200), Some(4)));
+        assert_eq!(find(0x3434, 0xd030).steps[1].length, 21, "the short read as the second try");
         assert_eq!(req(link), pad(&[0x51, 0x06], 21));
         let mut f = vec![0u8; 21];
         f[0] = 0x51;

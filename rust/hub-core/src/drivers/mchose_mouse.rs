@@ -30,9 +30,10 @@ const MCHOSE_ALT: u16 = 0x5253;
 /// Realtek's 0bda:4762 are in M HUB's list for this read too.
 ///
 /// The same mice on their cable (M HUB ryMouseFilters; upgrade-electron a0ac74d): AX5 V2, A7X Ultra, L7 Pro+, L7
-/// Ultra+, A7 V2 Pro, Ultra, Ultra+, Pro+, A7 Ultra (RE).
-const PRODUCT_IDS: [u16; 16] = [
+/// Ultra+, A7 V2 Pro, Ultra, Ultra+, Pro+, A7 Ultra (RE); 401b is in M HUB's list with no model name.
+const PRODUCT_IDS: [u16; 17] = [
     0x1001, 0x4150, 0x4022, 0x100a, 0x100b, 0x100c, 0x1009, 0x4010, 0x4011, 0x4015, 0x4016, 0x4018, 0x4019, 0x4021, 0x4023, 0x4110,
+    0x401b,
 ];
 const OTHER_IDS: [&str; 3] = ["41e4:1101", "41e4:1102", "0bda:4762"];
 const PAGES: [u16; 2] = [0xff01, 0xff0b];

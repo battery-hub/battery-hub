@@ -2,6 +2,8 @@
 //! ASUS ROG Falchion to the MCHOSE K87 V3, in table.js order (`find` takes the first match).
 
 use super::helpers::*;
+use super::devices3::keychron_mouse;
+use super::table_more::level_only;
 use super::{re, Entry, Fields, Part, Partial, Rule, Step, Via};
 
 /// AULA's 20 01 request as the same maker's drivers build it (AULA F108 Pro, AJAZZ AK820 Pro):
@@ -172,6 +174,29 @@ fn bytech_87_level(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Par
     Some(Part::new(f[o + 6], f[o + 7] & 0xf0 != 0))
 }
 
+/// table.js `BYTECH_KEYBOARD`: the battery question of BY Tech's keyboard SDK in its plain form (see the VGN
+/// V98Pro V4 entry).
+pub(super) fn bytech_keyboard() -> Step {
+    Step::new(bytech_87_request(), bytech_87_level)
+}
+
+/// table.js `NUPHY_STEPS`: GetBase (the current mode), then GetFunc for that mode's battery byte.
+fn nuphy_steps() -> Vec<Step> {
+    vec![
+        Step::new(vec![0x00, 0x55, 0x04, 0x00, 0x10, 0x10, 0x00, 0x00, 0x00], |f, p, _| {
+            if nuphy_refused(f, 0x04, p) {
+                Some(Part::fail(NUPHY_NO_LEVEL))
+            } else if f.len() < 9 || f[0] != 0xaa || f[1] != 0x04 || f[5] != 0 || f[6] != 0 {
+                None
+            } else {
+                let mode = f[8] ^ f[2];
+                Some(Fields::default().with_scratch(NUPHY_MODE, i64::from(if mode <= 7 { mode } else { 0 })).into())
+            }
+        }),
+        Step::dynamic(|r| nuphy_func_request(nuphy_offset(r)), |f, p, r| nuphy_battery(f, nuphy_offset(r), p)),
+    ]
+}
+
 /// GET_DEVICE_INFO 55 10 reply, first packet (address 0): level info[17] (byte 25), charging
 /// info[18] (byte 26) 1 or 2. AULA MINI60 HE and the SONiX 0c45:fefc receiver.
 fn device_info_first(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
@@ -183,7 +208,7 @@ fn device_info_first(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<P
 /// sister driver sites): the first 24-byte packet holds the level at info[17] (byte 25) and charging
 /// at info[18] (byte 26); the second packet is asked as AJAZZ's driver asks for it too, and nothing
 /// in it is needed.
-fn sonix_info_steps() -> Vec<Step> {
+pub(super) fn sonix_info_steps() -> Vec<Step> {
     vec![
         Step::new(ajazz_info_request(0, false), device_info_first),
         Step::new(ajazz_info_request(24, true), |f, _, _| {
@@ -552,7 +577,7 @@ pub(super) fn entries() -> Vec<Entry> {
         // packets) instead. Not confirmed on hardware.
         Entry {
             channel: Some(vec![Rule::page(0xff60).usage(0x61)]),
-            steps: vec![Step::new(bytech_87_request(), bytech_87_level)],
+            steps: vec![bytech_keyboard()],
             ..Entry::new("VGN V98Pro V4 (2.4G dongle)", "keyboard", 0x391d, &[0x2a03, 0x2a04, 0x2a0a])
         },
         // AJAZZ AF82 on its 2.4G dongle (05ac:024f, product "2.4G", maker DaKai; issue #81): as AJAZZ's
@@ -616,6 +641,7 @@ pub(super) fn entries() -> Vec<Entry> {
         // NOVA87, Langtu T87) in AJAZZ's, Epomaker's and GANSS's driveall drivers: the same read, on the first
         // of these pages. Not confirmed on hardware.
         Entry {
+            family: Some("AULA keyboards (SONiX)".into()),
             channel: Some(vec![
                 Rule::page(0xff68).usage(0x61),
                 Rule::page(0xff80).usage(0x01),
@@ -668,19 +694,7 @@ pub(super) fn entries() -> Vec<Entry> {
         // 2026-12-04; issue #291) are keyboards to NuPhy IO, read the same way. Not yet confirmed.
         Entry {
             channel: Some(vec![Rule::page(0x01).no_usage()]),
-            steps: vec![
-                Step::new(vec![0x00, 0x55, 0x04, 0x00, 0x10, 0x10, 0x00, 0x00, 0x00], |f, p, _| {
-                    if nuphy_refused(f, 0x04, p) {
-                        Some(Part::fail(NUPHY_NO_LEVEL))
-                    } else if f.len() < 9 || f[0] != 0xaa || f[1] != 0x04 || f[5] != 0 || f[6] != 0 {
-                        None
-                    } else {
-                        let mode = if f[8] <= 7 { f[8] } else { 0 };
-                        Some(Fields::default().with_scratch(NUPHY_MODE, i64::from(mode)).into())
-                    }
-                }),
-                Step::dynamic(|r| nuphy_func_request(nuphy_offset(r)), |f, p, r| nuphy_battery(f, nuphy_offset(r), p)),
-            ],
+            steps: nuphy_steps(),
             // The runner calls parse(frame, productId, reading): the offset is fixed here, not taken from
             // it (PR #450; this port read 0x20 here already).
             fallback_steps: Some(vec![Step::new(nuphy_func_request(0x20), |f, p, _| nuphy_battery(f, 0x20, p))]),
@@ -688,8 +702,31 @@ pub(super) fn entries() -> Vec<Entry> {
                 "NuPhy keyboards (NuPhy IO)",
                 "keyboard",
                 0x19f5,
-                &[0xa011, 0x8f01, 0x2620, 0x1030, 0x1031, 0x1032, 0x1033, 0x1034, 0x1035, 0x1036, 0x1037, 0x1038, 0x103a, 0x103b, 0x103c],
+                &[0xa011, 0x2620, 0x1030, 0x1031, 0x1032, 0x1033, 0x1034, 0x1035, 0x1036, 0x1037, 0x1038, 0x103a, 0x103b, 0x103c],
             )
+        },
+        // The WH80's dongle: when GetBase gets no answer, the block an owner measured (krisgfx9 docs/nuphy.md):
+        // 36 bytes from offset 40, the level at byte 40 of the answer. It says 100 while the cable is in, with no
+        // charging flag. (this entry and the next: upgrade-electron 584ef59)
+        Entry {
+            channel: Some(vec![Rule::page(0x01).no_usage()]),
+            steps: nuphy_steps(),
+            fallback_steps: Some(vec![Step::new(vec![0x00, 0x55, 0x05, 0x00, 0x76, 0x36, 0x40, 0x00, 0x00], |f, _, _| {
+                if f.len() < 64 || f[0] != 0xaa || f[1] != 0x05 || f[4] != 0x36 || f[5] != 0x40 || f[6] != 0 || !nuphy_sum(f) {
+                    None
+                } else {
+                    level_only((f[40] ^ f[2]) & 0x7f)
+                }
+            })]),
+            ..Entry::new("NuPhy WH80 (2.4G dongle)", "keyboard", 0x19f5, &[0x8f01])
+        },
+        // Royal Kludge keyboards (K99, R87 Pro V2, R98 Pro GT, R99, T87, T98) on their 19f5 dongles: Royal Kludge's
+        // web driver (drive.rkgaming.com) lists them on this same collection, and MyFinder reads the 8f0b (an RK
+        // T98) with NuPhy's frames, the data XORed with byte 2. Not confirmed on hardware here.
+        Entry {
+            channel: Some(vec![Rule::page(0x01).no_usage()]),
+            steps: nuphy_steps(),
+            ..Entry::new("Royal Kludge keyboard (2.4G dongle)", "keyboard", 0x19f5, &[0x8f0b, 0x8f1f, 0x8f21, 0x8f22])
         },
         // AJAZZ AJ200 / AJ200P "NL AI" mice on their receivers (vendor 0x363c, issue #293), from OpenMouse
         // mouse-protocol (docs/ajazz-aj200p.md, checked on the ED1C receiver) as
@@ -754,8 +791,10 @@ pub(super) fn entries() -> Vec<Entry> {
         // and A7 31, passed to the trackball, answers A7 31 <level> <charging>. A7 31 is only sent once a
         // Nape Pro is linked. d027 (issue #292) is a keyboard-and-mouse receiver like the Link-KM, so it
         // is asked too.
+        // With no Nape Pro linked, a mouse on the same receiver (krisgfx9 read an M6 and a BM25 on d026).
         Entry {
-            channel: Some(vec![Rule::page(0xff60).usage(0x61)]),
+            channel: Some(vec![Rule::page(0xff60).usage(0x61), Rule::page(0xffc1).usage(0x01)]),
+            steps_on: vec![(0xffc1, vec![keychron_mouse()])],
             steps: vec![
                 Step::new(vec![0x00, 0xb2], |f, product_id, r| {
                     if product_id == 0x0440 {
@@ -858,7 +897,7 @@ pub(super) fn entries() -> Vec<Entry> {
         Entry {
             channel: Some(vec![Rule::page(0xffa0).usage(0x01)]),
             steps: vec![Step::new(pad(&[0x07, 0x03, 0x0a, 0x01], 32), gamesir_super_nova)],
-            ..Entry::new("GameSir Super Nova", "controller", 0x3537, &[0x103e])
+            ..Entry::new("GameSir Super Nova", "controller", 0x3537, &[0x103e, 0x1050, 0x100e]) // 1050 Tarantula Pro, 100e NovaPro on its cable
         },
         // BEITONG BTP-KP70A on its XInput dongle 20bc:5130 (issue #458; upgrade-electron e3ecfb6), as BEITONG's
         // own iControl 1.0.6 reads it (kp70.js, read 2026-12-12): the 0x00FF/0x0003 collection, 64-byte
@@ -1026,6 +1065,8 @@ mod tests {
                 "AULA Era75 (dongle)",
                 "AULA Era75 (cable)",
                 "NuPhy keyboards (NuPhy IO)",
+                "NuPhy WH80 (2.4G dongle)",
+                "Royal Kludge keyboard (2.4G dongle)",
                 "AJAZZ AJ200 (NL AI)",
                 "AJAZZ AJ179 V2",
                 "AJAZZ AJ179 V2 (cable)",

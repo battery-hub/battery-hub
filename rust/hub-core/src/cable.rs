@@ -97,8 +97,9 @@ fn explicit(id: &str) -> Option<Family> {
         "0b05:1d54" => fam("family:ASUS ProArt Keyboard KD300", Some(false), false), // its receiver, rog_omni.rs
         // ATK's Holtek mice on their cable (atk_holtek.rs), VGN's Dragonfly mice on theirs (their receivers:
         // gearhub.rs), and a MCHOSE A7e with its receiver (yjx.rs) (upgrade-electron a0ac74d)
-        "373b:10d8" | "373b:10ec" | "373b:112d" => fam("atkHoltek:373b", Some(true), false),
+        "373b:10d8" | "373b:10ec" | "373b:112d" | "373b:100d" | "373b:10c6" => fam("atkHoltek:373b", Some(true), false),
         "391d:1004" | "391d:1008" | "391d:1015" | "391d:1028" | "391d:102f" | "391d:1048" => fam("gearhub:391d", Some(true), false),
+        "258a:019d" => fam("compx:3554", Some(true), false), // AULA F68 on its cable; its receiver is compx.rs's
         "3837:4012" | "3837:4013" => fam("yjx:3837", Some(true), false),
         "3329:4b18" => fam("family:Audeze Maxwell Xbox", Some(false), false),
         "3329:4b1e" => fam("family:Audeze Maxwell Xbox", Some(true), false),
@@ -271,12 +272,13 @@ mod tests {
         let darmoshark = family_of(0x1915, 0xff10, "", Some("darmoshark")).map(|f| f.key); // its receiver has a driver of its own
         let omni = family_of(0x0b05, 0x1ace, "", Some("rog-omni")).map(|f| f.key); // so has the ROG OMNI receiver
         let kd300 = family_of(0x0b05, 0x1d54, "", Some("rog-omni")).map(|f| f.key); // and the KD300's
+        let f68 = family_of(0x3554, 0xfa09, "", Some("compx")).map(|f| f.key); // and AULA's F68's
         let all = table::devices();
         let lonely: Vec<&str> = all
             .iter()
             .filter(|e| e.wired)
             .filter(|e| !all.iter().any(|o| !o.wired && key(o) == key(e)))
-            .filter(|e| key(e) != darmoshark && key(e) != omni && key(e) != kd300)
+            .filter(|e| key(e) != darmoshark && key(e) != omni && key(e) != kd300 && key(e) != f68)
             .map(|e| e.name.as_str())
             .collect();
         assert_eq!(lonely, Vec::<&str>::new());

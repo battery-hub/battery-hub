@@ -25,6 +25,14 @@ use crate::{Channel, Hid, LogicalDevice, Model, Profile, Reading, Res};
 const RAZER: u16 = 0x1532;
 const REPORT_SIZE: usize = 90;
 const REPORT_ID: u8 = 0x00;
+/// Controllers take the same frame in a numbered report: 4 or 10, on interface 1 (Razer's rzDevice25Sage).
+/// (upgrade-electron 584ef59)
+const PADS: [(u16, u8); 9] =
+    [(0x0a4c, 4), (0x1025, 4), (0x1027, 4), (0x1030, 4), (0x1032, 4), (0x0a57, 10), (0x0a59, 10), (0x0a74, 10), (0x0a78, 10)];
+const PADS_ON_CABLE: [u16; 4] = [0x0a57, 0x0a74, 0x1025, 0x1030];
+/// A pad counts every question as use and would never fall asleep at the app's pace, so on its dongle it is
+/// asked only this often; in between its last answer stands.
+const PAD_ASK: Duration = Duration::from_secs(20 * 60);
 const CLASS_MISC: u8 = 0x07;
 const CMD_BATTERY: u8 = 0x80;
 const CMD_CHARGING: u8 = 0x84;
@@ -135,14 +143,14 @@ impl Io for Hid {
 /// it again (5 sends), the receiver timing out twice means the device is away, and "not supported"
 /// and the statuses after it are final.
 fn ask(io: &mut impl Io, path: &CStr, transaction_id: u8, command_id: u8) -> Res<Vec<u8>> {
-    ask_in(io, path, transaction_id, command_id, CLASS_MISC, 0x02)
+    ask_in(io, path, transaction_id, command_id, CLASS_MISC, 0x02, REPORT_ID)
 }
 
-/// `ask` for a command of another class (JS `ask(path, dev, transactionId, commandId, commandClass,
-/// dataSize)`).
-fn ask_in(io: &mut impl Io, path: &CStr, transaction_id: u8, command_id: u8, command_class: u8, data_size: u8) -> Res<Vec<u8>> {
+/// `ask` for a command of another class or in another report (JS `ask(path, dev, transactionId, commandId,
+/// commandClass, dataSize, reportId)`).
+fn ask_in(io: &mut impl Io, path: &CStr, transaction_id: u8, command_id: u8, command_class: u8, data_size: u8, report_id: u8) -> Res<Vec<u8>> {
     let mut request = Vec::with_capacity(REPORT_SIZE + 1);
-    request.push(REPORT_ID);
+    request.push(report_id);
     request.extend_from_slice(&build_request_in(transaction_id, command_id, command_class, data_size));
     let mut foreign = 0;
     let mut ours = false;
@@ -153,7 +161,7 @@ fn ask_in(io: &mut impl Io, path: &CStr, transaction_id: u8, command_id: u8, com
         let mut fresh = 0;
         for _ in 0..READS_PER_SEND {
             io.sleep(ANSWER_WAIT_MS);
-            let raw = io.get_feature_report(path, REPORT_ID, REPORT_SIZE + 1)?;
+            let raw = io.get_feature_report(path, report_id, REPORT_SIZE + 1)?;
             let report = raw.get(1..).unwrap_or_default(); // hidapi puts the report id first
             let status = report.first().copied();
             if status == Some(STATUS_BUSY) {
@@ -215,6 +223,27 @@ fn read_from(io: &mut impl Io, channel: &Channel, transaction_id: u8) -> Res<Rea
     let charging = ask(io, path, transaction_id, CMD_CHARGING).ok().map(|a| a[1] != 0);
     let capacity = js_round(f64::from(level[1]) * 100.0 / 255.0) as u8;
     Ok(Reading { capacity, charging, voltage_mv: None, parts: None, model: None })
+}
+
+/// JS `readPad`: a controller's level and charging, in its numbered report.
+fn read_pad(io: &mut impl Io, channel: &Channel, transaction_id: u8, report_id: u8) -> Res<Reading> {
+    let path = channel.path.as_c_str();
+    io.acquire(path)?;
+    let level = ask_in(io, path, transaction_id, CMD_BATTERY, CLASS_MISC, 0x02, report_id)?;
+    let charging = ask_in(io, path, transaction_id, CMD_CHARGING, CLASS_MISC, 0x02, report_id).ok().map(|a| a[1] != 0);
+    // a charging pad can answer 0 as well
+    if level[1] == 0 {
+        return Err(if charging == Some(true) { super::tabled::WAITING } else { "device is off" }.into());
+    }
+    let capacity = js_round(f64::from(level[1]) * 100.0 / 255.0) as u8;
+    Ok(Reading { capacity, charging, voltage_mv: None, parts: None, model: None })
+}
+
+/// JS `padReadings`: logical device id -> when a pad on its dongle was asked, and what it answered.
+static PAD_READINGS: LazyLock<Mutex<HashMap<String, (Instant, Reading)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn pad_readings() -> MutexGuard<'static, HashMap<String, (Instant, Reading)>> {
+    PAD_READINGS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// JS `working`: logical device id -> path of the collection that answered.
@@ -287,7 +316,7 @@ fn read_docked(io: &mut impl Io, d: &LogicalDevice, channel: &Channel, transacti
     }
     let path = channel.path.as_c_str();
     io.acquire(path)?;
-    let model = match ask_in(io, path, transaction_id, CMD_DOCKED, CLASS_DEVICE, 0x1f) {
+    let model = match ask_in(io, path, transaction_id, CMD_DOCKED, CLASS_DEVICE, 0x1f, REPORT_ID) {
         Ok(args) => docked_model(&args).map(|m| Model::new(&m)),
         Err(_) => cached.and_then(|(_, m)| m),
     };
@@ -321,12 +350,18 @@ fn is_mouse(c: &Channel) -> bool {
 /// collection will do better. The most telling error is kept.
 fn read_battery_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
     let (_, transaction_id, _) = *entry(d.product_id).ok_or_else(|| "unsupported device".to_string())?;
+    let pad_report = PADS.iter().find(|(pid, _)| *pid == d.product_id).map(|&(_, report_id)| report_id);
+    if let Some((at, reading)) = pad_readings().get(&d.id) {
+        if reading.charging != Some(true) && at.elapsed() < PAD_ASK {
+            return Ok(reading.clone());
+        }
+    }
     let remembered = working().get(&d.id).cloned();
     let known = remembered.and_then(|path| d.channels.iter().find(|c| c.path == path));
     let channels: Vec<&Channel> = match known {
         Some(channel) => vec![channel],
         None => {
-            let mut all: Vec<&Channel> = d.channels.iter().collect();
+            let mut all: Vec<&Channel> = d.channels.iter().filter(|c| pad_report.is_none() || c.interface == 1).collect();
             // stable, like JS Array.prototype.sort
             all.sort_by(|a, b| a.interface.cmp(&b.interface).then(is_mouse(b).cmp(&is_mouse(a))));
             all
@@ -334,8 +369,15 @@ fn read_battery_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
     };
     let mut error: Option<String> = None;
     for channel in channels {
-        match read_from(io, channel, transaction_id) {
+        let result = match pad_report {
+            Some(report_id) => read_pad(io, channel, transaction_id, report_id),
+            None => read_from(io, channel, transaction_id),
+        };
+        match result {
             Ok(mut reading) => {
+                if pad_report.is_some() && !PADS_ON_CABLE.contains(&d.product_id) {
+                    pad_readings().insert(d.id.clone(), (Instant::now(), reading.clone()));
+                }
                 working().insert(d.id.clone(), channel.path.clone());
                 if DOCKS.contains(&d.product_id) {
                     if let Ok(Some(model)) = read_docked(io, d, channel, transaction_id) {
@@ -356,6 +398,7 @@ fn read_battery_with(io: &mut impl Io, d: &LogicalDevice) -> Res<Reading> {
         }
     }
     working().remove(&d.id);
+    pad_readings().remove(&d.id);
     Err(error.unwrap_or_else(|| "no command channel".into()))
 }
 
@@ -828,5 +871,71 @@ mod tests {
         let mut io = Mock::default();
         assert_eq!(read_battery_with(&mut io, &d), Err("unsupported device".into()));
         assert!(io.sent.is_empty());
+    }
+
+    // ---- test/devices-30e.test.js (upgrade-electron 584ef59) ----
+
+    /// A Razer pad: takes the 90-byte frame after report id `report_id` only, on every collection.
+    struct Pad {
+        report_id: u8,
+        level: u8,
+        charging: u8,
+        asked: Vec<u8>,
+    }
+
+    impl Io for Pad {
+        fn acquire(&mut self, _path: &CStr) -> Res<()> {
+            Ok(())
+        }
+        fn send_feature_report(&mut self, _path: &CStr, bytes: &[u8]) -> Res<()> {
+            if bytes[0] != self.report_id {
+                return Err(ERR_SEND_FEATURE.into());
+            }
+            self.asked.push(bytes[8]);
+            Ok(())
+        }
+        fn get_feature_report(&mut self, _path: &CStr, report_id: u8, _length: usize) -> Res<Vec<u8>> {
+            let command = *self.asked.last().unwrap();
+            let mut raw = reply(STATUS_OK, command, if command == CMD_BATTERY { self.level } else { self.charging })?;
+            raw[0] = report_id;
+            Ok(raw)
+        }
+        fn sleep(&mut self, _ms: u64) {}
+    }
+
+    fn pad(report_id: u8, level: u8, charging: u8) -> Pad {
+        Pad { report_id, level, charging, asked: Vec::new() }
+    }
+
+    #[test]
+    fn wolverine_the_usual_frame_in_report_4_or_10_on_interface_1_only() {
+        // interface 0 has no such report: it isn't even asked (it would be sent to first)
+        let v3 = device("razer-pad-v3", 0x0a4c, &[("p0", 0), ("p1", 1)]);
+        assert_eq!(read_battery_with(&mut pad(4, 244, 0), &v3), Ok(Reading::new(96, false)), "raw 244 on a real pad");
+        assert_eq!(working().get("razer-pad-v3").map(|p| p.to_string_lossy().into_owned()).as_deref(), Some("p1"));
+        let v4 = device("razer-pad-v4", 0x0a74, &[("p1", 1)]);
+        assert_eq!(read_battery_with(&mut pad(10, 128, 1), &v4), Ok(Reading::new(50, true)));
+        let family = |pid| crate::cable::family_of(RAZER, pid, "", Some("razer")).unwrap();
+        assert_eq!(family(0x0a74).cable, Some(true));
+        assert_eq!(family(0x0a78).key, family(0x0a74).key);
+    }
+
+    #[test]
+    fn wolverine_on_its_dongle_is_left_to_fall_asleep_one_question_in_20_minutes() {
+        let d = device("razer-pad-sleep", 0x0a4c, &[("p1", 1)]);
+        let mut p = pad(4, 200, 0);
+        assert_eq!(read_battery_with(&mut p, &d), Ok(Reading::new(78, false)));
+        p.level = 100;
+        assert_eq!(read_battery_with(&mut p, &d), Ok(Reading::new(78, false)));
+        assert_eq!(p.asked, [CMD_BATTERY, CMD_CHARGING], "level and charging, once");
+        // on its cable it is asked every time
+        let wired = device("razer-pad-wired", 0x0a57, &[("p1", 1)]);
+        let mut p = pad(10, 200, 0);
+        assert!(read_battery_with(&mut p, &wired).is_ok() && read_battery_with(&mut p, &wired).is_ok());
+        assert_eq!(p.asked.len(), 4);
+        let zero = |id: &str, charging| read_battery_with(&mut pad(10, 0, charging), &device(id, 0x0a78, &[("p1", 1)]));
+        assert_eq!(zero("razer-pad-off", 0), Err("device is off".into()));
+        // 0 while it charges isn't "off"
+        assert_eq!(zero("razer-pad-charging", 1), Err(crate::drivers::tabled::WAITING.into()));
     }
 }

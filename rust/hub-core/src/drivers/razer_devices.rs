@@ -126,6 +126,17 @@ pub static RAZER_DEVICES: &[(u16, u8, &str)] = &[
     (0xb007, 0x1f, "deathadder v4 hyperspeed"),
     (0xb00a, 0x1f, "basilisk v3 pro 35k xbox edition wired"),
     (0xb00b, 0x1f, "basilisk v3 pro 35k xbox edition wireless"),
+    // Controllers, from Razer's own web app (products 2636, 2676, 2647, 4133, 4144); the V3 Pro was read on a real pad
+    // (T13nou/wolverine-v3-pro-battery). They number the report: see PADS in razer.rs. (upgrade-electron 584ef59)
+    (0x0a4c, 0x1f, "wolverine v3 pro"),
+    (0x0a57, 0x1f, "wolverine v3 pro pc wired"),
+    (0x0a59, 0x1f, "wolverine v3 pro pc wireless"),
+    (0x0a74, 0x1f, "wolverine v4 pro wired"),
+    (0x0a78, 0x1f, "wolverine v4 pro wireless"),
+    (0x1025, 0x1f, "wolverine v3 pro playstation wired"),
+    (0x1027, 0x1f, "wolverine v3 pro playstation wireless"),
+    (0x1030, 0x1f, "raiju v3 pro signature wired"),
+    (0x1032, 0x1f, "raiju v3 pro signature wireless"),
 ];
 
 #[cfg(test)]
@@ -154,7 +165,7 @@ mod tests {
     /// (hex without padding, as JS toString(16) writes it), computed from the JS module.
     #[test]
     fn the_table_is_the_js_table() {
-        assert_eq!(RAZER_DEVICES.len(), 109);
+        assert_eq!(RAZER_DEVICES.len(), 118);
         let mut hash: u32 = 0x811c9dc5;
         for (pid, tid, name) in RAZER_DEVICES {
             for b in format!("{pid:x},{tid:x},{name}\n").bytes() {
@@ -162,7 +173,7 @@ mod tests {
                 hash = hash.wrapping_mul(0x01000193);
             }
         }
-        assert_eq!(hash, 0x14e9fb40);
+        assert_eq!(hash, 0x5153b438);
         assert_eq!(RAZER_DEVICES[0], (0x001f, 0xff, "naga epic"));
         assert_eq!(RAZER_DEVICES[108], (0xb00b, 0x1f, "basilisk v3 pro 35k xbox edition wireless"));
         // test/check-1203 'Razer Mouse Dock Pro 1532:00a4 (#336) is read with transaction id 0x1F'

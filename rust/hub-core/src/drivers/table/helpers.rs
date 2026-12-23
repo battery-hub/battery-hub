@@ -868,9 +868,14 @@ pub fn nuphy_refused(f: &[u8], cmd: u8, product_id: u16) -> bool {
     product_id == 0x2620 && f.len() >= 3 && f[0] == 0xaa && f[1] == cmd && f[2] == 0xff
 }
 
+/// table.js `nuphySum`: NuPhy's sum, over the bytes as sent.
+pub fn nuphy_sum(f: &[u8]) -> bool {
+    f.len() > 4 && f[4..].iter().fold(0u8, |sum, b| sum.wrapping_add(*b)) == f[3]
+}
+
 /// NuPhy IO's GetFunc 05 reply for the battery byte at offset `off` (see the NuPhy entry):
-/// AA 05 00 <sum of bytes 4..> 01 <off lo> <off hi> 00 <value>: percent in bits 0-6, charging in
-/// bit 7. JS default `off` 0x20 (mode 0). The U1 dongle's refusal fails the read
+/// AA 05 <key> <sum of bytes 4..> 01 <off lo> <off hi> 00 <value XOR key>: percent in bits 0-6, charging
+/// in bit 7. The key is 0 on a cable; dongles may use one (MyFinder; upgrade-electron 584ef59). JS default `off` 0x20 (mode 0). The U1 dongle's refusal fails the read
 /// ([`NUPHY_NO_LEVEL`], JS throws it).
 pub fn nuphy_battery(f: &[u8], off: u16, product_id: u16) -> Option<Part> {
     if nuphy_refused(f, 0x05, product_id) {
@@ -879,7 +884,6 @@ pub fn nuphy_battery(f: &[u8], off: u16, product_id: u16) -> Option<Part> {
     if f.len() < 9
         || f[0] != 0xaa
         || f[1] != 0x05
-        || f[2] != 0
         || f[4] != 1
         || u16::from(f[5]) != (off & 0xff)
         || u16::from(f[6]) != (off >> 8)
@@ -887,11 +891,11 @@ pub fn nuphy_battery(f: &[u8], off: u16, product_id: u16) -> Option<Part> {
     {
         return None;
     }
-    if f[4..].iter().fold(0u8, |sum, b| sum.wrapping_add(*b)) != f[3] {
+    if !nuphy_sum(f) {
         return None;
     }
-    let level = f[8] & 0x7f;
-    (1..=100).contains(&level).then(|| Part::new(level, f[8] & 0x80 != 0))
+    let value = f[8] ^ f[2];
+    level_in(value & 0x7f, value & 0x80 != 0)
 }
 
 /// JS `qhwSeq`: the running sequence byte of [`qhw_request`] (module state, shared by all devices).

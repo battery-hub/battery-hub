@@ -1,8 +1,9 @@
 //! More table entries: the mice added for 3.0, the port of src/main/hid/drivers/table-more.js
-//! (upgrade-electron a0ac74d). Each one says where its bytes come from. None of them is confirmed on
+//! (upgrade-electron a0ac74d, 584ef59). Each one says where its bytes come from. None of them is confirmed on
 //! hardware by us (unconfirmed.rs).
 
-use super::devices4::{finalmouse_report, g_wolves_new_step, g_wolves_old_step};
+use super::devices2::{bytech_keyboard, sonix_info_steps};
+use super::devices4::{atk_evision_power, atk_evision_start, finalmouse_report, g_wolves_new_step, g_wolves_old_step, pmo_reply};
 use super::helpers::*;
 use super::{re, Entry, Fields, Part, Rule, Step, Via};
 use crate::drivers::zowie::percent_of;
@@ -29,6 +30,11 @@ fn on_cable(step: Step) -> Step {
 /// JS `mouse(name, vendorId, productIds, channel, steps)`.
 fn mouse(name: &str, vendor_id: u16, product_ids: &[u16], channel: Vec<Rule>, steps: Vec<Step>) -> Entry {
     Entry { channel: Some(channel), steps, ..Entry::new(name, "mouse", vendor_id, product_ids) }
+}
+
+/// JS `keyboard(name, vendorId, productIds, channel, steps)`.
+fn keyboard(name: &str, vendor_id: u16, product_ids: &[u16], channel: Vec<Rule>, steps: Vec<Step>) -> Entry {
+    Entry { kind: "keyboard", ..mouse(name, vendor_id, product_ids, channel, steps) }
 }
 
 /// JS `...cable(family)`: the entry of the mouse on its cable.
@@ -374,12 +380,238 @@ fn vaxee_level(wired: bool) -> Step {
     vaxee_step(0x0b, move |v| (1..=20).contains(&v).then(|| if wired { Part::new(v * 5, true) } else { Part::level(v * 5) }))
 }
 
+/// AJAZZ's SONiX keyboards on their cable (ajazz.driveall.cn): the whole device info in one 48-byte packet, level
+/// at 25, charging at 26 (MyFinder read the 8039 so); on 32-byte reports in two packets, as on the dongles.
+fn sonix_cable() -> Step {
+    Step::new(pad(&[0x00, 0xaa, 0x10, 0x30, 0, 0, 0, 0x01], 65), |f, _, _| {
+        if f.len() < 27 || f[0] != 0x55 || f[1] != 0x10 || f[3] != 0 || f[4] != 0 {
+            None
+        } else {
+            level_in(f[25], f[26] == 1 || f[26] == 2)
+        }
+    })
+}
+
+fn sonix_pages() -> Vec<Rule> {
+    [0xff68, 0xff80, 0xff60, 0xff00, 0xff01, 0xff1b].into_iter().map(Rule::page).collect()
+}
+
+/// AJAZZ's mice on SONiX chips (the same driver): A0 = the mouse's info, 24 the mode, 25 the level, 26 charging.
+/// It sends 55 FB 02 <charging> <level> by itself.
+fn sonix_mouse(length: usize, data: u8, last: u8) -> Step {
+    Step::new(pad(&[0x00, 0xaa, 0xa0, data, 0, 0, 0, last], length), |f, _, _| {
+        if f.len() < 5 || f[0] != 0x55 {
+            None
+        } else if f[1] == 0xfb && f[2] == 0x02 {
+            level_in(f[4], f[3] == 1)
+        } else if f.len() < 27 || f[1] != 0xa0 {
+            None
+        } else {
+            level_in(f[25], f[26] == 1)
+        }
+    })
+}
+
+fn sonix_mouse_entry(name: &str, product_ids: &[u16], wired: bool) -> Entry {
+    Entry {
+        family: Some("AJAZZ mouse (SONiX)".into()),
+        wired,
+        fallback_steps: Some(vec![sonix_mouse(33, 0x18, 0)]),
+        fallback_on_refusal: true,
+        ..mouse(name, 0x0c45, product_ids, sonix_pages(), vec![sonix_mouse(65, 0x38, 1)])
+    }
+}
+
+/// ATK's "HFD" keyboards (ATK HUB): AA FD asks a receiver whether the keyboard is there.
+fn hfd_link() -> Step {
+    Step::new(pad(&[0x00, 0xaa, 0xfd], 33), |f, _, _| match f {
+        [0xaa | 0x55, 0xfd, 1, ..] => Some(Part::empty()),
+        [0xaa | 0x55, 0xfd, 2, ..] => Some(OFFLINE),
+        _ => None,
+    })
+}
+
+/// 02 96 24, the level of ATK's "HFD" keyboards.
+fn hfd_level() -> Step {
+    Step::new(pad(&[0x00, 0x02, 0x96, 0x24], 33), |f, _, _| match f {
+        [0x02, 0x96, 0x24, level, charging, ..] => level_in(*level, *charging != 0),
+        _ => None,
+    })
+}
+
+/// VGN's mice on BY Tech's SDK (hub.vgnlab.com, vendor-bytech): the hello, then 08 02 = status, sums included.
+/// 5 mode, 6 linked, 7 level with charging on top; bit 7 of byte 4 is an error, bit 4 of byte 3 another frame form.
+fn bytech_mouse() -> Vec<Step> {
+    vec![
+        Step::new(vec![0x08, 0xfd, 0x00, 0xfa], |f, _, _| f.starts_with(&[0x08, 0xfd]).then(Part::empty)).with_timeout(400).optional(),
+        Step::new(vec![0x08, 0x02, 0x00, 0x00, 0x00, 0xf5], |f, _, _| {
+            if f.len() < 7 || f[0] != 0x08 || (f[1] != 0x29 && f[2] != 0) || f[3] & 0x10 != 0 {
+                return None;
+            }
+            if f[1] == 0x29 && f[2] == 0x05 {
+                return level_in(f[5] & 0x7f, f[5] >= 0x80);
+            }
+            if f[1] != 0x02 || f[4] & 0x80 != 0 || f.len() < 8 {
+                return None;
+            }
+            if f[6] != 1 {
+                return Some(OFFLINE);
+            }
+            level_in(f[7] & 0x7f, f[7] >= 0x80)
+        }),
+    ]
+}
+
+/// PMO's keyboards on their cable (krisgfx9, on a Wave 75): the dongle's frames, 64 bytes long. The charging byte
+/// stayed 0 on a charging keyboard; on this cable it charges anyway.
+fn pmo_cable() -> Vec<Step> {
+    vec![
+        Step::new(pad(&[0x00, 0xaa, 0x10, 0, 0, 0x38], 65), |f, _, _| pmo_reply(f, 0x10).then(Part::empty)),
+        Step::new(pad(&[0x00, 0xaa, 0x30, 0, 0, 0x18], 65), |f, _, _| if pmo_reply(f, 0x30) { level_in(f[8], true) } else { None }),
+        Step::no_reply(pad(&[0x00, 0xaa, 0x11, 0, 0, 0x38], 65), 30),
+    ]
+}
+
+/// WOB Rainy75 V2 (three projects): BE BB 06 <level> <state> ED about every 5 seconds. They differ on state 1; 2 is
+/// charging in all of them.
+fn rainy_v2() -> Step {
+    Step::listen(|f, _, _| match f {
+        [0xbe, 0xbb, 0x06 | 0x00 | 0x0a | 0x0e, level, state, 0xed, ..] => level_in(*level, *state == 2),
+        _ => None,
+    })
+    .with_timeout(6000)
+}
+
+/// Lofree Hyzen (Lofree's own web driver; f-hub and HaloBattery have the full frames): 01 starts, AA = is the
+/// keyboard there, 1A = the level at 8, 02 ends. No charging flag.
+fn hyzen_steps(receiver: bool) -> Vec<Step> {
+    let ask = |command: u8| pad(&[0x04, 0x00, 0x00, command], 32);
+    let replies = |f: &[u8], command: u8| f.len() >= 9 && f[0] == 0x04 && f[3] == command;
+    let mut steps = vec![Step::no_reply(ask(0x01), 30)];
+    if receiver {
+        steps.push(Step::new(ask(0xaa), move |f, _, _| {
+            if !replies(f, 0xaa) {
+                None
+            } else {
+                Some(if f[8] != 0 { Part::empty() } else { OFFLINE })
+            }
+        }));
+    }
+    steps.push(Step::new(ask(0x1a), move |f, _, _| {
+        if !replies(f, 0x1a) {
+            None
+        } else if receiver {
+            level_only(f[8])
+        } else {
+            level_in(f[8], true)
+        }
+    }));
+    steps.push(Step::no_reply(ask(0x02), 30));
+    steps
+}
+
+/// Attack Shark X3 Air and R1 PRO (the maker's web driver, "ch585"): report 3, <model> 40|41 <state> <level>, sent
+/// by the mouse; 3 = charging. Nobody has shown yet that it comes without that page open.
+fn ch585() -> Step {
+    Step::listen(|f, _, _| match f {
+        [0x03, 0x53 | 0x51, 0x40 | 0x41, state, level, ..] => level_in(*level, *state == 3),
+        _ => None,
+    })
+}
+
+/// AULA F68 on its cable (AULA's and MCHOSE's hubs send the same): 87 = read, level at 8, high nibble of 9 =
+/// charging.
+fn aula_f68() -> Step {
+    Step::feature(0x06, 520, |f, _, _| if f.len() < 10 || f[0] != 0x06 { None } else { level_in(f[8], f[9] >> 4 == 1) })
+        .with_request(pad(&[0x06, 0x87, 0x00, 0x00, 0x01, 0x00, 0x02], 520))
+        .with_wait(50)
+        .with_tries(4)
+}
+
+/// The keyboards on their cables and dongles, and the mice on newer chips (upgrade-electron 584ef59).
+fn keyboards_and_new_chips() -> Vec<Entry> {
+    let via = || at(0xff60, 0x61);
+    let ff04 = || at(0xff04, 0x01);
+    let ff1c = || at(0xff1c, 0x92);
+    let mut v = vec![
+        cable(
+            "AULA keyboards (SONiX)",
+            Entry {
+                fallback_steps: Some(sonix_info_steps()),
+                fallback_on_refusal: true,
+                ..keyboard(
+                    "AJAZZ, AULA, Epomaker keyboards (SONiX) (cable)",
+                    0x0c45,
+                    &[
+                        0x8009, 0x800a, 0x800d, 0x800f, 0x8029, 0x8033, 0x8039, 0x8043, 0x8044, 0x8045, 0x8046, 0x8049, 0x8050, 0x8051,
+                        0x8052, 0x8053, 0x8054, 0x8070, 0x8099, 0x809b, 0x80a0, 0x80b0, 0x80b1, 0x80b2,
+                    ],
+                    sonix_pages(),
+                    vec![sonix_cable()],
+                )
+            },
+        ),
+        sonix_mouse_entry("AJAZZ mouse (SONiX receiver)", &[0xfef8], false),
+        sonix_mouse_entry("AJAZZ mouse (SONiX) (cable)", &[0xfb00, 0xfb01], true),
+    ];
+    // BY Tech keyboards read with the V98Pro V4's question (VGN HUB's and ATK HUB's lists).
+    for (name, vendor_id, dongle, wired) in
+        [("VGN V87Pro V2", 0x391d, 0x2a06, 0x2015), ("VGN V108Pro", 0x391d, 0x2a08, 0x2018), ("ATK V75X Ultra", 0x373b, 0x124b, 0x1247)]
+    {
+        v.push(keyboard(name, vendor_id, &[dongle], via(), vec![bytech_keyboard()]));
+        v.push(cable(name, keyboard(&format!("{name} (cable)"), vendor_id, &[wired], via(), vec![bytech_keyboard()])));
+    }
+    for (name, receiver, wired) in [
+        ("VGN Dragonfly F1 V2 SE+", 0x1a2e, 0x1033),
+        ("VGN Dragonfly F1 V2 Pro+", 0x1a37, 0x103e),
+        ("VGN Dragonfly 3 Plus", 0x1a4a, 0x1059),
+        ("VGN Dragonfly M3 SE+", 0x1a44, 0x1053),
+    ] {
+        v.push(mouse(name, 0x391d, &[receiver], ff04(), bytech_mouse()));
+        v.push(cable(name, mouse(&format!("{name} (cable)"), 0x391d, &[wired], ff04(), bytech_mouse())));
+    }
+    let x3_air = |name: &str, product_ids: &[u16]| Entry { channel: None, ..mouse(name, 0x1a86, product_ids, vec![], vec![ch585()]) };
+    v.extend([
+        cable(
+            "ATK YOGO 75",
+            keyboard(
+                "ATK YOGO 75 (cable)",
+                0x373b,
+                &[0x119b, 0x119c],
+                via(),
+                vec![
+                    Step::new(pad(&[0x00, 0xaa, 0x10, 0, 0, 0, 0x01], 33), atk_evision_start),
+                    Step::new(pad(&[0x00, 0xaa, 0x30, 0, 0, 0, 0x02], 33), atk_evision_power),
+                ],
+            ),
+        ),
+        keyboard("ATK A87 PRO, A98, A98 Pro", 0x373b, &[0x111f, 0x114e, 0x1152], via(), vec![hfd_link(), hfd_level()]),
+        cable(
+            "ATK A87 PRO, A98, A98 Pro",
+            keyboard("ATK A87 PRO, A98, A98 Pro (cable)", 0x373b, &[0x111e, 0x114d, 0x1151], via(), vec![hfd_level()]),
+        ),
+        cable(
+            "PMO keyboard (2.4G receiver)",
+            keyboard("PMO keyboard (cable)", 0x36b0, &[0x3009, 0x3004, 0x302b, 0x3012], via(), pmo_cable()),
+        ),
+        keyboard("WOB Rainy75 V2", 0x36b0, &[0x3071], via(), vec![rainy_v2()]),
+        cable("WOB Rainy75 V2", keyboard("WOB Rainy75 V2 (cable)", 0x36b0, &[0x3075], via(), vec![rainy_v2()])),
+        keyboard("Lofree Hyzen", 0x388d, &[0x0025], ff1c(), hyzen_steps(true)),
+        cable("Lofree Hyzen", keyboard("Lofree Hyzen (cable)", 0x388d, &[0x0024, 0x0029], ff1c(), hyzen_steps(false))),
+        cable("AULA F68", keyboard("AULA F68 (cable)", 0x258a, &[0x019d], at(0xff00, 0x01), vec![aula_f68()])),
+        x3_air("Attack Shark X3 Air, R1 PRO", &[0xfa60]),
+        cable("Attack Shark X3 Air, R1 PRO", x3_air("Attack Shark X3 Air, R1 PRO (cable)", &[0xfab2, 0xfab1])),
+    ]);
+    v
+}
+
 pub(super) fn entries() -> Vec<Entry> {
     let ninjutso = |name: &str, product_ids: &[u16], family: &str| cable(family, mouse(name, 0x093a, product_ids, ninjutso_channels(), ninjutso_steps()));
     let e_s = || vec![Rule::page(0xff05), Rule::page(0xff00)];
     let odd: Vec<u16> = (0x03..=0x15).step_by(2).collect();
     let even: Vec<u16> = odd.iter().map(|id| id + 1).collect();
-    let mut v = vec![
+    let mut v = keyboards_and_new_chips();
+    v.extend([
         sora_v2_entry("Ninjutso Sora V2", &[0xae1c, 0xae8c, 0xae8a], false),
         sora_v2_entry("Ninjutso Sora V2", &[0xae11, 0xae12, 0xae13, 0xae14, 0xae15, 0xae16], true),
         sora_v2_entry("Sprime PM1", &[0xac1c, 0xad8c], false),
@@ -444,7 +676,7 @@ pub(super) fn entries() -> Vec<Entry> {
                 vec![vaxee_level(true)],
             ),
         ),
-    ];
+    ]);
     v.extend(g_wolves());
     v.extend([
         // Two sources saw the Fenrir answer two different frames, so the second is asked when the first gets no
@@ -493,6 +725,7 @@ pub(super) fn entries() -> Vec<Entry> {
             "Waizowl TRIAINA 8K",
             mouse("Waizowl TRIAINA 8K (cable)", 0x1915, &[0x3302], nordic(), vec![on_cable(triaina(0x01, 0x1e))]),
         ),
+        mouse("Lemokey LM7 Air", 0x362d, &[0xd041], nordic(), vec![Step::new(nordic_request(0x01, 0x1e), nordic_battery)]),
         // Keychron's 4K mice (Keychron Launcher; krisgfx9 read d038): the same frame.
         mouse("Keychron 4K mouse", 0x3434, &[0xd038], nordic(), vec![Step::new(nordic_request(0x41, 0xde), nordic_battery)]),
         cable(
@@ -500,7 +733,7 @@ pub(super) fn entries() -> Vec<Entry> {
             mouse(
                 "Keychron 4K mouse (cable)",
                 0x3434,
-                &[0xd03c, 0xd037, 0xd041, 0xd040, 0xd045, 0xd046],
+                &[0xd03c, 0xd037, 0xd041, 0xd040, 0xd045, 0xd046, 0xd077, 0x2801], // d077 G3 Air, 2801 LM7 Air
                 nordic(),
                 vec![Step::new(nordic_request(0x01, 0x1e), nordic_battery)],
             ),

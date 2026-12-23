@@ -23,8 +23,9 @@ const ATK: u16 = 0x373b;
 /// battery byte 8 (0x80 charging), link byte 9. Not confirmed on hardware. (upgrade-electron 5b32f6e)
 const PRODUCTS: [u16; 5] = [0x10f0, 0x10f1, 0x1178, 0x100f, 0x1010];
 /// ATK X1, U2 Pro and A9 Pro (Holtek) on their cable, from ATK HUB 3.2.37, which looks at the link byte on
-/// dongles only. Not confirmed on hardware. (upgrade-electron a0ac74d)
-const CABLES: [u16; 3] = [0x10d8, 0x10ec, 0x112d];
+/// dongles only; and FGG's MADLIONS MAD G / MAD G Pro on theirs (FGG HUB). Not confirmed on hardware.
+/// (upgrade-electron a0ac74d, 584ef59)
+const CABLES: [u16; 5] = [0x10d8, 0x10ec, 0x112d, 0x100d, 0x10c6];
 const PAGE: u16 = 0xff10;
 const GET_CONFIG: u8 = 0x82;
 const REPLY_MS: u64 = 1500;

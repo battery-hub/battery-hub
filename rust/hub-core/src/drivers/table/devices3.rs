@@ -265,6 +265,7 @@ const ULTRA_LINK: &[(u16, &str, &[u16])] = &[
         ],
     ),
     (0x362d, "SKN Ultra-Link 8K", &[0xd028]),
+    (0x362d, "Lemokey G1", &[0xd033]), // on its cable (csutcliff's keychron-battery-dkms; upgrade-electron 584ef59)
     // Keychron's Wireless Link-KM 362d:d107 (Type A, issue #342) / d108 (Type C): the Launcher always uses
     // this 8K mouse protocol when 0xFFC1/0x0001 is there (read 2026-12-13). Not confirmed on hardware.
     // (upgrade-electron b3f42d5)
@@ -279,13 +280,26 @@ const ULTRA_LINK: &[(u16, &str, &[u16])] = &[
     ),
 ];
 
-/// One entry of [`ULTRA_LINK`]. From the Linux keychron-battery-dkms module and HaloBattery issue
+/// table.js `keychronMouse`: Keychron's B3 06. From the Linux keychron-battery-dkms module and HaloBattery issue
 /// #373, checked there on a real M6 8K: output report b3 06 on 0xFFC1, the reply b4 06 ... holds
 /// level | 0x80 (charging) at byte 20. Windows refuses it as a feature report. Keyboards behind the
 /// receiver may not answer.
 ///
 /// Keychron Launcher also takes the receiver's pushed status, b6 e2 <mode> <linked> <charging>
 /// <level> (its "monitor-base" frame; #164's scan: b6 e2 01 01 00 55 = 85 %, the owner's level).
+pub(super) fn keychron_mouse() -> Step {
+    Step::new(pad(&[0xb3, 0x06], 64), |f, _, _| {
+        if f.len() >= 6 && f[0] == 0xb6 && f[1] == 0xe2 {
+            return if f[3] != 1 { None } else { level_in(f[5], f[4] != 0) };
+        }
+        if f.len() < 21 || f[0] != 0xb4 || f[1] != 0x06 {
+            return None;
+        }
+        Some(level_in(f[20] & 0x7f, f[20] >= 0x80).unwrap_or(OFFLINE))
+    })
+}
+
+/// One entry of [`ULTRA_LINK`].
 fn ultra_link(vendor_id: u16, name: &str, product_ids: &[u16]) -> Entry {
     Entry {
         // the JD Jingzao JZM5 behind d107 answers on 008C (JZM5-Battery, measured; issue #342)
@@ -294,25 +308,7 @@ fn ultra_link(vendor_id: u16, name: &str, product_ids: &[u16]) -> Entry {
         } else {
             vec![Rule::page(0xffc1).usage(0x01)]
         }),
-        steps: vec![Step::new(pad(&[0xb3, 0x06], 64), |f, _, _| {
-            if f.len() >= 6 && f[0] == 0xb6 && f[1] == 0xe2 {
-                return if f[3] != 1 {
-                    None
-                } else if (1..=100).contains(&f[5]) {
-                    Some(Part::new(f[5], f[4] != 0))
-                } else {
-                    None
-                };
-            }
-            if f.len() < 21 || f[0] != 0xb4 || f[1] != 0x06 {
-                return None;
-            }
-            let level = f[20] & 0x7f;
-            if level == 0 || level > 100 {
-                return Some(OFFLINE);
-            }
-            Some(Part::new(level, f[20] >= 0x80))
-        })],
+        steps: vec![keychron_mouse()],
         ..Entry::new(name, "mouse", vendor_id, product_ids)
     }
 }
@@ -1369,7 +1365,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 88);
+        assert_eq!(mine.len(), 89);
         for e in &mine {
             for &p in &e.product_ids {
                 // an entry matched on its name (the MCHOSE V9 PRO) is looked for under that name
@@ -1440,7 +1436,7 @@ mod tests {
     fn entries_keep_the_js_order_and_fields() {
         let mine = entries();
         let names: Vec<&str> = mine.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(&names[..16], &[
+        assert_eq!(&names[..17], &[
             "HECATE G5 Max",
             "HECATE G5 Max (dock base)",
             "HECATE G5 MAX v2",
@@ -1455,11 +1451,12 @@ mod tests {
             "AJAZZ AJ159 NearLink (cable)",
             "Keychron Ultra-Link 8K",
             "SKN Ultra-Link 8K",
+            "Lemokey G1",
             "Keychron Link-KM",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[86], "Lenovo Wireless VoIP Headset");
-        assert_eq!(names[87], "Logitech G321");
+        assert_eq!(names[87], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[88], "Logitech G321");
         let core = names.iter().position(|n| *n == "HyperX Cloud Core Wireless").unwrap();
         assert_eq!(&names[core + 1..core + 3], ["HyperX Cloud Stinger Core Wireless", "HyperX Cloud Stinger Core Wireless (HP)"], "8dec3be");
         let x2 = names.iter().position(|n| *n == "Logitech G PRO X 2").unwrap();

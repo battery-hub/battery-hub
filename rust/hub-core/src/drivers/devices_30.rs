@@ -1380,3 +1380,224 @@ fn the_headsets_and_microphones_are_on_the_not_confirmed_list() {
         assert!(asked_about(id), "{id}");
     }
 }
+
+// ---- test/devices-30e.test.js: Razer controllers (razer.rs), keyboards on their cables and dongles, and mice (upgrade-electron 584ef59) ----
+
+const VIA: Coll = (0xff60, 0x61, 1);
+
+/// `read` for a device with several collections, or one that sends by itself (`stream`).
+fn read_on(vendor_id: u16, product_id: u16, channels: &[Coll], stream: &[&[u8]], answer: impl Fn(&[u8]) -> Vec<Vec<u8>>) -> Res<Reading> {
+    let d = device(vendor_id, product_id, channels);
+    assert_eq!(detect(&d).map(|x| x.id()), Some("tabled"), "{vendor_id:04x}:{product_id:04x}");
+    let mut port = Fake::new(answer);
+    port.queue.extend(stream.iter().map(|f| f.to_vec()));
+    tabled::read_battery(&mut port, &d)
+}
+
+/// A 64-byte frame with these bytes set.
+fn with(set: &[(usize, u8)]) -> Vec<u8> {
+    let mut f = vec![0; 64];
+    for &(at, value) in set {
+        f[at] = value;
+    }
+    f
+}
+
+#[test]
+fn ajazz_keyboards_on_their_cable_one_long_packet_or_two_short_ones() {
+    let info = |level: u8, charging: u8| with(&[(0, 0x55), (1, 0x10), (25, level), (26, charging)]);
+    assert_eq!(read(0x0c45, 0x8039, (0xff68, 0x61, 1), |q| if q[3] == 0x30 { vec![info(83, 1)] } else { vec![] }), ok(83, true));
+    let short = |q: &[u8]| {
+        if q.len() > 33 {
+            return refuse();
+        }
+        let mut f = info(40, 0);
+        f.truncate(32);
+        f[3] = q[4];
+        vec![f]
+    };
+    assert_eq!(read(0x0c45, 0x8049, VIA, short), ok(40, false));
+    let cable = family(0x0c45, 0x8009, "tabled");
+    assert_eq!((cable.key.as_str(), cable.cable), ("family:AULA keyboards (SONiX)", Some(true)));
+    assert_eq!(family(0x0c45, 0xfefa, "tabled").key, "family:AULA keyboards (SONiX)");
+}
+
+#[test]
+fn ajazz_sonix_mice_a0_and_the_push() {
+    assert_eq!(read(0x0c45, 0xfef8, VIA, |_| vec![with(&[(0, 0x55), (1, 0xa0), (24, 2), (25, 66)])]), ok(66, false));
+    assert_eq!(read(0x0c45, 0xfb00, VIA, |_| vec![bytes(&[0x55, 0xfb, 2, 1, 71])]), ok(71, true));
+}
+
+#[test]
+fn by_tech_keyboards_of_vgn_and_atk_take_the_v98pro_v4_question() {
+    let kb = |q: &[u8]| if q[..2] == [9, 0x87] { vec![bytes(&[9, 0x87, 0, 0, 1, 0, 2, 55, 0x10])] } else { vec![] };
+    for (vid, pid) in [(0x391d, 0x2a06), (0x391d, 0x2a08), (0x373b, 0x124b), (0x391d, 0x2015), (0x373b, 0x1247), (0x391d, 0x2a03)] {
+        assert_eq!(read(vid, pid, VIA, kb), ok(55, true), "{pid:04x}");
+    }
+}
+
+#[test]
+fn vgn_mice_on_by_techs_sdk_hello_status_push() {
+    let vgn = |status: [u8; 7]| {
+        move |q: &[u8]| vec![if q[1] == 0xfd { vec![8, 0xfd, 0, 1, 2, 3, 4, 5, 6, 1, 0, 0, 0x20, 0] } else { [&status[..], &[0x80 | 61, 0]].concat() }]
+    };
+    let ff04 = (0xff04, 1, 1);
+    let (reading, sent) = setup(0x391d, 0x1a2e, ff04, vgn([8, 2, 0, 0, 4, 1, 1]));
+    assert_eq!(reading, ok(61, true));
+    assert_eq!(sent, [vec![8, 0xfd, 0, 0xfa], vec![8, 2, 0, 0, 0, 0xf5]]);
+    assert_eq!(read(0x391d, 0x1a4a, ff04, vgn([8, 2, 0, 0, 4, 1, 0])), off("mouse"));
+    assert_eq!(read(0x391d, 0x1a44, ff04, vgn([8, 0x29, 5, 0, 2, 44, 0])), ok(44, false));
+    assert_eq!(family(0x391d, 0x1033, "tabled").key, family(0x391d, 0x1a2e, "tabled").key);
+}
+
+#[test]
+fn atk_yogo_75_and_the_hfd_keyboards() {
+    let yogo = |q: &[u8]| {
+        vec![pad(if q[2] == 0x10 { &[0xaa, 0x10, 0, 0, 0, 1, 0, 0] } else { &[0xaa, 0x30, 0, 0, 0, 2, 0, 0, 78, 2] }, 32)]
+    };
+    assert_eq!(read(0x373b, 0x1200, VIA, yogo), ok(78, true));
+    assert_eq!(read(0x373b, 0x119c, VIA, yogo), ok(78, true));
+    let hfd = |linked: u8| move |q: &[u8]| vec![pad(&if q[1] == 0xaa { vec![0x55, 0xfd, linked] } else { vec![2, 0x96, 0x24, 90, 0] }, 32)];
+    assert_eq!(read(0x373b, 0x111f, VIA, hfd(1)), ok(90, false));
+    assert_eq!(read(0x373b, 0x114e, VIA, hfd(2)), off("keyboard"));
+    let wired = |q: &[u8]| if q[1] == 0x02 { vec![pad(&[2, 0x96, 0x24, 90, 1], 32)] } else { vec![] };
+    assert_eq!(read(0x373b, 0x1151, VIA, wired), ok(90, true));
+}
+
+#[test]
+fn madlions_on_the_cable_the_link_byte_is_not_looked_at() {
+    let d = device(0x373b, 0x100d, &[(0xff10, 1, 1)]);
+    assert_eq!(detect(&d).map(|x| x.id()), Some("atkHoltek"));
+    let answer = |q: &[u8]| if q[1] == 0x82 { vec![vec![0x82, 0, 0, 0, 0, 0, 0, 0, 0x80 | 70, 0]] } else { vec![] };
+    assert_eq!(atk_holtek::read(&mut Fake::new(answer), &d), ok(70, true));
+}
+
+#[test]
+fn pmo_keyboards_on_their_cable_wob_rainy75_v2() {
+    let (reading, sent) = setup(0x36b0, 0x3009, VIA, |q| vec![bytes(&[0xaa, q[2], 0, 0, q[5], 0, 0, 0x55, 64, 0])]);
+    assert_eq!(reading, ok(64, true));
+    let sent: Vec<&[u8]> = sent.iter().map(|q| &q[1..6]).collect();
+    assert_eq!(sent, [[0xaa, 0x10, 0, 0, 0x38], [0xaa, 0x30, 0, 0, 0x18], [0xaa, 0x11, 0, 0, 0x38]]);
+    let rainy = |state: u8| read_on(0x36b0, 0x3071, &[VIA], &[&[0xbe, 0xbb, 6, 52, state, 0xed]], |_| vec![]);
+    assert_eq!(rainy(0), ok(52, false));
+    assert_eq!(rainy(1), ok(52, false), "full");
+    assert_eq!(rainy(2), ok(52, true));
+}
+
+#[test]
+fn lofree_hyzen_is_not_taken_for_an_akko() {
+    let hyzen = |there: u8| {
+        move |q: &[u8]| match q[3] {
+            0xaa => vec![bytes(&[4, 0, 0, 0xaa, 0, 0, 0, 0, there])],
+            0x1a => vec![bytes(&[4, 0, 0, 0x1a, 0, 0, 0, 0, 88])],
+            _ => vec![],
+        }
+    };
+    let ff1c = (0xff1c, 0x92, 1); // `read` checks that the table reads it
+    assert_eq!(read(0x388d, 0x0025, ff1c, hyzen(1)), level(88));
+    assert_eq!(read(0x388d, 0x0025, ff1c, hyzen(0)), off("keyboard"));
+    assert_eq!(read(0x388d, 0x0024, ff1c, hyzen(0)), ok(88, true));
+}
+
+#[test]
+fn havit_ms966wb_02_at_byte_32_fe_and_ff_are_sleep() {
+    let havit = |pid: u16, reply: [u8; 10]| {
+        let d = device(0x320f, pid, &[(0xff1c, 0x92, 1)]);
+        assert_eq!(detect(&d).map(|x| x.id()), Some("akko"));
+        akko::read_with(&d, 0, |request, _| {
+            let mine = request.get(32) == Some(&2);
+            assert!(!mine || request.len() == 64);
+            mine.then(|| akko::parser(request)(&bytes(&reply))).flatten().ok_or_else(|| "timeout waiting for battery response".into())
+        })
+    };
+    assert_eq!(havit(0x2261, [4, 0, 0, 0x1a, 0, 0, 0, 0, 47, 1]), ok(47, true));
+    assert_eq!(havit(0x2261, [4, 0, 0, 0xfe, 0, 0, 0, 0, 0, 0]), off("mouse"));
+    assert_eq!(havit(0x222e, [4, 0, 0, 0x1a, 0, 0, 0, 0xff, 0, 0]), off("mouse"));
+}
+
+#[test]
+fn nuphy_frames_the_xor_key_of_the_dongles_the_wh80_block() {
+    let plain = (1, 0, 1);
+    let sum = |mut f: Vec<u8>| {
+        f[3] = f[4..].iter().fold(0u8, |a, b| a.wrapping_add(*b));
+        f
+    };
+    let rk = |q: &[u8]| {
+        if q[2] == 5 && q[6] != 0x60 {
+            return vec![]; // mode 1 is at 60
+        }
+        let mut f = vec![0x5a; 64]; // key 5A at 2
+        (f[0], f[1], f[4], f[5], f[6], f[7]) = (0xaa, q[2], q[5], q[6], q[7], 0);
+        f[8] = 0x5a ^ if q[2] == 4 { 1 } else { 0x80 | 73 };
+        vec![sum(f)]
+    };
+    assert_eq!(read(0x19f5, 0x8f0b, plain, rk), ok(73, true));
+    let block = sum(with(&[(0, 0xaa), (1, 5), (4, 0x36), (5, 0x40), (40, 91)]));
+    assert_eq!(read(0x19f5, 0x8f01, plain, |q| if q[4] == 0x76 { vec![block.clone()] } else { vec![] }), level(91));
+}
+
+/// A receiver whose feature report has one length Windows takes (`None`: any).
+struct OneLength {
+    takes: Option<usize>,
+    asked: Vec<usize>,
+}
+
+impl HidPort for OneLength {
+    fn acquire(&mut self, _path: &CStr) -> Res<()> {
+        Ok(())
+    }
+    fn read(&mut self, _path: &CStr, _timeout_ms: i32) -> Res<Vec<u8>> {
+        Ok(vec![])
+    }
+    fn read_queued(&mut self, _path: &CStr) -> Res<Vec<Vec<u8>>> {
+        Ok(vec![])
+    }
+    fn write(&mut self, _path: &CStr, _bytes: &[u8]) -> Res<usize> {
+        panic!("asked with feature reports only")
+    }
+    fn get_feature_report(&mut self, _path: &CStr, _report_id: u8, length: usize) -> Res<Vec<u8>> {
+        self.asked.push(length);
+        if self.takes.is_some_and(|l| l != length) {
+            return Err(crate::hid::ERR_GET_FEATURE.into());
+        }
+        Ok(vec![0x51, 6, 1, 0, 0x34, 0x34, 0x33, 0xd0, 0, 0, 0, 81, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+    }
+    fn send_feature_report(&mut self, _path: &CStr, _bytes: &[u8]) -> Res<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn keychron_1001_byte_report_first_then_the_short_one_and_a_mouse_next_to_the_nape_pro() {
+    let link = device(0x3434, 0xd030, &[(0x8c, 1, 1)]);
+    let mut any = OneLength { takes: None, asked: vec![] };
+    assert_eq!(tabled::read_battery(&mut any, &link), ok(81, true));
+    assert_eq!(any.asked, [1001]);
+    let mut short = OneLength { takes: Some(21), asked: vec![] };
+    assert_eq!(tabled::read_battery(&mut short, &link), ok(81, true));
+    assert_eq!(short.asked, [1001, 65, 21]);
+    assert_eq!(family(0x3434, 0xd033, "tabled").key, family(0x3434, 0xd030, "tabled").key);
+    let mouse = |q: &[u8]| if q[0] == 0xb3 { vec![with(&[(0, 0xb4), (1, 6), (20, 57)])] } else { vec![] };
+    assert_eq!(read_on(0x3434, 0xd026, &[VIA, (0xffc1, 1, 1)], &[], mouse), ok(57, false));
+    assert_eq!(read(0x362d, 0xd033, (0xffc1, 1, 1), mouse), ok(57, false));
+}
+
+#[test]
+fn aula_f68_on_its_cable_and_attack_shark_x3_air() {
+    let f68 = |q: &[u8]| if q[..2] == [6, 0x87] && q.len() == 520 { vec![pad(&[6, 0x87, 0, 0, 1, 0, 2, 0, 77, 0x10], 520)] } else { vec![] };
+    assert_eq!(read(0x258a, 0x019d, (0xff00, 1, 1), f68), ok(77, true));
+    let shark = |pid, frame: &[u8]| read_on(0x1a86, pid, &[(0xff01, 1, 1)], &[frame], |_| vec![]);
+    assert_eq!(shark(0xfa60, &[3, 0x53, 0x40, 3, 68]), ok(68, true));
+    assert_eq!(shark(0xfab1, &[3, 0x10, 0x40, 3, 68]), Err(tabled::WAITING.into()), "another model byte");
+}
+
+#[test]
+fn the_part_5_devices_are_on_the_not_confirmed_list() {
+    for id in [
+        "1532:0a4c", "0c45:8009", "0c45:fef8", "391d:2a06", "391d:1a2e", "373b:124b", "373b:111f", "36b0:3009", "36b0:3071", "388d:0025",
+        "258a:019d", "258a:0233", "1a86:fa60", "19f5:8f0b", "3434:d033", "362d:d041", "3537:1050", "3837:401b", "320f:2261", "39a5:3d22",
+    ] {
+        assert!(asked_about(id), "{id}");
+    }
+    assert_eq!(entry(0x3434, 0xd077).name, "Keychron 4K mouse (cable)");
+}

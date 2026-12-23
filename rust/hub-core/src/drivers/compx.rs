@@ -97,7 +97,12 @@ const MCHOSE_G87_V2: (u16, u16) = (0x3837, 0x201b);
 /// Royal Kludge's own RK Keyboard Software V4.6 lists this receiver and reads it with this 13 4A 01
 /// frame (level, then state), though it keeps the level hidden by default. The owners' scans caught
 /// the 13 0A link push. Not confirmed on hardware.
-const VGN_KB: [&str; 7] = ["391d:2a01", "391d:2a02", "258a:027b", "258a:024f", "258a:027f", "379a:a006", "258a:0150"];
+///
+/// More Royal Kludge receivers in its web driver: 0233 (R108 Pro, R98 Pro V2, X87, A72), 01bb (R98 Pro, R87 Pro;
+/// also MCHOSE's G98 Pro, whose capture shows 13 4A 01 00 02 64 01). Not confirmed on hardware.
+/// (upgrade-electron 584ef59)
+const VGN_KB: [&str; 9] =
+    ["391d:2a01", "391d:2a02", "258a:027b", "258a:024f", "258a:027f", "379a:a006", "258a:0150", "258a:0233", "258a:01bb"];
 
 /// fa09 receivers that turned out to carry a mouse go straight to the mouse read: the keyboard
 /// session before it cost the Electron app a PowerShell start and up to 13 s, past hid-client's
@@ -440,6 +445,9 @@ mod tests {
         // the "Gaming KB" receiver 258a:0150 (BASIKE, Royal Kludge; issue #89), and only it
         assert!(matches(&device(0x258a, 0x0150, &ff02)));
         assert!(!matches(&device(0x258a, 0x0151, &ff02)));
+        // test/devices-30e.test.js: more Royal Kludge receivers, and the captured frame
+        assert!(matches(&device(0x258a, 0x0233, &ff02)) && matches(&device(0x258a, 0x01bb, &ff02)));
+        assert_eq!(parse_frame(&f(&[0x13, 0x4a, 0x01, 0x00, 0x02, 0x64, 0x01])), reading(100, false));
         // test/research-1210 'BASIKE / RK receiver 258a:0150 is read by compx (#89)'
         let gaming_kb = crate::device::test_device(0x258a, 0x0150, "Gaming KB", &[(0xff02, 0x02)]);
         assert_eq!(crate::drivers::detect(&gaming_kb).map(|d| d.id()), Some("compx"));

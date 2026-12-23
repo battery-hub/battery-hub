@@ -29,9 +29,13 @@ pub(super) struct Model {
 }
 
 /// SystemBatteries.cs `MISIOM`, in its order (the order the entries are listed in).
-pub(super) const MODELS: [Model; 2] = [
+pub(super) const MODELS: [Model; 5] = [
     Model { vid: "39a5", pid: "3ff1", name: "Misiom Alpha Pro" }, // issue #421
     Model { vid: "3206", pid: "7015", name: "Misiom Scorpio" },   // issue #451
+    // the same request in Octans (misiom.c) (upgrade-electron 584ef59)
+    Model { vid: "39a5", pid: "3d22", name: "Misiom Aries Ultra" },
+    Model { vid: "39a5", pid: "3111", name: "Misiom Aries Ultra Base" },
+    Model { vid: "3a95", pid: "3ee3", name: "Misiom Scorpio Base" },
 ];
 
 impl Model {
@@ -401,15 +405,18 @@ mod tests {
 
     // dddee42 / eef765b: SystemBatteries.cs MISIOM
     #[test]
-    fn the_models_are_the_alpha_pro_and_the_scorpio() {
+    fn the_models_are_the_five_dongles_with_this_request() {
         assert_eq!(
             MODELS,
             [
                 Model { vid: "39a5", pid: "3ff1", name: "Misiom Alpha Pro" },
                 Model { vid: "3206", pid: "7015", name: "Misiom Scorpio" },
+                Model { vid: "39a5", pid: "3d22", name: "Misiom Aries Ultra" },
+                Model { vid: "39a5", pid: "3111", name: "Misiom Aries Ultra Base" },
+                Model { vid: "3a95", pid: "3ee3", name: "Misiom Scorpio Base" },
             ]
         );
-        assert_eq!(MODELS.map(|m| m.id()), ["audio:39a5:3ff1", "audio:3206:7015"]);
+        assert_eq!(MODELS.map(|m| m.id()), ["audio:39a5:3ff1", "audio:3206:7015", "audio:39a5:3d22", "audio:39a5:3111", "audio:3a95:3ee3"]);
         for model in MODELS {
             assert!(super::super::is_system_id(&model.id()), "a Windows route: {model:?}");
         }
@@ -449,7 +456,7 @@ mod tests {
 
     #[test]
     fn the_interface_is_the_dongles_xmosctl_in_any_case() {
-        let [alpha, scorpio] = MODELS;
+        let [alpha, scorpio, ..] = MODELS;
         assert!(matches(ALPHA_PRO, &alpha, true));
         assert!(matches(SCORPIO, &scorpio, true));
         assert!(!matches(ALPHA_PRO, &scorpio, true));
@@ -476,7 +483,7 @@ mod tests {
     // MisiomPath(KSCATEGORY_AUDIO, vid, pid, true) ?? MisiomPath(KSCATEGORY_DEVICECONTROL, vid, pid, false)
     #[test]
     fn the_audio_xmosctl_interface_comes_first_then_any_devicecontrol_one() {
-        let [alpha, scorpio] = MODELS;
+        let [alpha, scorpio, ..] = MODELS;
         let wave = r"\\?\USB#VID_39A5&PID_3FF1&MI_00#7&2a5c1e3&0&0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\wave";
         let second = r"\\?\USB#VID_39A5&PID_3FF1&MI_02#7&2a5c1e3&0&0002#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\xmosctl";
         let control = r"\\?\USB#VID_39A5&PID_3FF1&MI_03#7&2a5c1e3&0&0003#{50894fa4-9206-4a91-8728-cf6f268f271d}\global";
@@ -703,7 +710,7 @@ mod tests {
                 reads.push(clock.get());
                 clock.get()
             },
-            |model| Some(model.id()),
+            |model| MODELS[..2].contains(model).then(|| model.id()),
             |id: &String| {
                 if id == "audio:39a5:3ff1" {
                     clock.set(clock.get() + Duration::from_millis(1500)); // three tries, no answer

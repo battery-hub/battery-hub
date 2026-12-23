@@ -46,8 +46,16 @@ const BURST_STEP_MS: u64 = 150;
 /// The wait before the second burst: the silent stretch of the keyboard's cycle.
 const GAP_MS: u64 = 2600;
 
-/// Read by the table instead: Rapoo's VT2 ULTRA V2 has its own command on this collection.
-const NOT_AKKO: u16 = 0x24ae;
+/// Read by the table instead: Rapoo's VT2 ULTRA V2 and Lofree's Hyzen have their own commands on this collection.
+const NOT_AKKO: [u16; 2] = [0x24ae, 0x388d];
+/// Havit MS966WB (320f:2261, cable 222e): the summed form with 02 at byte 32, on the full 64-byte report
+/// (havit-ms966wb-battery-monitor); FE or FF at byte 3 or 7 of the answer = asleep. (upgrade-electron 584ef59)
+const HAVIT: [u16; 2] = [0x2261, 0x222e];
+pub const REQUEST_HAVIT: [u8; 64] = {
+    let mut r = [0u8; 64];
+    (r[0], r[1], r[3], r[4], r[32]) = (0x04, 0x20, 0x1a, 0x06, 0x02);
+    r
+};
 
 pub struct Akko;
 
@@ -82,6 +90,23 @@ pub fn parse_reply(f: &[u8]) -> Option<Reply> {
         return Some(Reply::Offline);
     }
     Some(Reply::Level(Reading::new(f[8], f[9] == 1)))
+}
+
+/// akko.js `parseHavit`.
+fn parse_havit(f: &[u8]) -> Option<Reply> {
+    if f.len() >= 10 && f[0] == 0x04 && [f[3], f[7]].iter().any(|&b| b == 0xfe || b == 0xff) {
+        return Some(Reply::Offline);
+    }
+    parse_reply(f)
+}
+
+/// The parser of the answer to `request`.
+pub(super) fn parser(request: &[u8]) -> fn(&[u8]) -> Option<Reply> {
+    if request == REQUEST_HAVIT {
+        parse_havit
+    } else {
+        parse_reply
+    }
 }
 
 /// akko.js `isKeyboard` (`/keyboard|kbd/i` on the product): keyboards on this collection, e.g. the
@@ -125,12 +150,12 @@ impl Driver for Akko {
     }
 
     fn matches(&self, d: &LogicalDevice) -> bool {
-        d.vendor_id != NOT_AKKO && channel_of(d).is_some()
+        !NOT_AKKO.contains(&d.vendor_id) && channel_of(d).is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
         let ch = channel_of(d).ok_or_else(|| "no command channel".to_string())?;
-        read_with(d, GAP_MS, |request, timeout_ms| exchange(hid, ch, request, parse_reply, timeout_ms))
+        read_with(d, GAP_MS, |request, timeout_ms| exchange(hid, ch, request, parser(request), timeout_ms))
     }
 }
 
@@ -157,6 +182,14 @@ fn keyboard_bursts(gap_ms: u64, request: &[u8], ask: &mut impl FnMut(&[u8], u64)
 /// give the level (issue #11). Any other error ends the read as it is.
 fn mouse_read(d: &LogicalDevice, ask: &mut impl FnMut(&[u8], u64) -> Res<Reply>) -> Res<Reply> {
     let mut off = false;
+    if d.vendor_id == TELINK && HAVIT.contains(&d.product_id) {
+        match ask(&REQUEST_HAVIT, TIMEOUT_MS) {
+            Err(e) if is_timeout(&e) => {}
+            Err(e) => return Err(e),
+            Ok(Reply::Level(r)) => return Ok(Reply::Level(r)),
+            Ok(_) => off = true, // another maker's mouse on this receiver may still answer the forms below (issue #11)
+        }
+    }
     for request in forms(d) {
         match ask(*request, TIMEOUT_MS) {
             Err(e) if is_timeout(&e) => {}
@@ -225,7 +258,7 @@ mod tests {
         let mut sent = Vec::new();
         let result = read_with(d, 0, |request, _timeout_ms| {
             sent.push(request.to_vec());
-            answer(request).and_then(|f| parse_reply(&f)).ok_or_else(|| "timeout waiting for battery response".to_string())
+            answer(request).and_then(|f| parser(request)(&f)).ok_or_else(|| "timeout waiting for battery response".to_string())
         });
         (result, sent)
     }
@@ -318,7 +351,7 @@ mod tests {
         let mouse = |vendor_id| test_device(vendor_id, 0x2261, "Wireless Gaming Mouse", &[(0xff1c, 0x92)]);
         let (result, sent) = read_fake(&mouse(0x320f), telink);
         assert_eq!(result, Ok(Reading::new(93, false)));
-        assert_eq!(sent.len(), 3);
+        assert_eq!(sent.len(), 4, "the 2261 is asked the Havit MS966WB form first");
         // Akko's own receivers: a 0 still ends it
         let (result, sent) = read_fake(&mouse(0x38ee), |_| Some(vec![0x04, 0x00, 0x00, 0x1a, 0x06, 0, 0, 0, 0, 0]));
         assert_eq!(result, Err("mouse is off".into()));
