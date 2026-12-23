@@ -84,6 +84,12 @@ const EXPLICIT = new Map([
   ['3537:10be', { key: 'family:GameSir T3XS', cable: false }],
   ['3537:105a', { key: 'family:GameSir T3XS', cable: true }],
   ['0b05:1d54', { key: 'family:ASUS ProArt Keyboard KD300', cable: false }], // its receiver, rog-omni.js
+  // ATK's Holtek mice on their cable (atk-holtek.js), VGN's Dragonfly mice on theirs (their receivers: gearhub.js),
+  // and a MCHOSE A7e with its receiver (yjx.js)
+  ...['10d8', '10ec', '112d'].map((id) => [`373b:${id}`, { key: 'atkHoltek:373b', cable: true }]),
+  ...['1004', '1008', '1015', '1028', '102f', '1048'].map((id) => [`391d:${id}`, { key: 'gearhub:391d', cable: true }]),
+  ['3837:4012', { key: 'yjx:3837', cable: true }],
+  ['3837:4013', { key: 'yjx:3837', cable: true }],
   ['3329:4b18', { key: 'family:Audeze Maxwell Xbox', cable: false }],
   ['3329:4b1e', { key: 'family:Audeze Maxwell Xbox', cable: true }],
 ]);
@@ -118,6 +124,7 @@ function familyOf(device, driverId) {
     const tb = require('./drivers/turtle-beach');
     return { key: `family:${tb.NAMES[device.productId] || 'Turtle Beach'}`, cable: tb.CABLES.has(device.productId) };
   }
+  if (driverId === 'rawm') return { key: 'family:RAWM', cable: require('./drivers/rawm').CABLES.has(device.productId) };
   if (driverId === 'zowie') return { key: 'family:ZOWIE DW', cable: device.productId === 0x800d }; // EC-DW on its cable
   if (driverId === 'razer') return razerFamily(device.productId);
   if (driverId === 'sinowealth' && device.vendorId === GLORIOUS) {

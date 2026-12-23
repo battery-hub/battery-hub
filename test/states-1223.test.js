@@ -188,9 +188,9 @@ test('SONiX keyboards: charging state 2 is charging too', () => {
 
 test('Waizowl OGM 8K, Darmoshark: an answer whose bytes do not add up is still the level', () => {
   const f = pad([0x41, 0x00, 0x8c, 0x01, 0, 0, 0x1d, 0, 0x01, 0x03, 0x06], 64); f[63] = 0x2c;
-  assert.deepEqual(entry(0x1915, 0x0728).steps[0].parse(f), { capacity: 29 });
+  assert.deepEqual(entry(0x1915, 0x0728).steps[0].parse(f), { capacity: 29, charging: false });
   f[3] = 0x03;
-  assert.deepEqual(entry(0x1915, 0x0728).steps[0].parse(f), { capacity: 29 });
+  assert.deepEqual(entry(0x1915, 0x0728).steps[0].parse(f), { capacity: 29, charging: false });
   assert.equal(entry(0x1915, 0x0728).steps[0].parse(entry(0x1915, 0x0728).steps[0].request.slice(1)), null, 'our own question');
 });
 

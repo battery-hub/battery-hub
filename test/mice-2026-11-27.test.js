@@ -55,13 +55,13 @@ test('Rapoo VT9 Pro V2 and the VT7 cable', () => {
 });
 
 test('Darmoshark N5 receiver and cable: the Nordic frame sums to 0xA1', () => {
-  assert.equal(entry(0x1915, 0x0723).name, 'Waizowl OGM 8K');
+  assert.equal(entry(0x1915, 0x0723).name, 'Darmoshark receiver');
   const cable = entry(0x1915, 0x073c).steps[0];
   assert.equal(cable.request.length, 65);
   assert.equal(cable.request.slice(1).reduce((a, b) => a + b, 0) & 0xff, 0xa1);
   const reply = new Array(64).fill(0); reply[0] = 0x01; reply[3] = 0x01; reply[6] = 63;
   reply[63] = (0xa1 - reply.slice(0, 63).reduce((a, b) => a + b, 0)) & 0xff;
-  assert.deepEqual(cable.parse(reply), { capacity: 63 });
+  assert.deepEqual(cable.parse(reply), { capacity: 63, charging: false });
 });
 
 test('SteelSeries Aerox 3 Gen 2, Rival 650 and Rival Pro', () => {

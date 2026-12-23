@@ -42,8 +42,11 @@ const BURST_STEP_MS = 150;
 const timing = { gapMs: 2600 };
 const isKeyboard = (d) => /keyboard|kbd/i.test(d.product || '');
 
+// Read by the table instead: Rapoo's VT2 ULTRA V2 has its own command on this collection.
+const NOT_AKKO = 0x24ae;
+
 function matches(logicalDevice) {
-  return !!channelOf(logicalDevice);
+  return logicalDevice.vendorId !== NOT_AKKO && !!channelOf(logicalDevice);
 }
 
 function parseReply(f) {
@@ -54,12 +57,12 @@ function parseReply(f) {
   return { capacity: f[8], charging: f[9] === 1 };
 }
 
-async function keyboardBursts(channel) {
+async function keyboardBursts(channel, request = REQUEST) {
   for (let round = 0; round < 2; round++) {
     if (round > 0) await new Promise((r) => setTimeout(r, timing.gapMs));
     for (let i = 0; i < BURST; i++) {
       try {
-        const r = await exchange(channel, REQUEST, parseReply, BURST_STEP_MS);
+        const r = await exchange(channel, request, parseReply, BURST_STEP_MS);
         if (!r.refused) return r;
       } catch (e) {
         if (!/^timeout/.test(e.message)) throw e;
@@ -100,7 +103,8 @@ async function readBattery(logicalDevice) {
   const kind = isKeyboard(logicalDevice) ? 'keyboard' : 'mouse';
   let reading;
   try {
-    if (kind === 'keyboard') reading = await keyboardBursts(channel);
+    // CHERRY's keyboards (MX-LP 2.1 01b7 / 01b2, PIXIU 75 01e4) take only CHERRY's own form (krisgfx9, on hardware)
+    if (kind === 'keyboard') reading = await keyboardBursts(channel, logicalDevice.vendorId === CHERRY ? REQUEST_CHERRY : REQUEST);
     else {
       reading = await mouseRead(channel, logicalDevice);
     }

@@ -203,7 +203,7 @@ test('12-13 waiting issues: PRO X 2 lookup, ONIONITE, Maono, 1919, Yealink, Darm
   assert.deepStrictEqual(yl.parse(fr([0xc8, 0x3b, 0x14, 0x00, 0x0a, 0x00, 0x10, 0x00, 0x02, 0x01, 0, 0, 0, 0x46, 0x00])), { capacity: 70, charging: false });
   assert.strictEqual(yl.parse(fr([0xc8, 0x13, 0x10, 0x00, 0x31, 0x02])), null); // the ack on channel 2
   // Darmoshark M5 Pro (#483), MAD G dongle (#492), G PRO 2 receiver (#489)
-  assert.strictEqual(table.find({ vendorId: 0x1915, productId: 0x0725 }).name, 'Waizowl OGM 8K');
+  assert.strictEqual(table.find({ vendorId: 0x1915, productId: 0x0725 }).name, 'Darmoshark receiver');
   assert.strictEqual(detectDriver({ vendorId: 0x373b, productId: 0x100f, channels: [{ usagePage: 0xff10, usage: 0x01, path: 'a' }] }).id, 'atkHoltek');
   assert.ok(require('../src/main/hid/drivers/lightspeed').SINGLE_RECEIVER_PIDS.includes(0xc543));
   // ATK A87 Ultra 2.4G (#341): BY Tech keyboard SDK, before kysona takes 373b

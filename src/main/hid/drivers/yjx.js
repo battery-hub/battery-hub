@@ -15,7 +15,9 @@ const channelOf = (d) => d.channels.find((c) => c.usagePage === 0xff01 && c.usag
 // MCHOSE G3 V2 / G3 V2 Pro (issue #443): receiver 3837:4245, cable 418c. Its FF01/0x0010 collection is the
 // gmouse one above (vigil-watt read 89 % on a real G3 V2 receiver; MCHOSE-Monitor, WDBM mchose_g3.rs and
 // MyFinder mchose_g3v2.py send the same 55 30 and 55 ED). M HUB itself was not reachable to re-read.
-const MCHOSE_G3V2 = new Set([0x4245, 0x418c]);
+// A7e / A7e Pro: receiver 1008, cables 4012 and 4013 (gmouse asks 55 ED on the receiver only). Not confirmed.
+const MCHOSE_G3V2 = new Set([0x4245, 0x418c, 0x1008]);
+const MCHOSE_A7E_CABLES = new Set([0x4012, 0x4013]);
 const isG3v2 = (d) => d.vendorId === 0x3837 && MCHOSE_G3V2.has(d.productId);
 
 function isG3a(logicalDevice) {
@@ -36,7 +38,8 @@ const isVgnYjx = (d) => (d.vendorId === 0x391d && VGN_YJX.has(d.productId)) || (
 const VGN_REQUEST = pad([0x00, 0x55, 0x30], 65);
 
 function matches(logicalDevice) {
-  return (VENDORS.has(logicalDevice.vendorId) || isG3a(logicalDevice) || isG3v2(logicalDevice) || isVgnYjx(logicalDevice)) && !!channelOf(logicalDevice);
+  return (VENDORS.has(logicalDevice.vendorId) || isG3a(logicalDevice) || isG3v2(logicalDevice) || isVgnYjx(logicalDevice)
+    || (logicalDevice.vendorId === 0x3837 && MCHOSE_A7E_CABLES.has(logicalDevice.productId))) && !!channelOf(logicalDevice);
 }
 
 // The receiver keeps returning its last battery reading after the mouse switches off.

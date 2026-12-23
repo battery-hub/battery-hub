@@ -5,6 +5,8 @@
 //   via: 'feature'        sends the request (if any) as a feature report, then reads feature report
 //                         `reportId` (`length` bytes) up to `tries` times, `wait` ms apart
 //   via: 'feature-input'  sends the request as a feature report, then reads input reports
+//   via: 'listen'         asks nothing: the newest report the device sent by itself since the last read, else
+//                         one that comes within `timeoutMs`
 //   noReply: true         writes the request and waits `wait` ms: a setup frame with nothing to read
 //   request               may be a function, for a frame that changes every time (a sequence number);
 //                         it may return null to skip the step (an earlier step already has the level)
@@ -108,10 +110,24 @@ async function exchangeTryingIds(channel, step, request, accept) {
   throw new Error('Cannot write: no report id was taken');
 }
 
+const WAITING = 'waiting for the device to send its level'; // not a failure: it sends one now and then
+async function listen(channel, step, accept) {
+  const dev = await session.acquire(channel.path);
+  const queued = (await session.readQueued(channel.path, dev)).map(accept).filter(Boolean);
+  if (queued.length) return queued[queued.length - 1];
+  const deadline = Date.now() + (step.timeoutMs || 1500);
+  while (Date.now() < deadline) {
+    const result = accept(await session.read(channel.path, dev, READ_SLICE_MS));
+    if (result) return result;
+  }
+  throw new Error(WAITING);
+}
+
 async function runStep(channel, step, productId, reading) {
   const request = typeof step.request === 'function' ? step.request(reading) : step.request;
   if (request === null) return {}; // a step the earlier ones made needless
   const accept = (frame) => step.parse(frame, productId, reading);
+  if (step.via === 'listen') return listen(channel, step, accept);
   if (step.via === 'feature') return featureRead(channel, step, request, accept);
   if (step.via === 'feature-input') return featureThenInput(channel, step, request, accept);
   if (step.reportIds) return exchangeTryingIds(channel, step, request, accept);
@@ -144,6 +160,8 @@ async function runSteps(channel, entry, steps, productId) {
 }
 
 async function readChannel(channel, entry, productId) {
+  const own = entry.stepsOn && entry.stepsOn[channel.usagePage]; // a collection the maker reads another way
+  if (own) return runSteps(channel, entry, own, productId);
   try {
     return await runSteps(channel, entry, entry.steps, productId);
   } catch (e) {
