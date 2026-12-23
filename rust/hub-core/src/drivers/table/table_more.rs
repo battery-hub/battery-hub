@@ -1,11 +1,11 @@
 //! More table entries: the mice added for 3.0, the port of src/main/hid/drivers/table-more.js
-//! (upgrade-electron a0ac74d, 584ef59). Each one says where its bytes come from. None of them is confirmed on
+//! (upgrade-electron a0ac74d, 584ef59, 91ad1cf). Each one says where its bytes come from. None of them is confirmed on
 //! hardware by us (unconfirmed.rs).
 
 use super::devices2::{bytech_keyboard, sonix_info_steps};
 use super::devices4::{atk_evision_power, atk_evision_start, finalmouse_report, g_wolves_new_step, g_wolves_old_step, pmo_reply};
 use super::helpers::*;
-use super::{re, Entry, Fields, Part, Rule, Step, Via};
+use super::{re, Entry, Fields, Part, Partial, Rule, Step, Via};
 use crate::drivers::zowie::percent_of;
 
 /// JS `levelIn(level, null)`: a level whose charging state isn't known.
@@ -86,7 +86,6 @@ fn slx_entry(name: &str, product_ids: &[u16], wired: bool) -> Entry {
     Entry {
         family: Some("Finalmouse Starlight X".into()),
         wired,
-        fallback_steps: Some(vec![slx()]),
         ..mouse(
             name,
             0x361d,
@@ -190,13 +189,16 @@ fn g5m_pro() -> Step {
     Step::new(pad(&[0xa0, 0x02], 64), |f, _, _| {
         if f.len() < 34 || f[0] != 0xa1 || f[1] != 0x02 || f[27] != 0x25 || f[31] != 0x26 {
             None
+        } else if f[29] == 0xbc {
+            Some(Part::empty())
         } else {
             level_in(f[29], (f[33] == 1 || f[33] == 3) && f[29] < 100)
         }
     })
 }
 
-/// Sony INZONE Mouse-A (HaloBattery; inzone-mac PROTOCOL.md): A0 04 = four steps, A0 09 = 1 while charging.
+/// Sony INZONE Mouse-A (HaloBattery; inzone-mac PROTOCOL.md): A0 03 = the link (DD off, CC there), A0 04 = four
+/// steps, A0 09 = 1 while charging.
 fn inzone_steps() -> Vec<Step> {
     let ask = |index: u8, parse: fn(u8) -> Option<Part>| {
         Step::new(pad(&[0x00, 0xa0, index], 65), move |f, _, _| {
@@ -208,6 +210,13 @@ fn inzone_steps() -> Vec<Step> {
         })
     };
     vec![
+        ask(0x03, |v| match v {
+            0xdd => Some(OFFLINE),
+            0xcc => Some(Part::empty()),
+            _ => None,
+        })
+        .with_timeout(600)
+        .optional(),
         ask(0x04, |v| [15, 40, 65, 90].get(usize::from(v)).map(|&c| Part::level(c))),
         ask(0x09, |v| Some(Part::charging(v == 1))).optional(),
     ]
@@ -380,6 +389,9 @@ fn vaxee_level(wired: bool) -> Step {
     vaxee_step(0x0b, move |v| (1..=20).contains(&v).then(|| if wired { Part::new(v * 5, true) } else { Part::level(v * 5) }))
 }
 
+/// Up to six pages are asked twice each, and a whole read may take 12 s: a short wait for each.
+const SONIX_WAIT_MS: u64 = 700;
+
 /// AJAZZ's SONiX keyboards on their cable (ajazz.driveall.cn): the whole device info in one 48-byte packet, level
 /// at 25, charging at 26 (MyFinder read the 8039 so); on 32-byte reports in two packets, as on the dongles.
 fn sonix_cable() -> Step {
@@ -390,6 +402,7 @@ fn sonix_cable() -> Step {
             level_in(f[25], f[26] == 1 || f[26] == 2)
         }
     })
+    .with_timeout(SONIX_WAIT_MS)
 }
 
 fn sonix_pages() -> Vec<Rule> {
@@ -410,6 +423,7 @@ fn sonix_mouse(length: usize, data: u8, last: u8) -> Step {
             level_in(f[25], f[26] == 1)
         }
     })
+    .with_timeout(SONIX_WAIT_MS)
 }
 
 fn sonix_mouse_entry(name: &str, product_ids: &[u16], wired: bool) -> Entry {
@@ -483,7 +497,7 @@ fn rainy_v2() -> Step {
 }
 
 /// Lofree Hyzen (Lofree's own web driver; f-hub and HaloBattery have the full frames): 01 starts, AA = is the
-/// keyboard there, 1A = the level at 8, 02 ends. No charging flag.
+/// keyboard there, 1A = the level at 8, 02 ends, for a keyboard that is off too. No charging flag.
 fn hyzen_steps(receiver: bool) -> Vec<Step> {
     let ask = |command: u8| pad(&[0x04, 0x00, 0x00, command], 32);
     let replies = |f: &[u8], command: u8| f.len() >= 9 && f[0] == 0x04 && f[3] == command;
@@ -493,11 +507,14 @@ fn hyzen_steps(receiver: bool) -> Vec<Step> {
             if !replies(f, 0xaa) {
                 None
             } else {
-                Some(if f[8] != 0 { Part::empty() } else { OFFLINE })
+                Some(if f[8] != 0 { Part::empty() } else { Fields::default().with_scratch("_off", 1).into() })
             }
         }));
     }
-    steps.push(Step::new(ask(0x1a), move |f, _, _| {
+    let there = |reading: &Partial| reading.scratch_value("_off").is_none();
+    let level = ask(0x1a);
+    let level = move |reading: &Partial| there(reading).then(|| level.clone());
+    steps.push(Step::skippable(level, move |f, _, _| {
         if !replies(f, 0x1a) {
             None
         } else if receiver {
@@ -507,6 +524,10 @@ fn hyzen_steps(receiver: bool) -> Vec<Step> {
         }
     }));
     steps.push(Step::no_reply(ask(0x02), 30));
+    if receiver {
+        // off, said only once the conversation is ended
+        steps.push(Step { off_if: Some("_off"), ..Step::skippable(|_| None, |_, _, _| None) });
+    }
     steps
 }
 
@@ -537,8 +558,9 @@ fn keyboards_and_new_chips() -> Vec<Entry> {
         cable(
             "AULA keyboards (SONiX)",
             Entry {
-                fallback_steps: Some(sonix_info_steps()),
+                fallback_steps: Some(sonix_info_steps().into_iter().map(|step| step.with_timeout(SONIX_WAIT_MS)).collect()),
                 fallback_on_refusal: true,
+                many_models: true,
                 ..keyboard(
                     "AJAZZ, AULA, Epomaker keyboards (SONiX) (cable)",
                     0x0c45,
@@ -592,7 +614,7 @@ fn keyboards_and_new_chips() -> Vec<Entry> {
         ),
         cable(
             "PMO keyboard (2.4G receiver)",
-            keyboard("PMO keyboard (cable)", 0x36b0, &[0x3009, 0x3004, 0x302b, 0x3012], via(), pmo_cable()),
+            Entry { many_models: true, ..keyboard("PMO keyboard (cable)", 0x36b0, &[0x3009, 0x3004, 0x302b, 0x3012], via(), pmo_cable()) },
         ),
         keyboard("WOB Rainy75 V2", 0x36b0, &[0x3071], via(), vec![rainy_v2()]),
         cable("WOB Rainy75 V2", keyboard("WOB Rainy75 V2 (cable)", 0x36b0, &[0x3075], via(), vec![rainy_v2()])),

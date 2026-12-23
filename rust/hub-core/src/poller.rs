@@ -793,7 +793,7 @@ impl Poller {
                 return (Some((reading, device.is_bluetooth())), false);
             }
         }
-        (None, members.iter().any(|(_, _, f)| f.cable == Some(true)))
+        (None, members.iter().any(|(_, _, f)| f.plugged_in()))
     }
 
     /// poller.js `attemptRead`: the saved id plus any live sibling the same driver recognises (the

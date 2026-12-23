@@ -3,11 +3,13 @@
 //! last level it heard. This says which identities are one device, so its card can read the cable
 //! and show it charging. Port of src/main/hid/cable.js.
 //!
-//! `family_of` -> `{ key, cable, companion }`:
+//! `family_of` -> `{ key, cable, companion, many_models }`:
 //!   key        identities with the same key are the same kind of device from one maker
 //!   cable      Some(true): the device on its cable; Some(false): its receiver or dongle;
 //!              None: can't tell which (both ids are read by the same driver)
 //!   companion  an id that comes with the receiver itself and is never read
+//!   many_models  a cable id many keyboards share, wired-only ones too: that one is connected doesn't say
+//!              this card's keyboard is on its cable, only a level read there does (upgrade-electron 91ad1cf)
 
 use std::sync::LazyLock;
 
@@ -22,10 +24,18 @@ pub struct Family {
     pub key: String,
     pub cable: Option<bool>,
     pub companion: bool,
+    pub many_models: bool,
+}
+
+impl Family {
+    /// Being connected is enough to know the card's device is on its cable (poller.js `readOnCable`).
+    pub fn plugged_in(&self) -> bool {
+        self.cable == Some(true) && !self.many_models
+    }
 }
 
 fn fam(key: &str, cable: Option<bool>, companion: bool) -> Family {
-    Family { key: key.to_string(), cable, companion }
+    Family { key: key.to_string(), cable, companion, many_models: false }
 }
 
 /// cable.js EXPLICIT, keyed "vvvv:pppp".
@@ -99,7 +109,8 @@ fn explicit(id: &str) -> Option<Family> {
         // gearhub.rs), and a MCHOSE A7e with its receiver (yjx.rs) (upgrade-electron a0ac74d)
         "373b:10d8" | "373b:10ec" | "373b:112d" | "373b:100d" | "373b:10c6" => fam("atkHoltek:373b", Some(true), false),
         "391d:1004" | "391d:1008" | "391d:1015" | "391d:1028" | "391d:102f" | "391d:1048" => fam("gearhub:391d", Some(true), false),
-        "258a:019d" => fam("compx:3554", Some(true), false), // AULA F68 on its cable; its receiver is compx.rs's
+        // AULA F68 on its cable; its receiver is compx.rs's
+        "258a:019d" => Family { many_models: true, ..fam("compx:3554", Some(true), false) },
         "3837:4012" | "3837:4013" => fam("yjx:3837", Some(true), false),
         "3329:4b18" => fam("family:Audeze Maxwell Xbox", Some(false), false),
         "3329:4b1e" => fam("family:Audeze Maxwell Xbox", Some(true), false),
@@ -134,7 +145,7 @@ fn razer_family(product_id: u16) -> Option<Family> {
     // OpenRazer calls 00e8 "naga v3 pro hyperspeed"
     let name = if product_id == 0x00e8 { "naga v3 pro wireless" } else { row_name };
     let cable = RAZER_SUFFIX.captures(name).map(|c| &c[1] == "wired");
-    Some(Family { key: format!("razer:{}", RAZER_SUFFIX.replace(name, "")), cable, companion: false })
+    Some(Family { key: format!("razer:{}", RAZER_SUFFIX.replace(name, "")), cable, companion: false, many_models: false })
 }
 
 /// cable.js `familyOf(device, driverId)`.
@@ -146,7 +157,7 @@ pub fn family_of(vendor_id: u16, product_id: u16, product: &str, driver_id: Opti
     // A Glorious id the model list doesn't know falls through to the same-driver rule below.
     if driver_id == Some("sinowealth") && vendor_id == sinowealth::GLORIOUS {
         if let Some(index) = sinowealth::GLORIOUS_MODELS.iter().position(|pair| pair.contains(&product_id)) {
-            return Some(Family { key: format!("glorious:{index}"), cable: Some(sinowealth::GLORIOUS_MODELS[index][0] == product_id), companion: false });
+            return Some(Family { key: format!("glorious:{index}"), cable: Some(sinowealth::GLORIOUS_MODELS[index][0] == product_id), companion: false, many_models: false });
         }
     }
     // The Attack Shark mice on their cable (beken.rs), part of cable.js EXPLICIT
@@ -161,7 +172,7 @@ pub fn family_of(vendor_id: u16, product_id: u16, product: &str, driver_id: Opti
                 Some(f) => f.clone(),
                 None => entry.name.strip_suffix(" (cable)").unwrap_or(&entry.name).to_string(),
             };
-            Some(Family { key: format!("family:{key}"), cable: entry.wired.then_some(true), companion: false })
+            Some(Family { key: format!("family:{key}"), cable: entry.wired.then_some(true), companion: false, many_models: entry.many_models })
         }
         Some("darmoshark") => Some(fam("family:Darmoshark", Some(false), false)),
         Some("rawm") => Some(fam("family:RAWM", Some(crate::drivers::rawm::CABLES.contains(&product_id)), false)),
@@ -169,10 +180,12 @@ pub fn family_of(vendor_id: u16, product_id: u16, product: &str, driver_id: Opti
         Some("zowie") => Some(fam("family:ZOWIE DW", Some(product_id == crate::drivers::zowie::CABLE), false)),
         Some("turtle-beach") => {
             let name = crate::drivers::turtle_beach::name_of(product_id).unwrap_or("Turtle Beach");
-            Some(Family { key: format!("family:{name}"), cable: Some(crate::drivers::turtle_beach::CABLES.contains(&product_id)), companion: false })
+            Some(Family { key: format!("family:{name}"), cable: Some(crate::drivers::turtle_beach::CABLES.contains(&product_id)), companion: false, many_models: false })
         }
         Some("razer") => razer_family(product_id),
-        Some(d) if SAME_DRIVER_ON_CABLE.contains(&d) => Some(Family { key: format!("{d}:{vendor_id:04x}"), cable: None, companion: false }),
+        // VGN's keyboards, apart from its mice
+        Some("gearhub") if vendor_id == 0x391d && product_id >> 8 == 0x2a => Some(fam("gearhub:391d keyboards", None, false)),
+        Some(d) if SAME_DRIVER_ON_CABLE.contains(&d) => Some(Family { key: format!("{d}:{vendor_id:04x}"), cable: None, companion: false, many_models: false }),
         _ => None,
     }
 }
@@ -228,7 +241,7 @@ pub fn cable_members<'a>(card: &Card, cards: &[Card], live: &'a [(LogicalDevice,
 /// cable identity (or comes with its receiver), so Add device can leave it out.
 pub fn belongs_to_card(vendor_id: u16, product_id: u16, product: &str, driver_id: Option<&str>, cards: &[Card]) -> bool {
     let Some(family) = family_of(vendor_id, product_id, product, driver_id) else { return false };
-    if family.cable != Some(true) && !family.companion {
+    if family.many_models || (family.cable != Some(true) && !family.companion) {
         return false;
     }
     cards.iter().filter(|c| !c.hidden && family_of_card(c).is_some_and(|f| f.key == family.key)).count() == 1

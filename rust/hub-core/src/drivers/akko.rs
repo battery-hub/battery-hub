@@ -36,6 +36,7 @@ pub const REQUEST_CHERRY: [u8; 8] = [0x04, 0x72, 0x00, 0x1a, 0x03, 0x00, 0x00, 0
 /// Lenovo Legion M410 (17ef:6198 receiver, 6197 cable): the same register with other lengths
 /// (HaloBattery lenovo_m410.json, 83 % on hardware; upgrade-electron 45c0635).
 const LENOVO: u16 = 0x17ef;
+const LENOVO_M410: [u16; 2] = [0x6198, 0x6197];
 const LENOVO_RECEIVER: [u8; 8] = [0x04, 0x32, 0x00, 0x1a, 0x18, 0x00, 0x00, 0x00];
 const LENOVO_CABLE: [u8; 8] = [0x04, 0x52, 0x00, 0x1a, 0x38, 0x00, 0x00, 0x00];
 const TIMEOUT_MS: u64 = 2000;
@@ -129,13 +130,12 @@ fn is_timeout(e: &str) -> bool {
 }
 
 /// The forms a mouse is asked with, in turn: CHERRY's own and the summed one for its vendor id;
-/// Lenovo's
-/// two lengths; Akko's, the summed one and the short one for Telink's 320f receivers; Akko's and the summed one
+/// the Lenovo M410's two lengths; Akko's, the summed one and the short one for Telink's 320f receivers; Akko's and the summed one
 /// for everyone else.
 fn forms(d: &LogicalDevice) -> &'static [&'static [u8; 8]] {
     if d.vendor_id == CHERRY {
         &[&REQUEST_CHERRY, &REQUEST_SUMMED]
-    } else if d.vendor_id == LENOVO {
+    } else if d.vendor_id == LENOVO && LENOVO_M410.contains(&d.product_id) {
         &[&LENOVO_RECEIVER, &LENOVO_CABLE]
     } else if d.vendor_id == TELINK {
         &[&REQUEST, &REQUEST_SUMMED, &REQUEST_SHORT]

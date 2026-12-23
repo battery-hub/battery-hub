@@ -181,6 +181,11 @@ fn is_aw920(d: &LogicalDevice) -> bool {
     d.vendor_id == ALIENWARE && d.product_id == AW920H
 }
 
+/// The AW920H's question, with HidD_SetOutputReport as both projects send it (upgrade-electron 91ad1cf).
+fn aw920_ask() -> Ask {
+    Ask { report: vec![REPORT_OUT, 0xc0, 0x0a], set_output: true, pause_ms: 50, reads: 10, gap_ms: 40 }
+}
+
 /// Alienware AW920H (krisgfx9 alienware.cpp, HaloBattery; on hardware): 06 C0 0A, answered in input report 7
 /// by 07 C0 0A 09 00 <1 charging in 7> .. level at 6 (at 11 when byte 8 is 1), 13 = XOR of bytes 3-12.
 pub fn parse_aw920(reports: &[Vec<u8>]) -> Option<Reading> {
@@ -407,11 +412,9 @@ fn read(x: &mut impl InputExchange, d: &LogicalDevice) -> Res<Reading> {
         return read_race(x, d);
     }
     // Either way's silence can only mean "off" once the other one has been asked too.
-    if TUNNEL_FIRST.contains(&d.product_id) {
-        read_tunnel(x, d, Tunnel::Stealth600).or_else(|_| read_race(x, d))
-    } else {
-        read_race(x, d).or_else(|_| read_tunnel(x, d, Tunnel::Stealth600))
-    }
+    let tunnel_first = TUNNEL_FIRST.contains(&d.product_id);
+    let mut way = |tunnel: bool| if tunnel { read_tunnel(x, d, Tunnel::Stealth600) } else { read_race(x, d) };
+    way(tunnel_first).or_else(|first| way(!tunnel_first).map_err(|e| if first.ends_with(" is off") { first } else { e }))
 }
 
 fn read_tunnel(x: &mut impl InputExchange, d: &LogicalDevice, kind: Tunnel) -> Res<Reading> {
@@ -426,9 +429,9 @@ fn read_tunnel(x: &mut impl InputExchange, d: &LogicalDevice, kind: Tunnel) -> R
 
 fn read_race(x: &mut impl InputExchange, d: &LogicalDevice) -> Res<Reading> {
     let mut last_error = "no command channel".to_string();
-    let request = if is_aw920(d) { pad(&[REPORT_OUT, 0xc0, 0x0a], REPORT_SIZE) } else { build_request() };
     for channel in candidates(d) {
-        let reports = match x.exchange(channel.path.as_c_str(), &request) {
+        let path = channel.path.as_c_str();
+        let reports = match if is_aw920(d) { x.dialog(path, &[aw920_ask()]) } else { x.exchange(path, &build_request()) } {
             Ok(reports) => reports,
             Err(e) => {
                 last_error = e; // this collection doesn't take the request
@@ -600,6 +603,7 @@ mod tests {
         results: Vec<Res<Vec<Vec<u8>>>>,
         paths: Vec<String>,
         requests: Vec<Vec<u8>>,
+        dialogs: Vec<Vec<Ask>>,
     }
 
     impl InputExchange for Script {
@@ -612,12 +616,13 @@ mod tests {
             self.results.remove(0)
         }
         fn dialog(&mut self, path: &CStr, asks: &[Ask]) -> Res<Vec<Vec<u8>>> {
+            self.dialogs.push(asks.to_vec());
             self.exchange(path, &asks[0].report)
         }
     }
 
     fn script(results: Vec<Res<Vec<Vec<u8>>>>) -> Script {
-        Script { results, paths: Vec::new(), requests: Vec::new() }
+        Script { results, paths: Vec::new(), requests: Vec::new(), dialogs: Vec::new() }
     }
 
     fn battery(level: u8) -> Vec<Vec<u8>> {
@@ -669,6 +674,12 @@ mod tests {
         let mut s = script(vec![Ok(Vec::new()), Ok(answer.clone())]);
         assert_eq!(read(&mut s, &device(0x10f5, 0x224c, &[("v", 0xff13, 1)])), Ok(Reading::new(64, true)));
         assert_eq!(s.requests[0], build_request(), "D6 0C first");
+        // devices-30f.test.js: switched off stays "off", whichever way said it
+        for pid in [0x224c, 0x2232] {
+            let mut s = script(vec![]);
+            assert_eq!(read(&mut s, &device(0x10f5, pid, &[("v", 0xff13, 1)])), Err("headset is off".to_string()), "{pid:04x}");
+            assert_eq!(s.requests.len(), 2);
+        }
         // the 500P has no tunnel, and a Pro II only that
         let mut s = script(vec![Ok(Vec::new()), Ok(answer.clone())]);
         assert_eq!(read(&mut s, &device(0x10f5, 0x2280, &[("v", 0xff13, 1)])), Err("headset is off".to_string()));
@@ -680,6 +691,17 @@ mod tests {
             assert_eq!(read(&mut s, &device(0x10f5, pid, &[("v", 0xff13, 1)])), Ok(Reading { charging, ..Reading::level(64) }));
         }
         assert!(Audeze.slow());
+    }
+
+    // test/devices-30f.test.js
+    #[test]
+    fn the_aw920h_is_asked_with_set_output_report() {
+        let reply: Vec<u8> = (0..14).map(|i| u8::from_str_radix(&"07c00a0900015f00001c105f0206"[i * 2..i * 2 + 2], 16).unwrap()).collect();
+        let mut s = script(vec![Ok(vec![reply])]);
+        let read = read(&mut s, &device(0x413c, 0xa515, &[("p", 0xff13, 1)]));
+        assert_eq!(s.dialogs, [vec![aw920_ask()]]);
+        assert_eq!(s.requests, [[0x06, 0xc0, 0x0a]]);
+        assert_eq!(read, Ok(Reading::new(95, false)));
     }
 
     #[test]

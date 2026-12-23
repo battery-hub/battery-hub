@@ -957,16 +957,17 @@ pub fn hecate_g3_max(name: &str, product_ids: &[u16], report: u8, query: &str, w
 }
 
 /// The Keychron Link-KM's answer to B2: `{}` when a Nape Pro (pid 0440 in Keychron's product list)
-/// is linked in one of its slots. Each slot (at bytes 2, 7, 12): vid lo hi, pid lo hi, status
+/// is linked in one of its slots, OFFLINE when it has a slot but isn't linked (another mouse on the same
+/// receiver must not lend it its level), `None` when it has none. Each slot (at bytes 2, 7, 12): vid lo hi, pid lo hi, status
 /// (Keychron Launcher: getVpid([re[3],re[2]],[re[5],re[4]])).
 pub fn nape_linked(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     if f.len() < 17 || f[0] != 0xb2 {
         return None;
     }
     [2usize, 7, 12]
-        .iter()
-        .any(|&o| ((u16::from(f[o + 3]) << 8) | u16::from(f[o + 2])) == 0x0440 && f[o + 4] == 1)
-        .then(Part::empty)
+        .into_iter()
+        .find(|&o| u16::from_le_bytes([f[o + 2], f[o + 3]]) == 0x0440)
+        .map(|slot| if f[slot + 4] == 1 { Part::empty() } else { OFFLINE })
 }
 
 /// MCHOSE's 55 65 status, as its M HUB reads it: 2 on battery, 3 charging, 4 full, 26 asleep. A
@@ -1020,15 +1021,13 @@ pub fn level_in(level: u8, charging: bool) -> Option<Part> {
 }
 
 /// table.js `vanguardCable`: a VANGUARD keyboard on its cable, asked with session `session`; the answer has 00
-/// where the receiver has 01. (upgrade-electron 45c0635)
+/// where the receiver has 01. On its cable it can't be off: an error answer means the other session byte is the
+/// right one. (upgrade-electron 45c0635, 91ad1cf)
 pub fn vanguard_cable(session: u8) -> Vec<Step> {
     let step = |property: u8, parse: fn(u16) -> Option<Part>| {
         Step::new(pad(&[0x00, 0x00, 0x01, session, 0x02, property], 65), move |f, _, _| {
-            if f.len() < 7 || f[0] != 0x00 || f[2] > 0x01 || f[3] != 0x02 {
+            if f.len() < 7 || f[0] != 0x00 || f[2] > 0x01 || f[3] != 0x02 || f[4] != 0x00 {
                 return None;
-            }
-            if f[4] != 0x00 {
-                return Some(OFFLINE);
             }
             parse(u16::from(f[5]) | (u16::from(f[6]) << 8))
         })
@@ -1128,7 +1127,8 @@ fn beitong_decode(b: u8) -> u8 {
 
 /// BEITONG's plain frame: 02 15 <percent> .. <1 = charging in the low nibble>. On newer receivers every byte
 /// after the report id is scrambled: enc(x) = S[high nibble] and the low nibble ^ 8 (krisgfx9 beitong.cpp,
-/// confirmed on 5128 and 5146); padding stays plain. Both forms are taken, as the ids' lists disagree.
+/// confirmed on 5128 and 5146); padding stays plain. Both forms are taken, as the ids' lists disagree. The 5146
+/// answers about one question in five while awake, so it is asked again while it waits.
 pub fn beitong_step(command: u8) -> Step {
     Step::new(pad(&[0x02, command], 64), |f, _, _| {
         if f.len() < 5 || f[0] != 0x02 {
@@ -1142,6 +1142,7 @@ pub fn beitong_step(command: u8) -> Step {
         level_in(level, state & 0x0f == 1)
     })
     .with_timeout(3000)
+    .with_again(400)
 }
 
 /// table.js `alienwareMouse`: Alienware's mice answer C0 0A <length> ..; 03 there means the mouse is asleep.
@@ -2238,13 +2239,14 @@ mod tests {
     fn nape_linked_finds_a_nape_pro_in_any_slot() {
         let parse = |f: &[u8]| nape_linked(f, 0xd027, &none());
         assert_eq!(parse(&frame(&[0xb2, 0, 0x34, 0x34, 0x40, 0x04, 0x01])), Some(Part::empty()));
-        assert_eq!(parse(&frame(&[0xb2, 0, 0x34, 0x34, 0x40, 0x04, 0x00])), None, "slot not connected");
+        assert_eq!(parse(&frame(&[0xb2, 0, 0x34, 0x34, 0x40, 0x04, 0x00])), Some(OFFLINE), "slot not connected");
+        assert_eq!(parse(&frame(&[0xb2, 0, 0x34, 0x34, 0x60, 0x08, 0x01])), None, "another mouse");
         let mut b2 = vec![0u8; 32];
         b2[0] = 0xb2;
         b2[7..12].copy_from_slice(&[0x34, 0x34, 0x40, 0x04, 1]);
         assert_eq!(parse(&b2), Some(Part::empty()));
         b2[11] = 0;
-        assert_eq!(parse(&b2), None);
+        assert_eq!(parse(&b2), Some(OFFLINE));
         let mut third = vec![0u8; 17];
         third[0] = 0xb2;
         third[12..17].copy_from_slice(&[0x34, 0x34, 0x40, 0x04, 1]);

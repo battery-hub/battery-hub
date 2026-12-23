@@ -4,7 +4,7 @@
 use super::helpers::*;
 use super::devices3::keychron_mouse;
 use super::table_more::level_only;
-use super::{re, Entry, Fields, Part, Partial, Rule, Step, Via};
+use super::{re, Entry, Fields, Part, Partial, Request, Rule, Step, Via};
 
 /// AULA's 20 01 request as the same maker's drivers build it (AULA F108 Pro, AJAZZ AK820 Pro):
 /// output report 0, 20 01 and zeros, the sum of the bytes (0x21) at byte 32, 33 bytes written.
@@ -215,6 +215,18 @@ pub(super) fn sonix_info_steps() -> Vec<Step> {
             (f.first() == Some(&0x55) && f.get(1) == Some(&0x10) && f.get(3) == Some(&24)).then(Part::empty)
         }),
     ]
+}
+
+/// JS `SONIX_LONG_STEPS`: the makers' sites ask in one 48-byte packet where the reports are 64 bytes long; Windows
+/// refuses it on 32-byte ones, which take the two short packets. (upgrade-electron 91ad1cf)
+fn sonix_long_steps() -> Vec<Step> {
+    let long = Step::new(pad(&[0x00, 0xaa, 0x10, 0x30, 0, 0, 0, 0x01], 65), device_info_first).with_timeout(500).optional();
+    let short = sonix_info_steps().into_iter().map(|step| {
+        let bytes = step.request.build(&Partial::default()).unwrap_or_default();
+        let request = move |reading: &Partial| reading.capacity.is_none().then(|| bytes.clone());
+        Step { request: Request::Skippable(Box::new(request)), ..step }
+    });
+    std::iter::once(long).chain(short).collect()
 }
 
 /// table.js `era75`: AULA Era75 (hub.aulacn.com, doReadBattery): a fixed frame with its CRC; level at 8,
@@ -516,7 +528,7 @@ pub(super) fn entries() -> Vec<Entry> {
         Entry {
             family: Some("AULA keyboards (SONiX)".into()),
             channel: Some(vec![Rule::page(0xff60).usage(0x61), Rule::page(0xff68).usage(0x61)]),
-            steps_on: vec![(0xff68, sonix_info_steps())],
+            steps_on: vec![(0xff68, sonix_long_steps())],
             steps: vec![Step::new(aula_20_01(), |f, _, _| {
                 (f.len() >= 4 && f[0] == 0x20 && f[1] == 0x01 && f[2] == 0x00 && (1..=100).contains(&f[3])).then(|| Part::level(f[3]))
             })],
@@ -649,7 +661,7 @@ pub(super) fn entries() -> Vec<Entry> {
                 Rule::page(0xff00),
                 Rule::page(0xff01),
             ]),
-            steps: sonix_info_steps(),
+            steps: sonix_long_steps(),
             ..Entry::new("AJAZZ, Epomaker, GANSS keyboards (SONiX 2.4G receiver)", "keyboard", 0x0c45, &[0xfefa])
         },
         // AULA's keyboards on their cable (hub.aulacn.com): F87 Pro V2, F108 Pro V2, F75 V2, F75 Master, NOVA75
@@ -658,6 +670,7 @@ pub(super) fn entries() -> Vec<Entry> {
         Entry {
             family: Some("AULA keyboards (SONiX)".into()),
             wired: true,
+            many_models: true,
             channel: Some(vec![Rule::page(0xff68).usage(0x61)]),
             steps: vec![Step::new(pad(&[0x00, 0xaa, 0x10, 0x30, 0x00, 0x00, 0x00, 0x01, 0x00], 65), |f, _, _| {
                 if f.len() > 26 && f[0] == 0x55 && f[1] == 0x10 && f[3] == 0 && f[4] == 0 {
@@ -809,7 +822,8 @@ pub(super) fn entries() -> Vec<Entry> {
                     } else {
                         Some(Part::new(f[2], f[3] == 1))
                     }
-                }),
+                })
+                .silent_is_off(),
             ],
             ..Entry::new("Keychron Nape Pro", "mouse", 0x3434, &[0xd026, 0xd027, 0x0440])
         },
@@ -1753,14 +1767,14 @@ mod tests {
         b2[7..12].copy_from_slice(&[0x34, 0x34, 0x40, 0x04, 1]);
         assert_eq!((nape.steps[0].parse)(&b2, 0xd026, &p()), Some(Part::empty()));
         b2[11] = 0;
-        assert_eq!((nape.steps[0].parse)(&b2, 0xd026, &p()), None);
+        assert_eq!((nape.steps[0].parse)(&b2, 0xd026, &p()), Some(OFFLINE));
         assert_eq!((nape.steps[0].parse)(&[], 0x0440, &p()), Some(Part::empty()), "on its own cable nothing is asked");
         assert_eq!((nape.steps[1].parse)(&[0xa7, 0x31, 64, 1], 0xd026, &p()), Some(Part::new(64, true)));
         assert_eq!((nape.steps[1].parse)(&[0xa7, 0x31, 0, 0], 0xd026, &p()), None);
         // test/recheck-1201 'Keychron Nape Pro: the receiver slot holds the pid little-endian (0440), charging only on 1'
         let nape = get(0x3434, 0xd027, "");
         assert_eq!((nape.steps[0].parse)(&frame(&[0xb2, 0, 0x34, 0x34, 0x40, 0x04, 0x01]), 0xd027, &p()), Some(Part::empty()));
-        assert_eq!((nape.steps[0].parse)(&frame(&[0xb2, 0, 0x34, 0x34, 0x40, 0x04, 0x00]), 0xd027, &p()), None, "slot not connected");
+        assert_eq!((nape.steps[0].parse)(&frame(&[0xb2, 0, 0x34, 0x34, 0x40, 0x04, 0x00]), 0xd027, &p()), Some(OFFLINE), "slot not connected");
         assert_eq!((nape.steps[1].parse)(&frame(&[0xa7, 0x31, 66, 1]), 0xd027, &p()), Some(Part::new(66, true)));
         assert_eq!((nape.steps[1].parse)(&frame(&[0xa7, 0x31, 66, 2]), 0xd027, &p()), Some(Part::new(66, false)));
 

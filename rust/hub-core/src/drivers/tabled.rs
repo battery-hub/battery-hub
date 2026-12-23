@@ -9,6 +9,10 @@
 //! - `via: FeatureInput` sends the request as a feature report, then reads input reports.
 //! - `via: Listen` asks nothing: the newest report the device sent by itself since the last read, else
 //!   one that comes within `timeout_ms`.
+//! - `optional`: the step may stay unanswered or be refused: what the other steps read still counts, and
+//!   an "off" it answers after the level is known doesn't undo that level.
+//! - `again_ms`: ask again that often while it waits for the answer.
+//! - `silent_is_off`: no answer means the device is off, so no other collection is asked for it.
 //! - `no_reply` writes the request and waits `wait` ms: a setup frame with nothing to read.
 //! - `request` may be dynamic, for a frame that changes every time (a sequence number).
 //! - `report_ids`: report ids to put in the request's first byte, tried in turn while Windows
@@ -18,7 +22,7 @@
 //!
 //! An entry's `fallback_steps` run when its steps got no answer at all: a second framing for a
 //! device whose sources disagree. With `fallback_on_refusal` they also run when Windows refuses the
-//! request ("Cannot write"), e.g. a report id the collection doesn't have.
+//! request ("Cannot write", or "could not send feature report"), e.g. a report id the collection doesn't have.
 //!
 //! The engine talks to the device through [`HidPort`], which [`Hid`] implements, so the tests can
 //! run it against a scripted device (test/tabled.test.js does the same with a fake node-hid).
@@ -117,6 +121,12 @@ fn refused(message: &str) -> bool {
     message.to_ascii_lowercase().contains("cannot write")
 }
 
+/// JS `REFUSED`: a write or a feature report Windows didn't take, in node-hid's words.
+fn refused_any(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    ["cannot write", "could not send feature report", "could not get feature report"].iter().any(|words| message.contains(words))
+}
+
 /// JS `/^timeout/.test(message)`.
 fn timed_out(message: &str) -> bool {
     message.starts_with("timeout")
@@ -149,19 +159,37 @@ fn listen<P: HidPort + ?Sized>(hid: &mut P, path: &CStr, accept: &mut dyn FnMut(
     Err(TIMEOUT.to_string())
 }
 
-/// exchange.js `exchange(channel, request, accept, timeoutMs)` over a [`HidPort`] (the same steps
-/// as drivers/exchange.rs `exchange`): drain stale reports, write `request`, then listen.
+/// exchange.js `exchange(channel, request, accept, timeoutMs, againMs)` over a [`HidPort`] (the same steps
+/// as drivers/exchange.rs `exchange`): drain stale reports, write `request`, then listen, asking again
+/// every `again_ms`.
 fn exchange<P: HidPort + ?Sized>(
     hid: &mut P,
     path: &CStr,
     request: &[u8],
     accept: &mut dyn FnMut(&[u8]) -> Option<Part>,
     timeout_ms: u64,
+    again_ms: Option<u64>,
 ) -> Res<Part> {
     hid.acquire(path)?;
     hid.read_queued(path)?; // a late reply to an old request is stale
     hid.write(path, request)?;
-    listen(hid, path, accept, timeout_ms)
+    let Some(again) = again_ms.map(Duration::from_millis) else { return listen(hid, path, accept, timeout_ms) };
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let mut asked = Instant::now();
+    while Instant::now() < deadline {
+        if asked.elapsed() >= again {
+            asked = Instant::now();
+            hid.write(path, request)?;
+        }
+        let frame = hid.read(path, READ_SLICE_MS)?;
+        if frame.is_empty() {
+            continue;
+        }
+        if let Some(result) = accept(&frame) {
+            return Ok(result);
+        }
+    }
+    Err(TIMEOUT.to_string())
 }
 
 /// tabled.js `featureRead`: send the request (if any) as a feature report, then read feature report
@@ -255,7 +283,7 @@ fn exchange_trying_ids<P: HidPort + ?Sized>(
     let tail = request.get(1..).unwrap_or_default();
     for (i, &id) in ids.iter().enumerate() {
         let framed: Vec<u8> = std::iter::once(id).chain(tail.iter().copied()).collect();
-        match exchange(hid, path, &framed, accept, step.timeout_ms.unwrap_or(EXCHANGE_TIMEOUT_MS)) {
+        match exchange(hid, path, &framed, accept, step.timeout_ms.unwrap_or(EXCHANGE_TIMEOUT_MS), None) {
             Ok(result) => {
                 lock(&TAKEN_REPORT_ID).insert(path.to_owned(), id);
                 return Ok(result);
@@ -322,21 +350,26 @@ pub fn run_step<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, step: &Step
         sleep_ms(step.wait_ms.unwrap_or(50));
         return Ok(Part::empty());
     }
-    exchange(hid, path, &request, &mut accept, step.timeout_ms.unwrap_or(EXCHANGE_TIMEOUT_MS))
+    exchange(hid, path, &request, &mut accept, step.timeout_ms.unwrap_or(EXCHANGE_TIMEOUT_MS), step.again_ms)
 }
 
 /// tabled.js `runSteps`: the steps in order, each one's fields merged into the reading. An OFFLINE
 /// answer is "<kind> is off"; steps that never gave a level are "waiting for device to report".
-/// An `optional` step may stay unanswered or be refused; its "off" still counts.
+/// An `optional` step may stay unanswered or be refused; its "off" counts only while there is no level.
 /// A step may pass something to the next (a `_` key); it isn't part of the reading.
 pub fn run_steps<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, entry: &Entry, steps: &[Step], product_id: u16) -> Res<Reading> {
     let mut reading = Partial::default();
     for step in steps {
+        if step.off_if.is_some_and(|key| reading.scratch_value(key).is_some()) {
+            return Err(format!("{} is off", entry.kind));
+        }
         let part = match run_step(hid, channel, step, product_id, &reading) {
+            Err(e) if step.silent_is_off && timed_out(&e) => return Err(format!("{} is off", entry.kind)),
             Ok(Part::Fail(_)) | Err(_) if step.optional => Part::empty(),
             part => part?,
         };
         match part {
+            Part::Offline if step.optional && reading.capacity.is_some() => {}
             Part::Offline => return Err(format!("{} is off", entry.kind)),
             Part::Fail(message) => return Err(message),
             Part::Fields(fields) => reading.merge(&fields),
@@ -347,7 +380,7 @@ pub fn run_steps<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, entry: &En
 }
 
 /// tabled.js `readChannel`: the steps, then the fallback steps when they got no answer at all
-/// (a timeout), or with `fallback_on_refusal` when Windows refused the write.
+/// (a timeout), or with `fallback_on_refusal` when Windows refused the request.
 fn read_channel<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, entry: &Entry, product_id: u16) -> Res<Reading> {
     if let Some((_, own)) = entry.steps_on.iter().find(|(page, _)| *page == channel.usage_page) {
         return run_steps(hid, channel, entry, own, product_id); // a collection the maker reads another way
@@ -355,7 +388,7 @@ fn read_channel<P: HidPort + ?Sized>(hid: &mut P, channel: &Channel, entry: &Ent
     match run_steps(hid, channel, entry, &entry.steps, product_id) {
         Ok(reading) => Ok(reading),
         Err(e) => {
-            let was_refused = entry.fallback_on_refusal && refused(&e);
+            let was_refused = entry.fallback_on_refusal && refused_any(&e);
             match &entry.fallback_steps {
                 Some(fallback) if was_refused || timed_out(&e) => run_steps(hid, channel, entry, fallback, product_id),
                 _ => Err(e),

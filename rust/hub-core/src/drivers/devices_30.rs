@@ -1,4 +1,4 @@
-//! test/devices-30a.test.js .. devices-30e.test.js: the devices new in 3.0. The frames are the ones the
+//! test/devices-30a.test.js .. devices-30f.test.js: the devices new in 3.0. The frames are the ones the
 //! sources named in the drivers recorded, or (where nobody recorded any) built from the maker's own frame
 //! layout.
 
@@ -81,7 +81,11 @@ impl<F: Fn(&[u8]) -> Vec<Vec<u8>>> HidPort for Fake<F> {
     }
     fn send_feature_report(&mut self, _path: &CStr, bytes: &[u8]) -> Res<()> {
         self.sent.push(bytes.to_vec());
-        self.feature = (self.answer)(bytes).into_iter().next().unwrap_or_default();
+        let frames = (self.answer)(bytes);
+        if frames == refuse() {
+            return Err(crate::hid::ERR_SEND_FEATURE.into());
+        }
+        self.feature = frames.into_iter().next().unwrap_or_default();
         Ok(())
     }
 }
@@ -914,7 +918,8 @@ fn aula_mice_sc580se_zowie_ec_cw_hecate_g5m_pro_inzone_mouse_a_kone_pro_air_and_
         }
     };
     assert_eq!(read(0x35bb, 0xd3f9, (0xffa0, 2, 1), g5m(60, 1)), ok(60, true));
-    assert!(read(0x35bb, 0xd3f9, (0xffa0, 2, 1), g5m(0xbc, 1)).is_err());
+    // charging without a level is waiting, not away
+    assert_eq!(read(0x35bb, 0xd3f9, (0xffa0, 2, 1), g5m(0xbc, 1)), Err("waiting for device to report".into()));
     let inzone = |q: &[u8]| vec![bytes(&[0xa0, q[2], 1, 1, if q[2] == 4 { 2 } else { 1 }])];
     assert_eq!(read(0x054c, 0x0faf, (0xff90, 0xff00, 1), inzone), ok(65, true));
     assert_eq!(read(0x1e7d, 0x2c8e, (0xff00, 1, 1), |_| vec![frame("90 0A 04 00 00 32 00 00 E4 0A 36")]), ok(54, false));
@@ -1418,7 +1423,7 @@ fn ajazz_keyboards_on_their_cable_one_long_packet_or_two_short_ones() {
     };
     assert_eq!(read(0x0c45, 0x8049, VIA, short), ok(40, false));
     let cable = family(0x0c45, 0x8009, "tabled");
-    assert_eq!((cable.key.as_str(), cable.cable), ("family:AULA keyboards (SONiX)", Some(true)));
+    assert_eq!((cable.key.as_str(), cable.cable, cable.many_models), ("family:AULA keyboards (SONiX)", Some(true), true));
     assert_eq!(family(0x0c45, 0xfefa, "tabled").key, "family:AULA keyboards (SONiX)");
 }
 
@@ -1580,6 +1585,11 @@ fn keychron_1001_byte_report_first_then_the_short_one_and_a_mouse_next_to_the_na
     let mouse = |q: &[u8]| if q[0] == 0xb3 { vec![with(&[(0, 0xb4), (1, 6), (20, 57)])] } else { vec![] };
     assert_eq!(read_on(0x3434, 0xd026, &[VIA, (0xffc1, 1, 1)], &[], mouse), ok(57, false));
     assert_eq!(read(0x362d, 0xd033, (0xffc1, 1, 1), mouse), ok(57, false));
+    // a Nape Pro that is paired but off, or linked but asleep, doesn't get that mouse's level
+    for linked in [0, 1] {
+        let nape = |q: &[u8]| if q[1] == 0xb2 { vec![bytes(&[0xb2, 0, 0x34, 0x34, 0x40, 0x04, linked])] } else { mouse(q) };
+        assert_eq!(read_on(0x3434, 0xd026, &[VIA, (0xffc1, 1, 1)], &[], nape), off("mouse"), "{linked}");
+    }
 }
 
 #[test]
@@ -1600,4 +1610,131 @@ fn the_part_5_devices_are_on_the_not_confirmed_list() {
         assert!(asked_about(id), "{id}");
     }
     assert_eq!(entry(0x3434, 0xd077).name, "Keychron 4K mouse (cable)");
+}
+
+#[test]
+fn dareu_ek75_pro_report_id_0_refused_then_0a() {
+    let tg = |q: &[u8]| if q[0] == 0x0a { vec![pad(&[0x0a, 2, 4, 7, 0x80, 0, 0, 1, 55, 100], 65)] } else { refuse() };
+    assert_eq!(read(0x260d, 0x0042, (0x0c, 1, 1), tg), ok(55, true));
+}
+
+#[test]
+fn silent_devices_with_many_collections_give_up_inside_the_12_s_a_read_may_take() {
+    let pages = [0xff68, 0xff80, 0xff60, 0xff00, 0xff01, 0xff1b].map(|page| (page, 0x61, 1));
+    let xpanel = [(0xff00, 1, 1), (0xff00, 2, 1)];
+    std::thread::scope(|threads| {
+        for (vid, pid, channels) in [(0x0c45, 0x8009, &pages[..]), (0x0c45, 0xfef8, &pages), (0x361d, 0x0310, &xpanel), (0x361d, 0x0300, &xpanel)] {
+            threads.spawn(move || {
+                let start = std::time::Instant::now();
+                assert!(read_on(vid, pid, channels, &[], |_| vec![]).is_err());
+                assert!(start.elapsed().as_secs() < 11, "{pid:04x}: {:?}", start.elapsed());
+            });
+        }
+    });
+}
+
+#[test]
+fn corsair_void_v2_a_refused_charging_question_after_the_level_is_not_off() {
+    let answer = |q: &[u8]| {
+        let from = u8::from(q[1] == 0x09);
+        vec![bytes(&if q[3] == 0x0f { [1, from, 2, 0, 0x20, 0x03] } else { [1, from, 2, if q[3] == 0x10 { 5 } else { 0 }, 0, 0] })]
+    };
+    assert_eq!(read(0x1b1c, 0x2a08, FF42, answer), level(80));
+}
+
+// ---- test/devices-30f.test.js: what an independent review found, one test for each fix (upgrade-electron 91ad1cf).
+// The Stealth 600 Gen 3 and the AW920H are in audeze.rs. ----
+
+#[test]
+fn beitong_5146_answers_one_question_in_five_it_is_asked_again_inside_the_same_read() {
+    let count = std::cell::Cell::new(0);
+    let (reading, sent) = setup(0x20bc, 0x5146, (0x00ff, 3, 1), |_| {
+        count.set(count.get() + 1);
+        if count.get() % 5 == 0 { vec![bytes(&[2, 0x15, 84, 0, 1])] } else { vec![] }
+    });
+    assert_eq!(reading, ok(84, true));
+    assert_eq!(sent.len(), 5);
+}
+
+#[test]
+fn vanguard_air_99_on_its_cable_an_error_for_session_0_leads_to_session_1() {
+    let answer = |q: &[u8]| {
+        vec![bytes(&match (q[3], q[5]) {
+            (0, _) => [0, 0, 0, 2, 3, 0, 0],
+            (_, 0x0f) => [0, 0, 1, 2, 0, 0x20, 0x03],
+            _ => [0, 0, 1, 2, 0, 1, 0],
+        })]
+    };
+    assert_eq!(read(0x1b1c, 0x2b21, FF42, answer), ok(80, true));
+}
+
+#[test]
+fn inzone_mouse_a_off_by_its_link() {
+    let inzone = |link: u8| move |q: &[u8]| vec![bytes(&[0xa0, q[2], 0, 1, if q[2] == 3 { link } else { 2 }])];
+    assert_eq!(read(0x054c, 0x0faf, (0xff90, 0xff00, 1), inzone(0xdd)), off("mouse"));
+    assert_eq!(read(0x054c, 0x0faf, (0xff90, 0xff00, 1), inzone(0xcc)).map(|r| r.capacity), Ok(65));
+}
+
+#[test]
+fn lofree_hyzen_the_conversation_is_ended_for_a_keyboard_that_is_off_too() {
+    let (reading, sent) = setup(0x388d, 0x0025, (0xff1c, 0x92, 1), |q| vec![pad(&[4, 0, 0, q[3]], 32)]);
+    assert_eq!(reading, off("keyboard"));
+    assert_eq!(sent.iter().map(|q| q[3]).collect::<Vec<_>>(), [1, 0xaa, 2]);
+}
+
+#[test]
+fn sonix_receivers_with_64_byte_reports_get_the_one_long_packet() {
+    for pid in [0xfefa, 0xfefe] {
+        let (reading, sent) =
+            setup(0x0c45, pid, (0xff68, 0x61, 1), |q| if q[4] == 0x30 || q[3] == 0x30 { vec![with(&[(0, 0x55), (1, 0x10), (2, 0x30), (25, 71)])] } else { vec![] });
+        assert_eq!(reading, ok(71, false), "{pid:04x}");
+        assert_eq!(sent.len(), 1, "the short packets aren't needed any more");
+    }
+    // 32-byte reports: Windows refuses the long one
+    let short = |q: &[u8]| {
+        if q.len() > 33 {
+            return refuse();
+        }
+        let mut f = with(&[(0, 0x55), (1, 0x10), (25, 40)]);
+        f.truncate(32);
+        f[3] = q[4];
+        vec![f]
+    };
+    assert_eq!(read(0x0c45, 0xfefa, (0xff68, 0x61, 1), short), ok(40, false));
+}
+
+#[test]
+fn other_lenovo_devices_on_ff1c_keep_the_general_questions() {
+    let d = device(0x17ef, 0x6000, &[(0xff1c, 0x92, 1)]);
+    assert_eq!(detect(&d).map(|x| x.id()), Some("akko"));
+    let mut sent = Vec::new();
+    let reading = akko::read_with(&d, 0, |request, _| {
+        sent.push(request[1]);
+        Err("timeout waiting for battery response".into())
+    });
+    assert!(reading.is_err());
+    assert!(!sent.is_empty() && sent.iter().all(|q| ![0x32, 0x52].contains(q)), "{sent:02x?}");
+}
+
+#[test]
+fn cables_many_models_share_and_vgn_mice_and_keyboards_are_kept_apart() {
+    use crate::cable::{belongs_to_card, cable_members};
+    let card = |vid: u16, pid: u16, driver: &str| {
+        let mut c = crate::card::Card::new(&format!("{vid}:{pid}:"));
+        c.driver_id = Some(driver.into());
+        c
+    };
+    let live = [(test_device(0x391d, 0x1028, "", &[]), Some("gearhub"))];
+    let keyboard = card(0x391d, 0x2a05, "gearhub");
+    assert!(cable_members(&keyboard, &[keyboard.clone()], &live).is_empty());
+    let mouse = card(0x391d, 0x1a04, "gearhub");
+    assert_eq!(cable_members(&mouse, &[mouse.clone()], &live).len(), 1);
+    // another wired keyboard can still be added, and its being there doesn't put this one on a cable
+    let aula = card(0x0c45, 0xfefc, "tabled");
+    assert!(!belongs_to_card(0x0c45, 0x8009, "", Some("tabled"), &[aula.clone()]));
+    let live = [(test_device(0x0c45, 0x8009, "", &[]), Some("tabled"))];
+    let members = cable_members(&aula, &[aula.clone()], &live);
+    assert_eq!(members.len(), 1, "its level is still read there");
+    assert!(!members[0].family.plugged_in());
+    assert!(family(0x258a, 0x019d, "tabled").many_models);
 }

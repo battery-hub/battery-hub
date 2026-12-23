@@ -236,9 +236,16 @@ pub struct Step {
     pub tries: Option<u32>,
     /// `timeoutMs` (default 1500).
     pub timeout_ms: Option<u64>,
+    /// `againMs`: ask again that often while waiting, for a device that misses most questions.
+    pub again_ms: Option<u64>,
     /// `optional: true`: the step may stay unanswered or be refused; what the other steps read still
-    /// counts.
+    /// counts, and an "off" it answers after the level is known doesn't undo that level.
     pub optional: bool,
+    /// `silentIsOff: true`: no answer means the device is off, so no other collection is asked for it.
+    pub silent_is_off: bool,
+    /// A `_` key an earlier step may have left: the device is off, said only now (JS: a request function that
+    /// throws "<kind> is off").
+    pub off_if: Option<&'static str>,
 }
 
 impl Default for Step {
@@ -256,7 +263,10 @@ impl Default for Step {
             wait_ms: None,
             tries: None,
             timeout_ms: None,
+            again_ms: None,
             optional: false,
+            silent_is_off: false,
+            off_if: None,
         }
     }
 }
@@ -275,7 +285,10 @@ impl Step {
             wait_ms: None,
             tries: None,
             timeout_ms: None,
+            again_ms: None,
             optional: false,
+            silent_is_off: false,
+            off_if: None,
         }
     }
 
@@ -340,6 +353,18 @@ impl Step {
     /// Sets `timeoutMs`.
     pub fn with_timeout(mut self, timeout_ms: u64) -> Self {
         self.timeout_ms = Some(timeout_ms);
+        self
+    }
+
+    /// Sets `againMs`.
+    pub fn with_again(mut self, again_ms: u64) -> Self {
+        self.again_ms = Some(again_ms);
+        self
+    }
+
+    /// `silentIsOff: true`.
+    pub fn silent_is_off(mut self) -> Self {
+        self.silent_is_off = true;
         self
     }
 
@@ -444,6 +469,8 @@ pub struct Entry {
     pub product: Option<Regex>,
     /// Reached over its cable: silence does not mean off.
     pub wired: bool,
+    /// `manyModels`: a cable id many keyboards share, wired-only ones too (see cable.rs).
+    pub many_models: bool,
     /// `channel`: a rule or a list of rules, tried rule by rule. `None` = every collection with
     /// usage page >= 0xFF00.
     pub channel: Option<Vec<Rule>>,
@@ -466,6 +493,7 @@ impl Default for Entry {
             product_ids: Vec::new(),
             product: None,
             wired: false,
+            many_models: false,
             channel: None,
             steps: Vec::new(),
             fallback_steps: None,
@@ -575,7 +603,7 @@ mod tests {
             json!({
                 "via": via, "request": request, "noReply": s.no_reply, "reportId": s.report_id, "reportIds": s.report_ids, "length": s.length,
                 "wait": s.wait_ms.unwrap_or(50), "tries": s.tries.filter(|t| *t != 0).unwrap_or(4), "timeout": s.timeout_ms.filter(|t| *t != 0).unwrap_or(1500),
-                "optional": s.optional,
+                "optional": s.optional, "again": s.again_ms, "silentIsOff": s.silent_is_off,
             })
         };
         steps.iter().map(one).collect()
@@ -591,7 +619,7 @@ mod tests {
         for (i, (js, e)) in theirs.iter().zip(devices()).enumerate() {
             let ours = json!({
                 "name": e.name, "family": e.family, "kind": e.kind, "vendorId": e.vendor_id, "productIds": e.product_ids,
-                "product": e.product.as_ref().map(Regex::as_str), "wired": e.wired, "channel": e.channel.as_deref().map(rules_json),
+                "product": e.product.as_ref().map(Regex::as_str), "wired": e.wired, "manyModels": e.many_models, "channel": e.channel.as_deref().map(rules_json),
                 "steps": steps_json(&e.steps), "fallbackSteps": e.fallback_steps.as_deref().map(steps_json),
                 "fallbackOnRefusal": e.fallback_on_refusal,
                 "stepsOn": e.steps_on.iter().map(|(page, steps)| json!({ "page": page, "steps": steps_json(steps) })).collect::<Vec<_>>(),

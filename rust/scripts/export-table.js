@@ -44,6 +44,8 @@ const step = (s) => ({
   tries: s.tries || 4,
   timeout: s.timeoutMs || 1500,
   optional: !!s.optional,
+  again: s.againMs ?? null,
+  silentIsOff: !!s.silentIsOff,
 });
 
 const out = DEVICES.map((e) => ({
@@ -54,6 +56,7 @@ const out = DEVICES.map((e) => ({
   productIds: e.productIds,
   product: pattern(e.product),
   wired: !!e.wired,
+  manyModels: !!e.manyModels,
   channel: e.channel ? list(e.channel).map(rule) : null,
   steps: e.steps.map(step),
   fallbackSteps: e.fallbackSteps ? e.fallbackSteps.map(step) : null,

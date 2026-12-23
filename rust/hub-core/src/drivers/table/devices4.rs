@@ -396,6 +396,7 @@ pub(super) fn entries() -> Vec<Entry> {
         Entry {
             family: Some("DAREU 2.4G receiver (TG)".into()),
             wired: true,
+            many_models: true,
             channel: Some(vec![Rule::page(0x000c).usage(0x01)]),
             steps: vec![dareu_tg(0x00, 0x00)],
             fallback_steps: Some(vec![dareu_tg(0x0a, 0x00)]),
