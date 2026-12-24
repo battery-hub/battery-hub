@@ -7,7 +7,9 @@ const { BH_LANGS, PATTERNS, UNITS, bhTranslate, resolveLanguage } = require('../
 
 test('the language follows Windows unless one is chosen', () => {
   assert.equal(resolveLanguage('system', 'es-MX'), 'es');
-  assert.equal(resolveLanguage('system', 'zh-TW'), 'zh');
+  assert.equal(resolveLanguage('system', 'zh-TW'), 'zh-TW');
+  assert.equal(resolveLanguage('system', 'zh-HK'), 'zh-TW');
+  assert.equal(resolveLanguage('system', 'zh-CN'), 'zh');
   assert.equal(resolveLanguage('system', 'he'), 'he');
   assert.equal(resolveLanguage('system', 'ru-RU'), 'ru');
   assert.equal(resolveLanguage('ru', 'en-US'), 'ru');
@@ -44,6 +46,13 @@ test('exact text and text with numbers or names are translated, the rest stays E
   assert.equal(bhTranslate('5 hidden devices', 'ru'), '5 скрытых устройств');
   assert.equal(bhTranslate('11 hidden devices', 'ru'), '11 скрытых устройств');
   assert.equal(bhTranslate('21 hidden devices', 'ru'), '21 скрытое устройство');
+});
+
+test('Traditional Chinese uses its own table entries without rewriting them', () => {
+  assert.equal(resolveLanguage('zh-TW', 'en-US'), 'zh-TW');
+  assert.equal(bhTranslate('Settings', 'zh-TW'), BH_STRINGS['zh-TW'].Settings);
+  assert.equal(bhTranslate('~1d 16h left', 'zh-TW'), '剩餘約 1天 16小時');
+  assert.equal(bhTranslate('Set up AULA F87 Pro', 'zh-TW'), '設定 AULA F87 Pro');
 });
 
 test('Brazilian Portuguese: exact text uses the Windows wording', () => {
@@ -96,6 +105,7 @@ test('the old reading alert reads well in Portuguese', () => {
 test('every language has the same keys', () => {
   const keys = (l) => Object.keys(BH_STRINGS[l]).sort().join('|');
   assert.equal(keys('es'), keys('zh'));
+  assert.equal(keys('es'), keys('zh-TW'));
   assert.equal(keys('es'), keys('he'));
   // Russian includes extra strings used by the device calibration wizard.
   for (const key of Object.keys(BH_STRINGS.es)) assert.ok(Object.hasOwn(BH_STRINGS.ru, key), `Missing Russian key: ${key}`);
