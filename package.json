@@ -6,10 +6,10 @@
   "main": "src/main/main.js",
   "private": true,
   "scripts": {
-    "prestart": "node scripts/build-batteries.js",
+    "prestart": "node scripts/build-batteries.js && node scripts/build-taskbar.js",
     "start": "electron .",
     "test": "node --test \"test/*.test.js\"",
-    "predist": "node scripts/build-batteries.js",
+    "predist": "node scripts/build-batteries.js && node scripts/build-taskbar.js",
     "dist": "electron-builder",
     "installer": "node scripts/build-installer.js",
     "store": "node scripts/build-store.js",

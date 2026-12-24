@@ -17,6 +17,7 @@ const DEFAULT_SETTINGS = {
   notifyStaleDays: 2,       // ... when its last real reading is older than this many days
   trayEnabled: true,        // show tray battery icons
   trayMode: 'list',         // 'perDevice' | 'list'
+  trayTaskbar: false,       // battery levels written on the taskbar, next to the tray
   trayShowType: true,       // per-device tray icons show the device type beside the battery
   closeToTray: true,        // hide to tray instead of quitting on close
   launchAtLogin: false,
