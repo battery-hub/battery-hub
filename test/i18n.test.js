@@ -108,6 +108,7 @@ test('the old reading alert reads well in Portuguese', () => {
 test('every language has the same keys', () => {
   const keys = (l) => Object.keys(BH_STRINGS[l]).sort().join('|');
   assert.equal(keys('es'), keys('zh'));
+  assert.equal(keys('es'), keys('zh-TW'));
   assert.equal(keys('es'), keys('he'));
   // Russian includes extra strings used by the device calibration wizard.
   for (const key of Object.keys(BH_STRINGS.es)) assert.ok(Object.hasOwn(BH_STRINGS.ru, key), `Missing Russian key: ${key}`);
@@ -124,8 +125,8 @@ test('every language but English has a table and duration units; every pattern h
   for (const [re, forms] of PATTERNS) assert.equal(typeof forms.pt, 'function', `pt has a form of ${re}`);
 });
 
-test('es, zh and he have every pattern and every text Portuguese and Russian have', () => {
-  for (const lang of ['es', 'zh', 'he']) {
+test('es, both Chinese tables and he have every pattern and every text Portuguese and Russian have', () => {
+  for (const lang of ['es', 'zh', 'zh-TW', 'he']) {
     for (const [re, forms] of PATTERNS) assert.equal(typeof forms[lang], 'function', `${lang} has a form of ${re}`);
     for (const other of ['pt', 'ru']) assert.deepEqual(Object.keys(BH_STRINGS[other]).filter((k) => !(k in BH_STRINGS[lang])), [], `${lang} against ${other}`);
   }

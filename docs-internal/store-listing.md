@@ -34,7 +34,7 @@ Live battery icons in the system tray
 Low-battery notifications
 Battery history, drain rate and time left
 Finds the battery of devices it doesn't know yet
-Six languages, light and dark themes
+Seven languages, light and dark themes
 
 ## Search terms (up to 7)
 
