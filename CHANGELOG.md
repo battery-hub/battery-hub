@@ -13,6 +13,7 @@ All notable changes to this project are documented here. Versions follow
   - Mice: G-Wolves, Pulsar, Ninjutso, Finalmouse Starlight X, Scyrox, VAXEE, Darmoshark, ZOWIE, RAWM, Rapoo, Keychron, Attack Shark, VGN, AULA, ASUS ROG, MSI, Alienware and Gigabyte.
   - Keyboards: AJAZZ and AULA on their cable, Royal Kludge, ATK, VGN, PMO, WOB Rainy75 V2, Lofree Hyzen, ASUS ROG, Razer and DAREU.
   - Controllers of GameSir, BEITONG, BIGBIG WON, LeadJoy, 8BitDo, Flydigi and Lenovo, Switch pads of other makers; wireless microphones of RODE, Hollyland and Maono.
+- GamePower ULTIMA headset on its 2.4G dongle (0600:036c, issue #613): level and charging, asked the way GamePower's own software asks. Not confirmed on hardware yet.
 - Lunacy Another One mouse on its 2.4G dongle (093a:522c, issue #611): level and charging, from what the mouse sends by itself. Not confirmed on hardware yet.
 
 ### Fixed

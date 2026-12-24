@@ -168,6 +168,7 @@ const IDS = new Set([
   '33e4:3808', // G-Wolves HTM Plus cable (mouse.fit getBatPer, table.js)
   '248a:5b4a', // Cosmic Byte Aether dongle (#579, Orbit AetherDriver 1.6.0: input report 9 byte 1, cosmic-byte.js)
   '248a:5b49', // Cosmic Byte Aether cable (#579, cosmic-byte.js)
+  '0600:036c', // GamePower ULTIMA dongle (#613, GamePower's ULTIMA software v11, table-audio.js)
   '093a:522c', // Lunacy Another One dongle (#611, its owner's Set up profile and OpenMouse: input report 9 byte 1, cosmic-byte.js)
   '33e4:2717', // G-Wolves HTX Mini 8K Receiver-N (#578, mouse.fit old protocol 00 02 8F 01, table.js)
   '33e4:2708', // G-Wolves HTX Mini cable (mouse.fit old protocol 00 02 8F 00, table.js)

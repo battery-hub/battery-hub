@@ -238,6 +238,9 @@ module.exports = ({ OFFLINE, levelIn, jabraStep, eposCrc, maonoBattery, mchoseSt
     headset('ATK Neptune N9 V2 (cable)', 0x373b, [0x1261, 0x12d3, 0x12d5], FF90, [cmedia(0x01)], cable('ATK Neptune N9 V2')),
     headset('IQUNIX ITX Pro', 0x3869, [0x771a], FF90, [cmedia(0x01, iqunix)]),
     headset('IQUNIX ITX Pro (cable)', 0x3869, [0x60ea], FF90, [cmedia(0x01, iqunix)], cable('IQUNIX ITX Pro')),
+    // GamePower ULTIMA (#613): GamePower's own ULTIMA software v11 (C-Media XearONE, read 2026-12-24) writes 55 65 01 to the
+    // collection with report 55 and takes 55 65 <level> <state> back, 1A = no level. The dongle's only such channel is FF02/2.
+    headset('GamePower ULTIMA', 0x0600, [0x036c], { usagePage: 0xff02, usage: 0x02 }, [cmedia(0x01)]),
     headset('AULA A9', 0x38a6, [0x001d], FF90, [cmedia(0x00, aulaA9)]),
     // The Dark Project HS5 V2 echoes the 01 and puts the level after it (28 % on hardware). Only by its name: other
     // headsets on this Actions dongle id stay silent (issue #131).

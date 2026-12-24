@@ -21,6 +21,7 @@ Module._load = function (request, ...rest) {
   return load.call(this, request, ...rest);
 };
 const { detectDriver } = require('../src/main/hid/drivers');
+const table = require('../src/main/hid/drivers/table');
 const { familyOf, cableMembers, belongsToCard } = require('../src/main/hid/cable');
 Module._load = load;
 
@@ -90,4 +91,18 @@ test('cables many models share, and VGN mice and keyboards, are kept apart', () 
   const aula = { id: `${0x0c45}:${0xfefc}:`, driverId: 'tabled' };
   assert.equal(belongsToCard(device(0x0c45, 0x8009), 'tabled', [aula]), false, 'another wired keyboard can still be added');
   assert.equal(familyOf(device(0x258a, 0x019d), 'tabled').manyModels, true);
+});
+
+test('GamePower ULTIMA (#613): asked on its only vendor channel, as its own software does', () => {
+  const channels = [{ usagePage: 0x000c, usage: 1, path: 'a' }, { usagePage: 0xff02, usage: 2, path: 'b' }]; // the owner's scan
+  const device = { id: 'x', vendorId: 0x0600, productId: 0x036c, product: 'ULTIMA 2.4G', channels };
+  assert.equal(detectDriver(device).id, 'tabled');
+  const [step] = table.find(device).steps;
+  assert.deepEqual(step.request.slice(0, 4), [0x55, 0x65, 0x01, 0x00]);
+  assert.equal(step.request.length, 64);
+  assert.deepEqual(step.parse([0x55, 0x65, 80, 2]), { capacity: 80, charging: false });
+  assert.deepEqual(step.parse([0x55, 0x65, 80, 3]), { capacity: 80, charging: true });
+  assert.ok(step.parse([0x55, 0x65, 0, 0x1a])); // no level yet: the same "off" as the headset gone
+  assert.equal(step.parse([0x55, 0x65, 0, 0x1a]), step.parse([0x55, 0x0a, 0, 0]));
+  assert.equal(step.parse([0x55, 0x6f, 1, 0]), null); // its other answers aren't a level
 });
