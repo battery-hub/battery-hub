@@ -285,6 +285,9 @@ fn a_step_that_may_stay_unanswered_or_be_refused_does_not_lose_the_level() {
     assert!(run(vec![level(half()), silent()]).unwrap_err().contains("timeout"));
     assert_eq!(run(vec![level(None).optional()]), Err("waiting for device to report".to_string()));
     assert_eq!(run(vec![level(Some(OFFLINE)).optional(), level(half())]), Err("headset is off".to_string()));
+    // test/check-1223.test.js 'an "off" from an optional question after the level keeps the level; before it, it is off'
+    assert_eq!(run(vec![level(half()), level(Some(OFFLINE)).optional()]), Ok((50, None)));
+    assert_eq!(run(vec![level(half()), level(Some(OFFLINE))]), Err("headset is off".to_string()));
 }
 
 // ---- brand drivers (test/states-1223-brands.test.js, upgrade-electron 12ef53d) ----

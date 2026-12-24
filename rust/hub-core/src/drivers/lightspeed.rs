@@ -634,6 +634,41 @@ mod tests {
         assert_eq!(interface_of(&std::ffi::CString::new(p("AbCd", 2, 1)).unwrap()), "8&abcd&0");
     }
 
+    // test/lightspeed.test.js 'a mouse on a c54d receiver and on its own cable becomes one card (#619)': its unit id,
+    // asked in its slot, is the one the cable gives. The wireless PID is made up.
+    #[test]
+    fn a_mouse_on_a_c54d_receiver_and_on_its_own_cable_becomes_one_card() {
+        use crate::identity::{identity_of_card, plan_merges, plan_receiver_moves};
+        let receiver = LogicalDevice { id: "1133:50509:365E39523036".into(), product_id: 0xc54d, serial: "365E39523036".into(), ..receiver() };
+        let calls = RefCell::new(Vec::new());
+        let superstrike = Paired { pairing: hex("20 07 08 40 b1 11 00 02 b3"), name: named(0x40, "PRO X2 SUPE") };
+        let live = expand(&mut HashMap::new(), vec![receiver.clone()], false, &mut answering(&[Some(superstrike)], &calls));
+        let child = "1133:50509:365E39523036:40b1";
+        assert_eq!(ids(&live), [receiver.id.as_str(), child]);
+
+        let card = |id: &str, product: &str, identity: Option<String>| {
+            let mut c = crate::card::Card::new(id);
+            c.driver_id = Some("hidpp".into());
+            c.product = Some(product.into());
+            c.identity = identity;
+            c
+        };
+        let cable = "1133:49320:49A0F6C0";
+        let cards = [card(&receiver.id, "USB Receiver", Some("mac:365e39523036".into())), card(cable, "PRO X2 SUPERSTRIKE", None)];
+        let moves = plan_receiver_moves(&cards, &live);
+        assert_eq!(moves.iter().map(|(from, to)| (from.as_str(), to.id.as_str())).collect::<Vec<_>>(), [(receiver.id.as_str(), child)]);
+
+        assert_eq!(identity_of_card(&card(child, "PRO X2 SUPE", None)), None, "the receiver's serial doesn't stand for the mouse");
+        let identity = crate::drivers::hidpp::identity_from_info(&hex("03 49 a0 f6 c0 00 06 40 b1 c0 a8 00 00 01"));
+        assert!(identity.is_some());
+        let plans = plan_merges(&[card(child, "PRO X2 SUPE", identity.clone()), card(cable, "PRO X2 SUPERSTRIKE", identity)]);
+        assert_eq!(plans.len(), 1);
+        let mut merged = plans[0].1.clone();
+        merged.push(plans[0].0.clone());
+        merged.sort();
+        assert_eq!(merged, [cable, child]);
+    }
+
     #[test]
     fn a_receiver_lists_one_child_per_paired_device_after_the_receiver_itself() {
         let calls = RefCell::new(Vec::new());

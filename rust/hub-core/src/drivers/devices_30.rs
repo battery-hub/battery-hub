@@ -1738,3 +1738,23 @@ fn cables_many_models_share_and_vgn_mice_and_keyboards_are_kept_apart() {
     assert!(!members[0].family.plugged_in());
     assert!(family(0x258a, 0x019d, "tabled").many_models);
 }
+
+#[test]
+fn gamepower_ultima_is_asked_on_its_only_vendor_channel_as_its_own_software_does() {
+    let d = device(0x0600, 0x036c, &[(0x000c, 1, 3), (0xff02, 2, 3)]); // the owner's scan
+    assert_eq!(detect(&d).map(|x| x.id()), Some("tabled"));
+    let ask = |answer: [u8; 4]| {
+        read(0x0600, 0x036c, (0xff02, 2, 3), move |q: &[u8]| {
+            assert_eq!((q.len(), &q[..4]), (64, &[0x55, 0x65, 0x01, 0x00][..]));
+            vec![answer.to_vec()]
+        })
+    };
+    assert_eq!(ask([0x55, 0x65, 80, 2]), ok(80, false));
+    assert_eq!(ask([0x55, 0x65, 80, 3]), ok(80, true));
+    let gone = ask([0x55, 0x0a, 0, 0]);
+    assert!(gone.is_err());
+    assert_eq!(ask([0x55, 0x65, 0, 0x1a]), gone, "no level yet: the same off as the headset gone");
+    assert_ne!(ask([0x55, 0x6f, 1, 0]), gone, "its other answers aren't a level");
+    assert!(ask([0x55, 0x6f, 1, 0]).is_err());
+    assert!(crate::unconfirmed::IDS.contains(&"0600:036c"));
+}

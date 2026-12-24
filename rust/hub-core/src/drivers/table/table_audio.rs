@@ -523,6 +523,10 @@ pub(super) fn entries() -> Vec<Entry> {
         ),
         headset("IQUNIX ITX Pro", 0x3869, &[0x771a], ff90(), vec![cmedia(0x01, iqunix)]),
         cable("IQUNIX ITX Pro", headset("IQUNIX ITX Pro (cable)", 0x3869, &[0x60ea], ff90(), vec![cmedia(0x01, iqunix)])),
+        // GamePower ULTIMA (#613): GamePower's own ULTIMA software v11 (C-Media XearONE, read 2026-12-24) writes 55 65 01
+        // to the collection with report 55 and takes 55 65 <level> <state> back, 1A = no level. The dongle's only such
+        // channel is FF02/2.
+        headset("GamePower ULTIMA", 0x0600, &[0x036c], at(0xff02, 0x02), vec![cmedia(0x01, mchose_status)]),
         headset("AULA A9", 0x38a6, &[0x001d], ff90(), vec![cmedia(0x00, aula_a9)]),
         // Only by its name: other headsets on this Actions dongle id stay silent (issue #131).
         Entry {
