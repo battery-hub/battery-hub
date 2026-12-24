@@ -16,9 +16,13 @@ All notable changes to this project are documented here. Versions follow
 - Lunacy Another One mouse on its 2.4G dongle (093a:522c, issue #611): level and charging, from what the mouse sends by itself. Not confirmed on hardware yet.
 
 ### Fixed
-- A mouse whose receiver has two identical channels could stay on "waiting" for good, although Set up saw its level (Rapoo VT9 PRO 4K, issue #466): both channels are heard now, also for devices added with Set up. Not confirmed on hardware yet.
 - Keychron mice on the Keychron Link (3434:d030): Windows refused the read because the report is longer than Battery Hub asked for. Not confirmed on hardware yet.
 - NuPhy WH80 on its dongle: the level is read from the place an owner measured, and dongles that scramble their answer are understood. Not confirmed on hardware yet.
+
+## [2.1.4] - 2026-12-24
+
+### Fixed
+- A mouse whose receiver has two identical channels could stay on "waiting" for good, although Set up saw its level (Rapoo VT9 PRO 4K, issue #466): both channels are heard now, also for devices added with Set up. Not confirmed on hardware yet.
 - A headset or mouse that is asleep or off could show 0 % and put a drop to zero in its history (HyperX Cloud III Wireless, issue #601): some receivers answer for a sleeping device with zeros. A 0 % straight after a clearly higher level now counts as asleep or off, for every device, and false zeros already saved leave the chart with the next reading.
 - HyperX Cloud III Wireless and Cloud II Core Wireless (issue #601): the zeros their dongle sends for a sleeping headset are no longer read as a level at all. The Cloud III, Cloud III S, Cloud II Core and Cloud Flight S are now also asked whether they are charging.
 - SteelSeries headsets that are switched off (Arctis 9, Arctis 7 2018, Arctis 7+, Nova 3P, Nova 5, Nova 7, Nova Pro Omni) could go on showing their last level, 0 % or 100 %, because the dongle repeats an old answer. Battery Hub now looks at the dongle's own link flag.

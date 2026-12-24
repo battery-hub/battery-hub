@@ -17,7 +17,7 @@ const fakeHid = {
           if (h.error) throw new Error('could not read from HID device');
           return Buffer.from(h.frames.shift() || []);
         },
-        write: async () => { h.writes = (h.writes || 0) + 1; return 1; },
+        write: async () => { h.writes = (h.writes || 0) + 1; if (h.reply) h.frames.push(h.reply); return 1; },
         sendFeatureReport: async () => { h.writes = (h.writes || 0) + 1; return 1; },
         close: async () => {},
       };
@@ -88,4 +88,15 @@ test('Lunacy Another One 093a:522c (#611): report 9 on FF05, byte 1 the level, o
   // Incott, AULA SC900 and others share the id and may use another layout
   for (const name of ['Incott 8K Receiver', 'LB-M9PRO', '']) assert.equal(detectDriver({ ...d, product: name }), null);
   assert.ok(isUnconfirmed(`${0x093a}:${0x522c}:`));
+});
+
+test('an "off" from an optional question after the level keeps the level; before it, it is off', async () => {
+  const { runSteps } = require('../src/main/hid/drivers/tabled');
+  const ask = (...results) => {
+    const d = device(1, 1, '', [{ ...FF00, reply: [1] }]);
+    return runSteps(d.channels[0], { kind: 'mouse' }, results.map(([r, optional]) => ({ request: [0], optional, parse: () => r })), 1);
+  };
+  assert.equal((await ask([{ capacity: 80 }], [{ offline: true }, true])).capacity, 80);
+  await assert.rejects(ask([{ offline: true }, true], [{ capacity: 80 }]), /is off/);
+  await assert.rejects(ask([{ capacity: 80 }], [{ offline: true }]), /is off/);
 });
