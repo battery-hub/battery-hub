@@ -14,6 +14,7 @@ All notable changes to this project are documented here. Versions follow
   - Keyboards: AJAZZ and AULA on their cable, Royal Kludge, ATK, VGN, PMO, WOB Rainy75 V2, Lofree Hyzen, ASUS ROG, Razer and DAREU.
   - Controllers of GameSir, BEITONG, BIGBIG WON, LeadJoy, 8BitDo, Flydigi and Lenovo, Switch pads of other makers; wireless microphones of RODE, Hollyland and Maono.
 - Traditional Chinese (繁體中文), by KenT0311 (#622). Windows set to Chinese for Taiwan, Hong Kong or Macau gets it by itself; it can also be chosen in Settings.
+- ASTRO A30 headset on two more of its dongles (9886:0050 and 004f, issue #279), and on all of them the level the headset sends by itself when it changes, for example when the charging cable goes in or out. Not confirmed on hardware yet.
 - GamePower ULTIMA headset on its 2.4G dongle (0600:036c, issue #613): level and charging, asked the way GamePower's own software asks. Not confirmed on hardware yet.
 - Lunacy Another One mouse on its 2.4G dongle (093a:522c, issue #611): level and charging, from what the mouse sends by itself. Not confirmed on hardware yet.
 
