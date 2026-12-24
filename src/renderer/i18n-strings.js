@@ -2,6 +2,89 @@
 // table swaps it on screen (i18n.js) and in the tray and notifications (main process). Text with
 // numbers or names in it is handled by the patterns in i18n-core.js. Anything not listed stays
 // English. Loaded as a plain script in the windows and required in Node, like estimate.js.
+function BH_TO_TRADITIONAL(text) {
+  const phrases = {
+    '中文': '繁體中文',
+    '设备': '裝置',
+    '设置': '設定',
+    '添加': '新增',
+    '充电': '充電',
+    '电量': '電量',
+    '读取': '讀取',
+    '读数': '讀數',
+    '文件': '檔案',
+    '连接': '連線',
+    '网络': '網路',
+    '账号': '帳號',
+    '密码': '密碼',
+    '用户': '使用者',
+    '应用': '應用程式',
+    '启动': '啟動',
+    '软件': '軟體',
+    '报告': '回報',
+    '回复': '回覆',
+    '打开': '開啟',
+    '关闭': '關閉',
+    '保存': '儲存',
+    '删除': '刪除',
+    '取消': '取消',
+    '选中': '選取',
+    '选择': '選擇',
+    '隐藏': '隱藏',
+    '更新': '更新',
+    '支持': '支援',
+    '版本': '版本',
+    '程序': '程式',
+    '语言': '語言',
+    '外观': '外觀',
+    '主题': '主題',
+    '浅色': '淺色',
+    '深色': '深色',
+    '详细': '詳細',
+    '紧凑': '緊湊',
+    '卡片': '卡片',
+    '最紧急': '最緊急',
+    '动画': '動畫',
+    '通知': '通知',
+    '提醒': '提醒',
+    '阈值': '閾值',
+    '检查': '檢查',
+    '无': '無',
+    '最近': '最近',
+    '错误': '錯誤',
+    '正常': '正常',
+    '缺失': '缺失',
+    '更改': '變更',
+    '全部': '全部',
+    '通道': '通道',
+    '输入': '輸入',
+    '功能': '功能',
+    '休眠': '休眠',
+    '找不到': '找不到',
+    '无法': '無法',
+    '正在': '正在',
+    '剩余': '剩餘',
+    '约': '約',
+    '没有': '沒有',
+    '重新扫描': '重新掃描',
+    '重新': '重新',
+    '扫描': '掃描',
+    '充满': '充滿',
+    '蓝牙': '藍牙',
+    '访问': '存取',
+    '仍然': '仍然',
+  };
+  let out = String(text);
+  for (const [from, to] of Object.entries(phrases)) out = out.split(from).join(to);
+  const chars = '与电后这个个为已有与号时来新发开关只会个从对里后当回网发识关前后已已台台制终干置将并它们前后分钟小时无法网络连接设备设置充电电量读取读数文件保存删除更新支持语言外观主题浅色深色详细紧凑卡片动画通知提醒阈值检查错误正常缺失更改全部通道输入功能休眠找新报表移告数问应用启动软件账号密码用户回复关闭打开选择取消添加隐藏版本程序卡片';
+  const traditional = '與電後這個個為已有與號時來新發開關只會個從對裡後當回網發識關前後已已臺臺製終幹置將並它們前後分鐘小時無法網路連線裝置設定充電電量讀取讀數檔案儲存刪除更新支援語言外觀主題淺色深色詳細緊湊卡片動畫通知提醒閾值檢查錯誤正常缺失變更全部通道輸入功能休眠找新報表移告數問應用程式啟動軟體帳號密碼使用者回覆關閉開啟選擇取消新增隱藏版本程式卡片';
+  out = Array.from(out).map((ch) => {
+    const i = chars.indexOf(ch);
+    return i >= 0 ? traditional[i] : ch;
+  }).join('');
+  return out;
+}
+
 const BH_STRINGS = {
   ru: {
     "Another app is using this device": "Устройство занято другим приложением",
@@ -844,6 +927,7 @@ const BH_STRINGS = {
     "Open Startup settings": "打开启动设置",
     "Updates come from the Microsoft Store. Open it and check for updates.": "更新来自 Microsoft Store。请打开它并检查更新。",
   },
+  'zh-TW': {},
 
   he: {
     "Your reports": "הדוחות שלך",
@@ -1414,4 +1498,8 @@ const BH_STRINGS = {
   },
 };
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { BH_STRINGS };
+for (const [key, value] of Object.entries(BH_STRINGS.zh)) {
+  BH_STRINGS['zh-TW'][key] = BH_TO_TRADITIONAL(value);
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { BH_STRINGS, BH_TO_TRADITIONAL };

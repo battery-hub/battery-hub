@@ -3,7 +3,7 @@
 // unknown comes back unchanged, so a missing translation shows English rather than nothing.
 // Pure: loaded as a plain script by the windows (after i18n-strings.js) and required by the main
 // process for the tray and notifications.
-const BH_LANGS = ['en', 'es', 'zh', 'he', 'pt', 'ru'];
+const BH_LANGS = ['en', 'es', 'zh', 'zh-TW', 'he', 'pt', 'ru'];
 
 // 'system' or a missing setting follows the Windows display language.
 function resolveLanguage(setting, locale) {
@@ -11,6 +11,7 @@ function resolveLanguage(setting, locale) {
   const l = String(locale || '').toLowerCase();
   if (l.startsWith('es')) return 'es';
   if (l.startsWith('ru')) return 'ru';
+  if (/^zh[-_](?:tw|hk|mo)(?:[-_]|$)/.test(l)) return 'zh-TW';
   if (l.startsWith('zh')) return 'zh';
   if (l.startsWith('he') || l.startsWith('iw')) return 'he';
   if (/^pt(?:[-_]|$)/.test(l)) return 'pt'; // pt-BR, and pt-PT too: better than English
@@ -21,6 +22,7 @@ function resolveLanguage(setting, locale) {
 const UNITS = {
   es: { d: ' d', h: ' h', m: ' min', s: ' s' },
   zh: { d: '天', h: '小时', m: '分钟', s: '秒' },
+  'zh-TW': { d: '天', h: '小時', m: '分鐘', s: '秒' },
   he: { d: ' ימ׳', h: ' שע׳', m: ' דק׳', s: ' שנ׳' },
   pt: { d: ' d', h: ' h', m: ' min', s: ' s' },
   ru: { d: ' дн.', h: ' ч', m: ' мин', s: ' сек.' },
@@ -30,13 +32,14 @@ function duration(text, lang) {
 }
 
 // "just now", "5 min ago", "3 h ago", "4 days ago": how diagnostics.js says when a device was last read.
-const JUST_NOW = { es: 'ahora mismo', zh: '刚刚', he: 'ממש עכשיו', pt: 'agora mesmo' };
+const JUST_NOW = { es: 'ahora mismo', zh: '刚刚', 'zh-TW': '剛剛', he: 'ממש עכשיו', pt: 'agora mesmo' };
 function checkAgo(text, lang = 'pt') {
   if (text === 'just now') return JUST_NOW[lang];
   const m = text.match(/^(\d+) (min|h|days) ago$/);
   if (!m) return text;
   if (lang === 'es') return `hace ${m[1]} ${m[2] === 'days' ? (m[1] === '1' ? 'día' : 'días') : m[2]}`;
   if (lang === 'zh') return `${m[1]}${{ min: '分钟', h: '小时', days: '天' }[m[2]]}前`;
+  if (lang === 'zh-TW') return `${m[1]}${{ min: '分鐘', h: '小時', days: '天' }[m[2]]}前`;
   if (lang === 'he') return `לפני ${m[1]} ${{ min: 'דק׳', h: 'שע׳', days: 'ימים' }[m[2]]}`;
   return `há ${m[1]} ${m[2] === 'days' ? (m[1] === '1' ? 'dia' : 'dias') : m[2]}`;
 }
@@ -374,6 +377,9 @@ function bhTranslate(text, lang) {
   const trimmed = s.trim();
   if (!trimmed) return s;
   const table = (typeof BH_STRINGS !== 'undefined' ? BH_STRINGS : require('./i18n-strings').BH_STRINGS)[lang];
+  const traditionalize = (typeof BH_TO_TRADITIONAL === 'function'
+    ? BH_TO_TRADITIONAL
+    : (typeof require === 'function' ? require('./i18n-strings').BH_TO_TRADITIONAL : (v) => v));
   if (!table) return s;
   // Collapse internal whitespace for strings split across multiple source lines.
   const normalized = trimmed.replace(/\s+/g, ' ');
@@ -382,7 +388,11 @@ function bhTranslate(text, lang) {
   if (out === undefined) {
     for (const [re, forms] of PATTERNS) {
       const m = normalized.match(re);
-      if (m && forms[lang]) { out = forms[lang](m, lang); break; }
+      if (m && (forms[lang] || (lang === 'zh-TW' && forms.zh))) {
+        out = (forms[lang] || forms.zh)(m, lang);
+        if (lang === 'zh-TW') out = traditionalize(out);
+        break;
+      }
     }
   }
   if (out === undefined && lang === 'ru') {
