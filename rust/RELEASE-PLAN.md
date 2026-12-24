@@ -149,6 +149,22 @@ devices for 1-2 weeks; fixes go into further betas.
   `--notes-file rust/dist/notes.md` (notes.md is the text, not a file of the release, as with beta 1). The tag starts `rust-release.yml`, which stops for lack of the signing secret (cancel
   it, as with beta 1; never re-run it: its upload step would replace the published files).
 
+### Beta 3 (built and tested 2026-12-24, waits for the user's "publish")
+
+- Branch `claude/rust-beta-3`: 1e2d76e (level with Electron 2.1.3 plus the #601 state check) and the #466 fix. The new
+  devices for 3.0 are not in it (the user). Built and signed on this PC from f4e5d97, as beta 2 was, with the first key.
+- Has to be public by Sat 2026-12-26 06:00, four days before 3.0.0.
+- Tested in Windows Sandbox (Windows 11, build 26100), no devices: clean install, first start, quit and uninstall; the PUBLISHED
+  beta 2 (SHA-256 0c942664...) updating itself to the signed beta 3 through its own updater, both on quit and by "Restart
+  and install", with every setting, card and history entry the same before and after, start with Windows and the
+  shortcuts kept; "Check for updates" in beta 3; uninstall with "Delete the application data" (the Electron app's
+  settings stay). GitHub was a local https server there, under GitHub's names, with a certificate only the Sandbox trusts.
+  Scripts: `.claude/rust-targets/sandbox/beta3.wsb`, `b3in`, results in `b3out`.
+- Not covered: GitHub's real download (its redirect to another server), real devices, the installer's own pages (it was run
+  silently), beta 1 to beta 3, Windows 10, a PC without WebView2, SmartScreen's warning.
+- Publishing, only on the user's "publish": as beta 2 below its own heading, with `v3.0.0-beta.3`, title "Battery Hub
+  3.0.0-beta.3 (beta)", pre-release and not the latest, files from this branch's `rust/dist`; cancel the CI run the tag starts.
+
 ### Before 3.0.0 (the user, 2026-12-22: yes to all three; review R6, R7, R36)
 
 - **A new updater key.** The second key
