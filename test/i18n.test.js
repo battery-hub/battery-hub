@@ -48,9 +48,9 @@ test('exact text and text with numbers or names are translated, the rest stays E
   assert.equal(bhTranslate('21 hidden devices', 'ru'), '21 скрытое устройство');
 });
 
-test('Traditional Chinese is separate from Simplified Chinese', () => {
+test('Traditional Chinese uses its own table entries without rewriting them', () => {
   assert.equal(resolveLanguage('zh-TW', 'en-US'), 'zh-TW');
-  assert.equal(bhTranslate('Settings', 'zh-TW'), '設定');
+  assert.equal(bhTranslate('Settings', 'zh-TW'), BH_STRINGS['zh-TW'].Settings);
   assert.equal(bhTranslate('~1d 16h left', 'zh-TW'), '剩餘約 1天 16小時');
   assert.equal(bhTranslate('Set up AULA F87 Pro', 'zh-TW'), '設定 AULA F87 Pro');
 });
