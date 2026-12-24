@@ -23,7 +23,7 @@ function iconFor(product, driverId) {
   const p = (product || '').toLowerCase();
   if (driverId === 'mchose' || driverId === 'audeze' || driverId === 'inzone' || driverId === 'inzone-serial' || p.includes('headset') || p.includes('headphone') || p.includes('earbud') || p.includes('buds')
     || /\b(barracuda|blackshark|kraken|nari)\b/.test(p)) return 'headset'; // Razer headsets don't say "headset"
-  if (driverId === 'playstation' || p.includes('xbox')) return 'controller';
+  if (driverId === 'playstation' || p.includes('xbox') || /\b(wolverine|raiju)\b/.test(p)) return 'controller';
   if (driverId === 'kysona' || driverId === 'hs6209' || driverId === 'cosmic-byte' || driverId === 'beken' || p.includes('mouse') || /\bmx (master|anywhere)\b/.test(p)) return 'mouse';
   if (p.includes('keyboard')) return 'keyboard';
   if (/\b(g|gpro) ?\d{3}\b/.test(p)) return 'mouse'; // G502, G903...; a G keyboard says "Keyboard" (G913 TKL)

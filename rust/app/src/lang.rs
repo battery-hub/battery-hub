@@ -10,7 +10,7 @@ type Table = HashMap<String, HashMap<String, String>>;
 
 static STRINGS: LazyLock<Table> = LazyLock::new(|| serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/i18n.json"))).unwrap_or_default());
 
-const LANGS: [&str; 6] = ["en", "es", "zh", "he", "pt", "ru"];
+const LANGS: [&str; 7] = ["en", "es", "zh", "zh-TW", "he", "pt", "ru"];
 
 /// i18n-core.js `resolveLanguage(setting, locale)`: "system" follows the Windows display language.
 pub fn resolve_language(setting: &str, locale: &str) -> &'static str {
@@ -22,6 +22,8 @@ pub fn resolve_language(setting: &str, locale: &str) -> &'static str {
         "es"
     } else if l.starts_with("ru") {
         "ru"
+    } else if ["zh-tw", "zh-hk", "zh-mo"].iter().any(|t| l.starts_with(t)) {
+        "zh-TW"
     } else if l.starts_with("zh") {
         "zh"
     } else if l.starts_with("he") || l.starts_with("iw") {
@@ -84,14 +86,15 @@ static STALE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The words only the Rust app says (the windows' table comes from the Electron app). In the order
-/// es, zh, he, pt, ru.
-const OWN: &[(&str, [&str; 5])] = &[
-    ("Settings restored", ["Ajustes restaurados", "设置已恢复", "ההגדרות שוחזרו", "Configurações restauradas", "Настройки восстановлены"]),
+/// es, zh, zh-TW, he, pt, ru.
+const OWN: &[(&str, [&str; 6])] = &[
+    ("Settings restored", ["Ajustes restaurados", "设置已恢复", "設定已還原", "ההגדרות שוחזרו", "Configurações restauradas", "Настройки восстановлены"]),
     (
         "The settings file was damaged, so Battery Hub went back to its last good copy.",
         [
             "El archivo de ajustes estaba dañado, así que Battery Hub volvió a su última copia buena.",
             "设置文件已损坏，Battery Hub 已恢复到上一份完好的副本。",
+            "設定檔已損毀，Battery Hub 已還原到上一份完好的副本。",
             "קובץ ההגדרות נפגם, ולכן Battery Hub חזר לעותק התקין האחרון.",
             "O arquivo de configurações estava danificado, então o Battery Hub voltou à última cópia boa.",
             "Файл настроек был повреждён, поэтому Battery Hub вернулся к последней исправной копии.",
@@ -99,37 +102,40 @@ const OWN: &[(&str, [&str; 5])] = &[
     ),
     (
         "Two Battery Hub apps are running",
-        ["Hay dos apps de Battery Hub abiertas", "有两个 Battery Hub 应用正在运行", "שתי אפליקציות Battery Hub פועלות", "Há dois apps Battery Hub abertos", "Запущены два приложения Battery Hub"],
+        ["Hay dos apps de Battery Hub abiertas", "有两个 Battery Hub 应用正在运行", "有兩個 Battery Hub 應用程式正在執行", "שתי אפליקציות Battery Hub פועלות", "Há dois apps Battery Hub abertos", "Запущены два приложения Battery Hub"],
     ),
     (
         "Both read the same devices, which can make them stop answering. The other one stays installed if you close it.",
         [
             "Las dos leen los mismos dispositivos y eso puede hacer que dejen de responder. Si cierras la otra, seguirá instalada.",
             "它们会读取相同的设备，可能导致设备停止响应。关闭另一个应用后，它仍会保留在电脑上。",
+            "它們會讀取相同的裝置，可能導致裝置停止回應。關閉另一個應用程式後，它仍會保留在電腦上。",
             "שתיהן קוראות את אותם מכשירים, וזה עלול לגרום להם להפסיק להגיב. אם תסגרו את השנייה, היא תישאר מותקנת.",
             "Os dois leem os mesmos dispositivos, o que pode fazer com que parem de responder. Se você fechar o outro, ele continua instalado.",
             "Оба читают одни и те же устройства, и те могут перестать отвечать. Если закрыть второе, оно останется установленным.",
         ],
     ),
-    ("Close the other one", ["Cerrar la otra", "关闭另一个", "סגירת השנייה", "Fechar o outro", "Закрыть второе"]),
-    ("Keep both", ["Mantener las dos", "两个都保留", "להשאיר את שתיהן", "Manter os dois", "Оставить оба"]),
-    ("Update ready", ["Actualización lista", "更新已就绪", "העדכון מוכן", "Atualização pronta", "Обновление готово"]),
+    ("Close the other one", ["Cerrar la otra", "关闭另一个", "關閉另一個", "סגירת השנייה", "Fechar o outro", "Закрыть второе"]),
+    ("Keep both", ["Mantener las dos", "两个都保留", "兩個都保留", "להשאיר את שתיהן", "Manter os dois", "Оставить оба"]),
+    ("Update ready", ["Actualización lista", "更新已就绪", "更新已就緒", "העדכון מוכן", "Atualização pronta", "Обновление готово"]),
     (
         "A new version of Battery Hub is downloaded. It is installed when you quit the app, or now.",
         [
             "Hay una nueva versión de Battery Hub descargada. Se instala al salir de la app, o ahora.",
             "新版本的 Battery Hub 已下载。退出应用时会自动安装，也可以立即安装。",
+            "新版本的 Battery Hub 已下載。結束應用程式時會自動安裝，也可以立即安裝。",
             "גרסה חדשה של Battery Hub הורדה. היא תותקן כשיוצאים מהאפליקציה, או עכשיו.",
             "Uma nova versão do Battery Hub foi baixada. Ela é instalada ao sair do app, ou agora.",
             "Новая версия Battery Hub загружена. Она установится при выходе из приложения или сейчас.",
         ],
     ),
-    ("Settings start over", ["Los ajustes empiezan de cero", "设置已重新开始", "ההגדרות מתחילות מחדש", "As configurações recomeçam", "Настройки начаты заново"]),
+    ("Settings start over", ["Los ajustes empiezan de cero", "设置已重新开始", "設定已重新開始", "ההגדרות מתחילות מחדש", "As configurações recomeçam", "Настройки начаты заново"]),
     (
         "The settings file was damaged and there was no good copy. Your devices need to be added again.",
         [
             "El archivo de ajustes estaba dañado y no había una copia buena. Hay que volver a añadir los dispositivos.",
             "设置文件已损坏，且没有完好的副本。需要重新添加设备。",
+            "設定檔已損毀，且沒有完好的副本。需要重新新增裝置。",
             "קובץ ההגדרות נפגם ולא היה עותק תקין. צריך להוסיף את המכשירים מחדש.",
             "O arquivo de configurações estava danificado e não havia uma cópia boa. É preciso adicionar os dispositivos de novo.",
             "Файл настроек был повреждён, а исправной копии не было. Устройства нужно добавить заново.",
@@ -138,7 +144,7 @@ const OWN: &[(&str, [&str; 5])] = &[
 ];
 
 fn own(text: &str, lang: &str) -> Option<String> {
-    let i = ["es", "zh", "he", "pt", "ru"].iter().position(|l| *l == lang)?;
+    let i = ["es", "zh", "zh-TW", "he", "pt", "ru"].iter().position(|l| *l == lang)?;
     OWN.iter().find(|(en, _)| *en == text).map(|(_, words)| words[i].to_string())
 }
 
@@ -148,6 +154,7 @@ fn pattern(text: &str, lang: &str) -> Option<String> {
         return Some(match lang {
             "es" => format!("Cargando, {}%", &m[1]),
             "zh" => format!("充电中，{}%", &m[1]),
+            "zh-TW" => format!("充電中，{}%", &m[1]),
             "he" => format!("בטעינה, {}%", &m[1]),
             "pt" => format!("Carregando, {}%", &m[1]),
             "ru" => format!("Заряжается, {}%", &m[1]),
@@ -158,6 +165,7 @@ fn pattern(text: &str, lang: &str) -> Option<String> {
         return Some(match lang {
             "es" => format!("{} está al {}%. Hora de cargarlo.", &m[1], &m[2]),
             "zh" => format!("{} 电量为 {}%，该充电了。", &m[1], &m[2]),
+            "zh-TW" => format!("{} 電量為 {}%，該充電了。", &m[1], &m[2]),
             "he" => format!("{} ב-{}%. הגיע הזמן לטעון.", &m[1], &m[2]),
             "pt" => format!("{} está com {}%. Hora de carregar.", &m[1], &m[2]),
             "ru" => format!("Устройство «{}»: заряд {}%. Пора заряжать.", &m[1], &m[2]),
@@ -168,6 +176,7 @@ fn pattern(text: &str, lang: &str) -> Option<String> {
         return Some(match lang {
             "es" => format!("{} se está cargando ({}%).", &m[1], &m[2]),
             "zh" => format!("{} 正在充电（{}%）。", &m[1], &m[2]),
+            "zh-TW" => format!("{} 正在充電（{}%）。", &m[1], &m[2]),
             "he" => format!("{} בטעינה ({}%).", &m[1], &m[2]),
             "pt" => format!("Carregando: {} ({}%).", &m[1], &m[2]),
             "ru" => format!("Устройство «{}» заряжается ({}%).", &m[1], &m[2]),
@@ -178,6 +187,7 @@ fn pattern(text: &str, lang: &str) -> Option<String> {
         return Some(match lang {
             "es" => format!("{} está cargado ({}%).", &m[1], &m[2]),
             "zh" => format!("{} 已充满（{}%）。", &m[1], &m[2]),
+            "zh-TW" => format!("{} 已充滿（{}%）。", &m[1], &m[2]),
             "he" => format!("{} טעון ({}%).", &m[1], &m[2]),
             "pt" => format!("Carga completa: {} ({}%).", &m[1], &m[2]),
             "ru" => format!("Устройство «{}» заряжено ({}%).", &m[1], &m[2]),
@@ -193,6 +203,7 @@ fn pattern(text: &str, lang: &str) -> Option<String> {
                 if &m[2] == "1" { "día" } else { "días" }
             ),
             "zh" => format!("{}：上次读数在 {} 天前。Battery Hub 再次读到该设备时会更新。", &m[1], &m[2]),
+            "zh-TW" => format!("{}：上次讀取在 {} 天前。Battery Hub 再次讀取該裝置時會更新。", &m[1], &m[2]),
             "he" => format!(
                 "{}: הקריאה האחרונה הייתה לפני {}. הבאה תגיע כש-Battery Hub יוכל לקרוא אותו שוב.",
                 &m[1],
@@ -252,6 +263,14 @@ mod tests {
         assert!(STRINGS.contains_key("ru"));
         assert_eq!(resolve_language("system", "pt-BR"), "pt");
         assert_eq!(resolve_language("he", "en-US"), "he");
+        // Traditional Chinese (#622): Taiwan, Hong Kong and Macau; the rest is Simplified.
+        for locale in ["zh-TW", "zh-HK", "zh-MO"] {
+            assert_eq!(resolve_language("system", locale), "zh-TW");
+        }
+        assert_eq!(resolve_language("system", "zh-CN"), "zh");
+        assert_eq!(resolve_language("zh-TW", "en-US"), "zh-TW");
+        assert_eq!(translate("Settings", "zh-TW"), "設定");
+        assert_eq!(translate("Charging, 45%", "zh-TW"), "充電中，45%");
         assert_eq!(translate("Charging, 45%", "es"), "Cargando, 45%");
         assert_eq!(translate("Mouse is at 9%. Time to charge.", "ru"), "Устройство «Mouse»: заряд 9%. Пора заряжать.");
         assert_eq!(translate("Something new", "es"), "Something new");
@@ -272,7 +291,7 @@ mod tests {
     #[test]
     fn the_old_reading_alert_is_translated() {
         let text = hub_core::notifier::alert_stale("Mouse", 3).body;
-        for lang in ["es", "zh", "he", "pt", "ru"] {
+        for lang in ["es", "zh", "zh-TW", "he", "pt", "ru"] {
             let said = translate(&text, lang);
             assert!(said != text && said.contains("Mouse") && said.contains('3'), "{lang}: {said}");
         }
@@ -285,7 +304,7 @@ mod tests {
             crate::updater::READY_TITLE, crate::updater::READY_BODY, crate::updater::INSTALL,
             crate::STARTUP_OFF_TITLE, crate::STARTUP_OFF_BODY, crate::STARTUP_OPEN,
         ] {
-            for lang in ["es", "zh", "he", "pt", "ru"] {
+            for lang in ["es", "zh", "zh-TW", "he", "pt", "ru"] {
                 assert_ne!(translate(text, lang), text, "{lang}: {text}");
             }
         }

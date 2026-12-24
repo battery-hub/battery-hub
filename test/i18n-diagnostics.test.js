@@ -154,8 +154,7 @@ test('the dynamic messages read well in Portuguese', () => {
   assert.equal(pt('Run again'), 'Verificar de novo');
 });
 
-test('only the other languages keep the check in English for now; the report is never translated', () => {
-  assert.equal(bhTranslate('11 in the last week.', 'es'), '11 in the last week.');
+test('the report is never translated', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/main/diagnostics.js'), 'utf8');
   assert.ok(!/require\('\.\/lang'\)/.test(source), 'diagnostics.js does not translate: its report goes to GitHub in English');
   const support = fs.readFileSync(path.join(__dirname, '../src/renderer/support.js'), 'utf8');

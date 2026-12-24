@@ -45,6 +45,13 @@
       coffee: '请我喝杯咖啡',
       later: '以后再说',
     },
+    'zh-TW': {
+      title: '歡迎使用 Battery Hub 3.0',
+      body: 'Battery Hub 免費，沒有廣告，也不需要帳號。如果它幫您避免了滑鼠或耳機突然沒電，而您想說聲謝謝，可以請我喝杯咖啡。',
+      note: '完全自願。無論如何，一切都保持免費。',
+      coffee: '請我喝杯咖啡',
+      later: '以後再說',
+    },
     pt: {
       title: 'Boas-vindas ao Battery Hub 3.0',
       body: 'O Battery Hub é grátis, sem anúncios e sem conta. Se ele já te salvou de um mouse ou headset sem bateria e você quiser agradecer, pode me pagar um café.',

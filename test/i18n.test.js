@@ -7,7 +7,8 @@ const { BH_LANGS, PATTERNS, UNITS, bhTranslate, resolveLanguage } = require('../
 
 test('the language follows Windows unless one is chosen', () => {
   assert.equal(resolveLanguage('system', 'es-MX'), 'es');
-  assert.equal(resolveLanguage('system', 'zh-TW'), 'zh');
+  assert.equal(resolveLanguage('system', 'zh-TW'), 'zh-TW');
+  assert.equal(resolveLanguage('system', 'zh-CN'), 'zh');
   assert.equal(resolveLanguage('system', 'he'), 'he');
   assert.equal(resolveLanguage('system', 'ru-RU'), 'ru');
   assert.equal(resolveLanguage('ru', 'en-US'), 'ru');
@@ -24,6 +25,17 @@ test('Portuguese is chosen for pt-BR, pt-PT and plain pt', () => {
   assert.equal(resolveLanguage('pt', 'he-IL'), 'pt');
   assert.equal(resolveLanguage('es', 'pt-BR'), 'es');
   assert.equal(resolveLanguage('system', 'ps-AF'), 'en', 'only pt itself, not any language starting with p');
+});
+
+test('Traditional Chinese is a separate selectable locale', () => {
+  assert.equal(resolveLanguage('zh-TW', 'en-US'), 'zh-TW');
+  assert.equal(bhTranslate('Settings', 'zh-TW'), '設定');
+  assert.equal(BH_STRINGS['zh-TW']['Your reports'], '您的報告');
+  assert.match(BH_STRINGS['zh-TW']['The scan takes 30 seconds. While it runs, turn the device off and on once or twice, because many devices only report their battery at power on. If the device has its own app, keep it open.'], /裝置/);
+  assert.equal(bhTranslate('Updated 40s ago', 'zh-TW'), '40秒前更新');
+  assert.equal(bhTranslate('~1d 16h left', 'zh-TW'), '剩餘約 1天 16小時');
+  assert.equal(bhTranslate('Last read 5 min ago.', 'zh-TW'), '上次讀取：5分鐘前。');
+  for (const [, forms] of PATTERNS) assert.ok(forms['zh-TW'], 'dynamic pattern has a Traditional Chinese translation');
 });
 
 test('exact text and text with numbers or names are translated, the rest stays English', () => {
@@ -86,16 +98,17 @@ test('the old reading alert reads well in Portuguese', () => {
   const pt = (t) => bhTranslate(t, 'pt');
   const three = ALERTS.stale('Fuxi-H6', 3);
   assert.equal(pt(three.title), 'Leitura antiga');
-  assert.equal(pt(three.body), 'Fuxi-H6: última leitura há 3 dias. Conecte-o de um jeito que o Battery Hub consiga ler, como o Bluetooth, para atualizar.');
+  assert.equal(pt(three.body), 'Fuxi-H6: última leitura há 3 dias. A próxima virá quando o Battery Hub conseguir lê-lo de novo.');
   assert.equal(pt('Same as Settings (2 days)'), 'Igual às Configurações (2 dias)');
   assert.equal(pt('Same as Settings (1 day)'), 'Igual às Configurações (1 dia)');
   assert.equal(bhTranslate('Same as Settings (2 days)', 'ru'), 'Как в настройках (2 дня)');
-  assert.equal(pt(ALERTS.stale('MX Keys Mini', 1).body), 'MX Keys Mini: última leitura há 1 dia. Conecte-o de um jeito que o Battery Hub consiga ler, como o Bluetooth, para atualizar.');
+  assert.equal(pt(ALERTS.stale('MX Keys Mini', 1).body), 'MX Keys Mini: última leitura há 1 dia. A próxima virá quando o Battery Hub conseguir lê-lo de novo.');
 });
 
 test('every language has the same keys', () => {
   const keys = (l) => Object.keys(BH_STRINGS[l]).sort().join('|');
   assert.equal(keys('es'), keys('zh'));
+  assert.equal(keys('es'), keys('zh-TW'));
   assert.equal(keys('es'), keys('he'));
   // Russian includes extra strings used by the device calibration wizard.
   for (const key of Object.keys(BH_STRINGS.es)) assert.ok(Object.hasOwn(BH_STRINGS.ru, key), `Missing Russian key: ${key}`);
@@ -112,10 +125,29 @@ test('every language but English has a table and duration units; every pattern h
   for (const [re, forms] of PATTERNS) assert.equal(typeof forms.pt, 'function', `pt has a form of ${re}`);
 });
 
-test('es, zh and he cover the same patterns', () => {
-  const covered = (lang) => PATTERNS.filter(([, forms]) => forms[lang]).map(([re]) => String(re)).join('|');
-  assert.equal(covered('es'), covered('zh'));
-  assert.equal(covered('es'), covered('he'));
+test('es, both Chinese tables and he have every pattern and every text Portuguese and Russian have', () => {
+  for (const lang of ['es', 'zh', 'zh-TW', 'he']) {
+    for (const [re, forms] of PATTERNS) assert.equal(typeof forms[lang], 'function', `${lang} has a form of ${re}`);
+    for (const other of ['pt', 'ru']) assert.deepEqual(Object.keys(BH_STRINGS[other]).filter((k) => !(k in BH_STRINGS[lang])), [], `${lang} against ${other}`);
+  }
+});
+
+test('a pattern keeps its numbers and names in every language', () => {
+  const samples = [
+    ['Same as Settings (3 days)', ['3']], ['Pad: last reading 3 days ago. The next one comes when Battery Hub can read it again.', ['Pad', '3']],
+    ['All 90 files match what was shipped.', ['90']], ['2 of 90 files are missing or changed.', ['2', '90']], ['You have v1.0.0. The latest is v2.0.0.', ['v1.0.0', 'v2.0.0']],
+    ['Working: found 4 devices in 90 ms.', ['4', '90']], ['Last read 5 min ago.', ['5']], ["Didn't answer, so it may be asleep. Last read 3 h ago.", ['3']],
+    ['Open report #12', ['12']], ['Channel 0xff00, input report 85, seen 3 times', ['ff00', '85', '3']],
+    ['Battery from 90% to 40%, between 35% and 95%. Use the arrow keys to read each point.', ['90', '40', '35', '95']],
+  ];
+  for (const lang of BH_LANGS.filter((l) => l !== 'en')) {
+    for (const [en, kept] of samples) {
+      const out = bhTranslate(en, lang);
+      assert.notEqual(out, en, `${lang}: ${en}`);
+      for (const part of kept) assert.ok(out.includes(part), `${lang} keeps ${part}: ${out}`);
+      assert.ok(!/undefined/.test(out), out);
+    }
+  }
 });
 
 test('every language in the settings list is one the app knows', () => {
