@@ -390,4 +390,14 @@ mod tests {
         let mut off = Fake::default();
         assert_eq!(read_with(&mut off, &d, || 0), Err("mouse is off".into()));
     }
+
+    // test/check-1224.test.js 'RAWM HS Receiver 1915:2346 (#598, #623)': the level its owner's Set up profile
+    // found (report C0, byte 9 = 73 %) is the mouse's own battery message on client channel 0.
+    #[test]
+    fn rawm_2346_sends_its_level_where_its_owner_found_it() {
+        let report = pad(&[0xc0, 0x89, 0xff, 0xff, 0xff, 0xff, 0x0b, 0x05, 0x17, 0x49], 64);
+        let frames = Reader::default().feed(&report);
+        assert_eq!(report[9], 73);
+        assert_eq!(frames.first().and_then(reading_of), Some(Reading::new(73, false)));
+    }
 }

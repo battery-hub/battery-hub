@@ -1496,6 +1496,8 @@ pub const IDS: &[&str] = &[
     "39a5:3111", // part 5 (3.0 research, wave 1)
     "3a95:3ee3", // part 5 (3.0 research, wave 1)
     "9886:0062", // ASTRO A30 (README, CHANGELOG, logitech-f2.js, ledger)
+    "9886:0050", // ASTRO A30 (#279, logitech-f2.js; wattray's recording)
+    "9886:004f", // ASTRO A30 (logitech-f2.js; wattray's list)
 ];
 
 /// 'vvvv:pppp' (lowercase hex) for a saved device id ("vendor:product:serial", decimal), or None for
@@ -1591,7 +1593,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 1532);
+        assert_eq!(IDS.len(), 1534);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 
