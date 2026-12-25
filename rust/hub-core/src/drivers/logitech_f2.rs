@@ -26,10 +26,13 @@
 //! ```
 //!
 //! feature 2 (the battery), function 0, software id 0 (unasked), then the same `[level %] [level the G
-//! app shows] [state]`: 67 %, charging. That program only listens; whether an A30 answers the question
-//! isn't known, so for the ASTRO ids an event counts too. (upgrade-electron f381327)
+//! app shows] [state]`: 67 %, charging. The owner in #279 found the same layout on their own
+//! 9886:0050 and got no answer to questions, so for the ASTRO ids an event counts too, and silence means
+//! off only from a dongle that has answered. (upgrade-electron f381327, 4931753)
 
-use std::ffi::CStr;
+use std::collections::HashSet;
+use std::ffi::{CStr, CString};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use super::Driver;
@@ -49,6 +52,8 @@ const REPLY_MS: u64 = 1000;
 /// saying the headset is off (upgrade-electron 12ef53d).
 const NO_SUCH_FEATURE: u8 = 0x05;
 const NOT_ANSWERING: &str = "headset is not answering";
+/// Paths of the ASTRO dongles that have answered a question.
+static ANSWERED: LazyLock<Mutex<HashSet<CString>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 const READ_SLICE_MS: i32 = 100;
 /// Byte 11 of a battery event: its 5 message bytes and 1.
 const EVENT_LENGTH: u8 = 6;
@@ -115,10 +120,23 @@ pub fn event_of(r: &[u8]) -> Option<Reading> {
 }
 
 /// One call: write the request, read until its answer or 1 s passes (`Ok(None)`). `hear` sees every
-/// frame, also the stale ones and those that aren't the answer.
-fn call<P: HidPort + ?Sized>(hid: &mut P, path: &CStr, (index, function, params): (u8, u8, &[u8]), hear: &mut dyn FnMut(&[u8])) -> Res<Option<Reply>> {
+/// frame, also the stale ones and those that aren't the answer. With `keep_open` a refused question
+/// doesn't drop the handle, which would lose the events between two polls; an unplugged dongle still
+/// fails its next read.
+fn call<P: HidPort + ?Sized>(
+    hid: &mut P,
+    path: &CStr,
+    (index, function, params): (u8, u8, &[u8]),
+    keep_open: bool,
+    hear: &mut dyn FnMut(&[u8]),
+) -> Res<Option<Reply>> {
     hid.read_queued(path)?.iter().for_each(|frame| hear(frame));
-    hid.write(path, &request(index, function, params))?;
+    let bytes = request(index, function, params);
+    if keep_open {
+        let _ = hid.write_keeping_handle(path, &bytes);
+    } else {
+        hid.write(path, &bytes)?;
+    }
     let deadline = Instant::now() + Duration::from_millis(REPLY_MS);
     while Instant::now() < deadline {
         let frame = hid.read(path, READ_SLICE_MS)?;
@@ -133,32 +151,73 @@ fn call<P: HidPort + ?Sized>(hid: &mut P, path: &CStr, (index, function, params)
 /// `call(index, function, params)`: one call's reply, `None` when none came in time.
 type Call<'a> = &'a mut dyn FnMut(u8, u8, &[u8]) -> Res<Option<Reply>>;
 
-/// The battery feature's index, then its level. Tests stand in for the headset through `call`.
-fn read_with(call: Call<'_>) -> Res<Reading> {
-    let index = match call(0x00, 0, &BATTERY_FEATURE)? {
-        None => return Err(NOT_ANSWERING.into()),
-        Some(Reply::Data(data)) if data.first().is_some_and(|&i| i != 0) => data[0],
-        Some(Reply::Error(code)) if code != NO_SUCH_FEATURE => return Err("headset is off".into()),
-        Some(_) => return Err("headset has no battery feature".into()),
-    };
-    match call(index, 0, &[])? {
-        Some(Reply::Data(data)) => parse_battery(&data).ok_or_else(|| "headset is off".to_string()),
-        _ => Err("headset is off".into()),
+/// Why there is no level.
+#[derive(Debug, PartialEq, Eq)]
+enum Fail {
+    /// The headset itself said so, unlike silence.
+    Told(String),
+    /// No level can be asked for.
+    Unanswered(String),
+    /// The dongle couldn't be read.
+    Port(String),
+}
+
+impl From<String> for Fail {
+    fn from(e: String) -> Self {
+        Fail::Port(e)
     }
 }
 
-fn read<P: HidPort + ?Sized>(hid: &mut P, d: &LogicalDevice) -> Res<Reading> {
+impl Fail {
+    fn message(self) -> String {
+        match self {
+            Fail::Told(m) | Fail::Unanswered(m) | Fail::Port(m) => m,
+        }
+    }
+}
+
+/// The battery feature's index, then its level. Tests stand in for the headset through `call`.
+fn read_with(call: Call<'_>) -> Result<Reading, Fail> {
+    let off = || Fail::Told("headset is off".into());
+    let index = match call(0x00, 0, &BATTERY_FEATURE)? {
+        None => return Err(Fail::Unanswered(NOT_ANSWERING.into())),
+        Some(Reply::Data(data)) if data.first().is_some_and(|&i| i != 0) => data[0],
+        Some(Reply::Error(code)) if code != NO_SUCH_FEATURE => return Err(off()),
+        Some(_) => return Err(Fail::Unanswered("headset has no battery feature".into())),
+    };
+    match call(index, 0, &[])? {
+        Some(Reply::Data(data)) => parse_battery(&data).ok_or_else(off),
+        Some(Reply::Error(_)) => Err(off()),
+        None => Err(Fail::Unanswered("headset is off".into())),
+    }
+}
+
+fn read<P: HidPort + ?Sized>(hid: &mut P, d: &LogicalDevice, answered: &Mutex<HashSet<CString>>) -> Res<Reading> {
     let channel = channel_of(d).ok_or_else(|| "no command channel".to_string())?;
     let path = channel.path.as_c_str();
     hid.acquire(path)?;
+    let astro = d.vendor_id == ASTRO;
     let mut event = None; // the newest one since the last read
     let result = read_with(&mut |index, function, params| {
-        call(hid, path, (index, function, params), &mut |frame| event = event_of(frame).or(event.take()))
+        call(hid, path, (index, function, params), astro, &mut |frame| event = event_of(frame).or(event.take()))
     });
-    match result {
-        // One that answers questions doesn't need an older event.
-        Err(e) if d.vendor_id == ASTRO && e == NOT_ANSWERING => event.ok_or_else(|| "waiting for the headset to send its level".into()),
-        result => result,
+    if !astro {
+        return result.map_err(Fail::message);
+    }
+    match (result, event) {
+        (Ok(reading), _) => {
+            if let Ok(mut set) = answered.lock() {
+                set.insert(channel.path.clone());
+            }
+            Ok(reading)
+        }
+        (Err(Fail::Told(e)), _) => Err(e),
+        (Err(_), Some(event)) => Ok(event),
+        (Err(Fail::Unanswered(e)), None) => {
+            let has_answered = answered.lock().is_ok_and(|set| set.contains(path));
+            Err(if has_answered { e } else { "waiting for the headset to send its level".into() })
+        }
+        (Err(Fail::Port(e)), None) => Err(e),
     }
 }
 
@@ -173,7 +232,7 @@ impl Driver for LogitechF2 {
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
-        read(hid, d)
+        read(hid, d, &ANSWERED)
     }
 }
 
@@ -256,7 +315,7 @@ mod tests {
             calls.push((index, function, params.to_vec()));
             if index == 0 { feature.take().unwrap() } else { battery.take().unwrap() }
         });
-        (result, calls)
+        (result.map_err(Fail::message), calls)
     }
 
     #[test]
@@ -303,6 +362,10 @@ mod tests {
     /// What the dongle has sent, and its answer to a write.
     struct Dongle<F>(std::collections::VecDeque<Vec<u8>>, F);
 
+    fn dongle<F: Fn(&[u8]) -> Option<Vec<u8>>>(frames: &[&str], answer: F) -> Dongle<F> {
+        Dongle(frames.iter().map(|f| f2(f)).collect(), answer)
+    }
+
     impl<F: Fn(&[u8]) -> Option<Vec<u8>>> HidPort for Dongle<F> {
         fn acquire(&mut self, _path: &CStr) -> Res<()> {
             Ok(())
@@ -326,8 +389,13 @@ mod tests {
         }
     }
 
+    fn answer(hex: &str) -> Option<Vec<u8>> {
+        Some(f2(&format!("f200000c1e82400000f2000600000000{hex}")))
+    }
+
     fn read_a30(vendor: u16, frames: &[&str], answer: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Res<Reading> {
-        read(&mut Dongle(frames.iter().map(|f| f2(f)).collect(), answer), &a30(vendor, if vendor == ASTRO { 0x0050 } else { 0x0ad8 }))
+        let d = a30(vendor, if vendor == ASTRO { 0x0050 } else { 0x0ad8 });
+        read(&mut dongle(frames, answer), &d, &Mutex::default())
     }
 
     #[test]
@@ -360,8 +428,73 @@ mod tests {
 
     #[test]
     fn an_answer_beats_an_event_and_one_that_says_it_is_off_is_off() {
-        let answer = |hex: &str| Some(f2(&format!("f200000c1e82400000f2000600000000{hex}")));
         assert_eq!(read_a30(ASTRO, &[BATTERY], |b| answer(if b[16] == 0 { "000b0200" } else { "020b323200" })), Ok(Reading::new(50, false)));
         assert_eq!(read_a30(ASTRO, &[BATTERY], |_| answer("ff000b09")), Err("headset is off".into()));
+    }
+
+    // ---- test/review-1225.test.js ----
+
+    const WAITING: &str = "waiting for the headset to send its level";
+
+    #[test]
+    fn one_that_has_answered_and_falls_silent_is_not_answering_one_that_never_did_is_waited_for() {
+        let (d, answered) = (a30(ASTRO, 0x0050), Mutex::default());
+        let mut talks = dongle(&[], |b| answer(if b[16] == 0 { "000b0200" } else { "020b323200" }));
+        assert_eq!(read(&mut talks, &d, &answered), Ok(Reading::new(50, false)));
+        assert_eq!(read(&mut dongle(&[], |_| None), &d, &answered), Err(NOT_ANSWERING.into()));
+        assert_eq!(read_a30(ASTRO, &[], |_| None), Err(WAITING.into()));
+    }
+
+    #[test]
+    fn its_own_message_counts_when_the_question_is_half_answered_or_unknown() {
+        type Answer = fn(&[u8]) -> Option<Vec<u8>>;
+        let half: Answer = |b| if b[16] == 0 { answer("000b0200") } else { None };
+        let unknown: Answer = |_| answer("ff000b05");
+        for how in [half, unknown] {
+            assert_eq!(read_a30(ASTRO, &[BATTERY], how), Ok(Reading::new(67, true)));
+            assert_eq!(read_a30(ASTRO, &[], how), Err(WAITING.into()));
+        }
+    }
+
+    /// A dongle that refuses every question. `write` drops the handle in hid.rs, so an A30 mustn't use it.
+    struct Refuses {
+        frames: Vec<Vec<u8>>,
+        broken: bool,
+    }
+
+    impl HidPort for Refuses {
+        fn acquire(&mut self, _path: &CStr) -> Res<()> {
+            Ok(())
+        }
+        fn read(&mut self, _path: &CStr, _timeout_ms: i32) -> Res<Vec<u8>> {
+            std::thread::sleep(Duration::from_millis(1));
+            if self.broken { Err("could not read data from device".into()) } else { Ok(vec![]) }
+        }
+        fn read_queued(&mut self, _path: &CStr) -> Res<Vec<Vec<u8>>> {
+            Ok(std::mem::take(&mut self.frames))
+        }
+        fn write(&mut self, _path: &CStr, _bytes: &[u8]) -> Res<usize> {
+            Err("dropped the handle".into())
+        }
+        fn write_keeping_handle(&mut self, _path: &CStr, _bytes: &[u8]) -> Res<usize> {
+            Err("Cannot write to hid device".into())
+        }
+        fn get_feature_report(&mut self, _path: &CStr, _report_id: u8, _length: usize) -> Res<Vec<u8>> {
+            panic!("no feature reports here")
+        }
+        fn send_feature_report(&mut self, _path: &CStr, _bytes: &[u8]) -> Res<()> {
+            panic!("no feature reports here")
+        }
+    }
+
+    #[test]
+    fn a_refused_question_keeps_the_handle_and_what_it_heard() {
+        let ask = |vendor, frames: &[&str], broken| {
+            read(&mut Refuses { frames: frames.iter().map(|f| f2(f)).collect(), broken }, &a30(vendor, if vendor == ASTRO { 0x0050 } else { 0x0ad8 }), &Mutex::default())
+        };
+        assert_eq!(ask(ASTRO, &[BATTERY], false), Ok(Reading::new(67, true)));
+        assert_eq!(ask(ASTRO, &[], false), Err(WAITING.into()));
+        assert_eq!(ask(ASTRO, &[], true), Err("could not read data from device".into()), "unplugged");
+        assert_eq!(ask(0x046d, &[BATTERY], false), Err("dropped the handle".into()), "the G735 as before");
     }
 }

@@ -22,7 +22,7 @@ pub fn resolve_language(setting: &str, locale: &str) -> &'static str {
         "es"
     } else if l.starts_with("ru") {
         "ru"
-    } else if ["zh-tw", "zh-hk", "zh-mo"].iter().any(|t| l.starts_with(t)) {
+    } else if l.strip_prefix("zh-").or(l.strip_prefix("zh_")).is_some_and(|r| ["tw", "hk", "mo", "hant"].iter().any(|t| r.starts_with(t))) {
         "zh-TW"
     } else if l.starts_with("zh") {
         "zh"
@@ -263,11 +263,13 @@ mod tests {
         assert!(STRINGS.contains_key("ru"));
         assert_eq!(resolve_language("system", "pt-BR"), "pt");
         assert_eq!(resolve_language("he", "en-US"), "he");
-        // Traditional Chinese (#622): Taiwan, Hong Kong and Macau; the rest is Simplified.
-        for locale in ["zh-TW", "zh-HK", "zh-MO"] {
-            assert_eq!(resolve_language("system", locale), "zh-TW");
+        // Traditional Chinese (#622): Taiwan, Hong Kong and Macau, or its script; the rest is Simplified.
+        for locale in ["zh-TW", "zh-Hant", "zh-Hant-TW", "zh_TW", "zh-HK", "zh-MO"] {
+            assert_eq!(resolve_language("system", locale), "zh-TW", "{locale}");
         }
-        assert_eq!(resolve_language("system", "zh-CN"), "zh");
+        for locale in ["zh-CN", "zh-SG", "zh-Hans-HK", "zh"] {
+            assert_eq!(resolve_language("system", locale), "zh", "{locale}");
+        }
         assert_eq!(resolve_language("zh-TW", "en-US"), "zh-TW");
         assert_eq!(translate("Settings", "zh-TW"), "設定");
         assert_eq!(translate("Charging, 45%", "zh-TW"), "充電中，45%");

@@ -53,6 +53,10 @@ pub trait HidPort {
     /// Everything that arrived since the last poll, oldest first.
     fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>>;
     fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize>;
+    /// The same, but a refused write leaves the handle open, with what is waiting on it.
+    fn write_keeping_handle(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
+        self.write(path, bytes)
+    }
     fn get_feature_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>>;
     fn send_feature_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()>;
 }
@@ -69,6 +73,9 @@ impl HidPort for Hid {
     }
     fn write(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
         Hid::write(self, path, bytes)
+    }
+    fn write_keeping_handle(&mut self, path: &CStr, bytes: &[u8]) -> Res<usize> {
+        Hid::write_keeping_handle(self, path, bytes)
     }
     fn get_feature_report(&mut self, path: &CStr, report_id: u8, length: usize) -> Res<Vec<u8>> {
         Hid::get_feature_report(self, path, report_id, length)

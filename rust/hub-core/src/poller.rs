@@ -648,6 +648,46 @@ impl Poller {
         }
     }
 
+    /// The end of poller.js `pollAllDevices` for a read that failed. True for a device that may only be napping.
+    fn commit_failure(&mut self, id: &str, message: &str, now: i64) -> bool {
+        let Some(current) = self.card(id) else { return false };
+        if is_away(message, current.last_reading_at, now) {
+            // Its receiver or dongle is there but the device isn't: off, or asleep a long while.
+            self.trend.remove(id);
+            self.update_and_emit(id, |c| {
+                c.last_error = Some(message.to_string());
+                c.online = Some(false);
+                c.failed_reads = 0;
+            });
+        } else if still_away(&current, message) {
+            self.emit(&current);
+        } else {
+            // A "charging" saved before the app started: the cable may be long gone, and only a reading can tell.
+            if !self.read_this_run.contains(id) {
+                self.clear_guessed_charging(id);
+            }
+            let expected = is_expected_failure(message, current.last_reading_at.is_some_and(|t| t != 0.0));
+            let failed = if expected { 0 } else { current.failed_reads + 1 };
+            // A device whose receiver gives no level at all: an old reading (the 1EA7 link
+            // flag read as a percent before 2.1.0) would only mislead.
+            let forget = gives_no_level(message) && current.last_reading.is_some();
+            if forget {
+                self.trend.remove(id);
+            }
+            self.update_and_emit(id, |c| {
+                c.last_error = Some(message.to_string());
+                c.online = Some(true);
+                c.failed_reads = failed;
+                if forget {
+                    c.last_reading = None;
+                    c.last_reading_at = None;
+                }
+            });
+            return is_napping(message, current.last_reading_at, now);
+        }
+        false
+    }
+
     /// poller.js `offInsteadOfZero`: a 0 % straight after a clearly higher level is a receiver answering
     /// for a device that is asleep or off (history.rs): the read then counts as "is off". A card left on
     /// such a 0 % by an older version gets its last real level back.
@@ -1192,38 +1232,8 @@ impl Poller {
                 });
             } else {
                 let message = result.error.clone().unwrap_or_default();
-                let current = self.card(&id).unwrap_or(cfg.clone());
-                if is_away(&message, current.last_reading_at, now) {
-                    // Its receiver or dongle is there but the device isn't: off, or asleep a long while.
-                    self.trend.remove(&id);
-                    self.update_and_emit(&id, |c| {
-                        c.last_error = Some(message.clone());
-                        c.online = Some(false);
-                        c.failed_reads = 0;
-                    });
-                } else if still_away(&current, &message) {
-                    self.emit(&current);
-                } else {
-                    let expected = is_expected_failure(&message, current.last_reading_at.is_some_and(|t| t != 0.0));
-                    let failed = if expected { 0 } else { current.failed_reads + 1 };
-                    // A device whose receiver gives no level at all: an old reading (the 1EA7 link
-                    // flag read as a percent before 2.1.0) would only mislead.
-                    let forget = gives_no_level(&message) && current.last_reading.is_some();
-                    if forget {
-                        self.trend.remove(&id);
-                    }
-                    self.update_and_emit(&id, |c| {
-                        c.last_error = Some(message.clone());
-                        c.online = Some(true);
-                        c.failed_reads = failed;
-                        if forget {
-                            c.last_reading = None;
-                            c.last_reading_at = None;
-                        }
-                    });
-                    if is_napping(&message, current.last_reading_at, now) {
-                        napping.push(id.clone());
-                    }
+                if self.commit_failure(&id, &message, now) {
+                    napping.push(id.clone());
                 }
             }
         }
@@ -1505,5 +1515,21 @@ mod tests {
         p.commit_reading("bt:A", Reading::level(58), false, true);
         p.commit_plugged_in("bt:A");
         assert!(!p.card("bt:A").unwrap().bluetooth);
+    }
+
+    // test/poller.test.js: 'a "charging" from before the app started is dropped when the device does not answer,
+    // one from this run stays' (upgrade-electron 4931753)
+    #[test]
+    fn a_charging_saved_before_the_start_is_dropped_when_the_device_does_not_answer() {
+        let now = now_ms();
+        let saved = serde_json::json!({ "1:2:": { "product": "Headset", "lastReading": { "capacity": 67, "charging": true }, "lastReadingAt": now - 60_000 } });
+        let mut p = poller_with(saved, Arc::new(NoWindows));
+        let shown = |p: &Poller| p.card("1:2:").and_then(|c| c.last_reading);
+        let silent = "waiting for the headset to send its level";
+        p.commit_failure("1:2:", silent, now);
+        assert_eq!(shown(&p), Some(Reading::new(67, false)));
+        p.commit_reading("1:2:", Reading::new(67, true), true, false);
+        p.commit_failure("1:2:", silent, now);
+        assert_eq!(shown(&p), Some(Reading::new(67, true)));
     }
 }

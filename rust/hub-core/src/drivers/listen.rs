@@ -60,11 +60,14 @@ fn each(heard: &mut Vec<&CStr>, mut ask: impl FnMut(&CStr) -> Res<Option<Reading
     Ok(None)
 }
 
-/// The newest reading among the frames waiting since the last poll.
+/// The newest reading among the frames waiting since the last poll. All are emptied, and the first collection
+/// with a reading counts: [`next`] stops at the first one, so the other's copy can be a poll old.
+/// (upgrade-electron 4931753)
 pub fn queued<E: Ears + ?Sized>(ears: &mut E, heard: &mut Vec<&CStr>, parse: impl Fn(&[u8]) -> Option<Reading>) -> Res<Option<Reading>> {
     let mut latest = None;
     each(heard, |path| {
-        latest = ears.read_queued(path)?.iter().rev().find_map(|f| parse(f)).or(latest);
+        let own = ears.read_queued(path)?.iter().rev().find_map(|f| parse(f));
+        latest = latest.or(own);
         Ok(None)
     })?;
     Ok(latest)
@@ -140,5 +143,13 @@ mod tests {
         let mut ears = Fake { frames: HashMap::from([(c"a", vec![vec![50], vec![49], vec![]])]), ..Fake::default() };
         assert_eq!(queued(&mut ears, &mut vec![c"a", c"b"], level), Ok(Some(Reading::level(49))));
         assert_eq!(queued(&mut ears, &mut vec![c"a", c"b"], level), Ok(None));
+    }
+
+    // test/review-1225.test.js 'two identical collections: the level just sent beats the other one's older copy'
+    #[test]
+    fn the_level_just_sent_beats_the_other_ones_older_copy() {
+        let mut ears = Fake { frames: HashMap::from([(c"a", vec![vec![55]]), (c"b", vec![vec![60]])]), ..Fake::default() };
+        assert_eq!(queued(&mut ears, &mut vec![c"a", c"b"], level), Ok(Some(Reading::level(55))));
+        assert_eq!(queued(&mut ears, &mut vec![c"a", c"b"], level), Ok(None), "both were emptied");
     }
 }
