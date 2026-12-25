@@ -906,3 +906,21 @@ test('#601: a 0 % from the receiver of a sleeping headset reads as off and keeps
   assert.equal(devices.mouse.lastReading.capacity, 0);
   delete devices.mouse;
 });
+
+test('a "charging" from before the app started is dropped when the device does not answer, one from this run stays', async () => {
+  const { enumerate } = hidClient;
+  const saved = { capacity: 67, charging: true };
+  hidClient.enumerate = async () => [{ id: 'restarted' }];
+  devices.restarted = { id: 'restarted', driverId: 'generic', product: 'Headset', lastReading: saved, lastReadingAt: Date.now() - 60000 };
+  const silent = () => finishRead.reject(new Error('waiting for the headset to send its level'));
+  try {
+    await pollWithChangeMidRead(() => {}, silent);
+    assert.deepEqual(devices.restarted.lastReading, { capacity: 67, charging: false });
+    await pollWithChangeMidRead(() => {}, () => finishRead.resolve({ ...saved }));
+    await pollWithChangeMidRead(() => {}, silent);
+    assert.deepEqual(devices.restarted.lastReading, saved);
+  } finally {
+    hidClient.enumerate = enumerate;
+    delete devices.restarted;
+  }
+});

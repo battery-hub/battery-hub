@@ -18,8 +18,8 @@
 // wattray (facuga7van, src/readers/centurion.rs) recorded it on a real 9886:0050:
 //   f2 00 00 0c 1e 82 40 00 00 f2 00 06 00 00 00 00 | 02 00  43 3c 02      byte 11 = 1 + the message's length
 // feature 2 (the battery), function 0, software id 0 (unasked), then the same [level %] [level the G app shows]
-// [state]: 67 %, charging. That program only listens; whether an A30 answers the question isn't known, so for the
-// ASTRO ids an event counts too.
+// [state]: 67 %, charging. The owner in #279 found the same layout on their own 9886:0050 and got no answer to
+// questions, so for the ASTRO ids an event counts too, and silence means off only from a dongle that has answered.
 const session = require('../session');
 
 const PRODUCTS = new Map([[0x046d, new Set([0x0ad8])], [0x9886, new Set([0x0062, 0x0050, 0x004f])]]);
@@ -31,6 +31,7 @@ const BATTERY_FEATURE = [0x01, 0x04];
 const REPLY_MS = 1000;
 const NO_SUCH_FEATURE = 0x05;
 const NOT_ANSWERING = 'headset is not answering';
+const answered = new Set(); // paths of the ASTRO dongles that have answered a question
 const READ_SLICE_MS = 100;
 const EVENT_LENGTH = 6; // byte 11 of a battery event: its 5 message bytes and 1
 
@@ -66,10 +67,16 @@ function eventOf(r) {
   return parseBattery(r.slice(18, 21));
 }
 
-// hear sees every frame, also the ones that aren't the answer.
-async function call(channel, dev, index, fn, params, hear) {
+// What the headset itself said, unlike silence: definite.
+const told = (message) => Object.assign(new Error(message), { definite: true });
+
+// hear sees every frame, also the ones that aren't the answer. With keepOpen a refused question doesn't drop the
+// handle, which would lose the events between two polls; an unplugged dongle still fails its next read.
+async function call(channel, dev, index, fn, params, { hear, keepOpen }) {
   (await session.readQueued(channel.path, dev)).forEach(hear);
-  await session.write(channel.path, dev, request(index, fn, params));
+  const bytes = request(index, fn, params);
+  if (keepOpen) await dev.write(bytes).catch(() => {});
+  else await session.write(channel.path, dev, bytes);
   const deadline = Date.now() + REPLY_MS;
   while (Date.now() < deadline) {
     const frame = await session.read(channel.path, dev, READ_SLICE_MS);
@@ -84,26 +91,31 @@ async function readBattery(logicalDevice) {
   const channel = channelOf(logicalDevice);
   if (!channel) throw new Error('no command channel');
   const dev = await session.acquire(channel.path);
-  if (logicalDevice.vendorId !== ASTRO) return ask(channel, dev, () => {});
+  if (logicalDevice.vendorId !== ASTRO) return ask(channel, dev, { hear: () => {}, keepOpen: false });
   let event = null; // the newest one since the last read
   try {
-    return await ask(channel, dev, (frame) => { event = eventOf(frame) || event; });
+    const reading = await ask(channel, dev, { hear: (frame) => { event = eventOf(frame) || event; }, keepOpen: true });
+    answered.add(channel.path);
+    return reading;
   } catch (e) {
-    if (e.message !== NOT_ANSWERING) throw e; // it answers questions, so an older event isn't needed
+    if (e.definite) throw e;
     if (event) return event;
+    if (answered.has(channel.path) || !e.unanswered) throw e;
     throw new Error('waiting for the headset to send its level');
   }
 }
 
-async function ask(channel, dev, hear) {
-  const feature = await call(channel, dev, 0x00, 0, BATTERY_FEATURE, hear);
-  if (!feature) throw new Error(NOT_ANSWERING);
-  if (feature.error && feature.code !== NO_SUCH_FEATURE) throw new Error('headset is off');
-  if (feature.error || !feature.data[0]) throw new Error('headset has no battery feature');
-  const battery = await call(channel, dev, feature.data[0], 0, [], hear);
-  if (!battery || battery.error) throw new Error('headset is off');
-  const reading = parseBattery(battery.data);
-  if (!reading) throw new Error('headset is off');
+// Its errors carry definite (the headset said so) or unanswered (no level can be asked for).
+async function ask(channel, dev, how) {
+  const unanswered = (message) => Object.assign(new Error(message), { unanswered: true });
+  const feature = await call(channel, dev, 0x00, 0, BATTERY_FEATURE, how);
+  if (!feature) throw unanswered(NOT_ANSWERING);
+  if (feature.error && feature.code !== NO_SUCH_FEATURE) throw told('headset is off');
+  if (feature.error || !feature.data[0]) throw unanswered('headset has no battery feature');
+  const battery = await call(channel, dev, feature.data[0], 0, [], how);
+  if (!battery) throw unanswered('headset is off');
+  const reading = battery.error ? null : parseBattery(battery.data);
+  if (!reading) throw told('headset is off');
   return reading;
 }
 

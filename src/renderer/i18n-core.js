@@ -11,7 +11,7 @@ function resolveLanguage(setting, locale) {
   const l = String(locale || '').toLowerCase();
   if (l.startsWith('es')) return 'es';
   if (l.startsWith('ru')) return 'ru';
-  if (l.startsWith('zh-tw') || l.startsWith('zh-hk') || l.startsWith('zh-mo')) return 'zh-TW';
+  if (/^zh[-_](tw|hk|mo|hant)/.test(l)) return 'zh-TW';
   if (l.startsWith('zh')) return 'zh';
   if (l.startsWith('he') || l.startsWith('iw')) return 'he';
   if (/^pt(?:[-_]|$)/.test(l)) return 'pt'; // pt-BR, and pt-PT too: better than English

@@ -28,11 +28,14 @@ async function each(heard, fn) {
   return null;
 }
 
-// The newest reading among the frames waiting since the last poll, or null.
+// The newest reading among the frames waiting since the last poll, or null. All are emptied, and the first
+// collection with a reading counts: next() stops at the first one, so the other's copy can be a poll old.
 async function queued(heard, parse) {
   let latest = null;
   await each(heard, async ({ path, dev }) => {
-    for (const frame of await session.readQueued(path, dev)) latest = parse(frame) || latest;
+    let own = null;
+    for (const frame of await session.readQueued(path, dev)) own = parse(frame) || own;
+    latest = latest || own;
   });
   return latest;
 }

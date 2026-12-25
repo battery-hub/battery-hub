@@ -19,6 +19,8 @@ All notable changes to this project are documented here. Versions follow
 - Lunacy Another One mouse on its 2.4G dongle (093a:522c, issue #611): level and charging, from what the mouse sends by itself. Not confirmed on hardware yet.
 
 ### Fixed
+- After a restart, a device that hasn't answered yet no longer shows as charging from the last time Battery Hub ran.
+- A mouse whose receiver has two identical channels could show the level it had one reading earlier.
 - A Logitech PRO X2 SUPERSTRIKE, and other mice on the same receiver (046D:C54D), no longer stay two cards when the mouse is also on its charging cable ([#619](https://github.com/battery-hub/battery-hub/issues/619)). Not confirmed on hardware yet.
 - Keychron mice on the Keychron Link (3434:d030): Windows refused the read because the report is longer than Battery Hub asked for. Not confirmed on hardware yet.
 - NuPhy WH80 on its dongle: the level is read from the place an owner measured, and dongles that scramble their answer are understood. Not confirmed on hardware yet.
