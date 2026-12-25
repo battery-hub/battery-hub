@@ -9,6 +9,7 @@
   <a href="README.he.md"><img src=".github/readme/lang-he.svg" height="34" alt="עברית" /></a>
   <a href="README.pt.md"><img src=".github/readme/lang-pt.svg" height="34" alt="Português" /></a>
   <a href="README.ru.md"><img src=".github/readme/lang-ru.svg" height="34" alt="Русский" /></a>
+  <a href="README.id.md"><img src=".github/readme/lang-id.svg" height="34" alt="Indonesia" /></a>
 </p>
 
 <p>
@@ -44,7 +45,7 @@ Battery Hub reads the battery level of your wireless devices straight from their
 - **Low-battery alerts**: a Windows notification at the level you choose, for all devices or one at a time.
 - **Knows when a device is off**: shows *Asleep or off* instead of an old reading.
 - **Setup for unknown devices**: a 30-second scan finds the battery level of devices that aren't recognised automatically.
-- **Six languages**: English, Español, 简体中文, עברית, Português and Русский.
+- **Seven languages**: English, Español, 简体中文, עברית, Português, Русский and Bahasa Indonesia.
 - **Made for Windows 11**: light and dark themes, a tray flyout, a reduce-motion option and automatic updates.
 
 ## Installation

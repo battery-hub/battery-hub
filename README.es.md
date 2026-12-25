@@ -9,6 +9,7 @@
   <a href="README.he.md"><img src=".github/readme/lang-he.svg" height="34" alt="עברית" /></a>
   <a href="README.pt.md"><img src=".github/readme/lang-pt.svg" height="34" alt="Português" /></a>
   <a href="README.ru.md"><img src=".github/readme/lang-ru.svg" height="34" alt="Русский" /></a>
+  <a href="README.id.md"><img src=".github/readme/lang-id.svg" height="34" alt="Indonesia" /></a>
 </p>
 
 <p>
@@ -44,7 +45,7 @@ Battery Hub lee el nivel de batería de tus dispositivos inalámbricos directame
 - **Avisos de batería baja**: una notificación de Windows al nivel que elijas, para todos los dispositivos o para cada uno.
 - **Sabe cuándo un dispositivo está apagado**: muestra *En reposo o apagado* en lugar de una lectura antigua.
 - **Configuración de dispositivos desconocidos**: un escaneo de 30 segundos encuentra el nivel de batería de los dispositivos que no se reconocen automáticamente.
-- **Seis idiomas**: English, Español, 简体中文, עברית, Português y Русский.
+- **Siete idiomas**: English, Español, 简体中文, עברית, Português, Русский y Bahasa Indonesia.
 - **Hecho para Windows 11**: temas claro y oscuro, un panel en la bandeja, opción para reducir animaciones y actualizaciones automáticas.
 
 ## Instalación

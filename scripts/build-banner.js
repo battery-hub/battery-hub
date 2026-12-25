@@ -23,6 +23,7 @@ const TEXT = {
   he: { rtl: true, lead: 'כל הסוללות,', key: 'במבט אחד.', sub: 'עכברים, מקלדות, אוזניות ושלטים, בזמן אמת בלוח בקרה אחד ובמגש המערכת.', tags: ['חינם', 'Windows 10 ו-11', 'קוד פתוח'], toast: 'הסוללה של DualSense Controller ב-14%, הגיע הזמן לטעון.' },
   pt: { lead: 'Todas as suas baterias,', key: 'de relance.', sub: 'Mouses, teclados, headsets e controles, ao vivo em um painel e na bandeja.', tags: ['Grátis', 'Windows 10 e 11', 'Código aberto'], toast: 'DualSense Controller está com 14%, hora de carregar.' },
   ru: { lead: 'Все батареи —', key: 'с первого взгляда.', sub: 'Мыши, клавиатуры, гарнитуры и геймпады — в реальном времени на панели и в трее.', tags: ['Бесплатно', 'Windows 10 и 11', 'Открытый код'], toast: 'У DualSense Controller осталось 14%, пора зарядить.' },
+  id: { lead: 'Semua baterai,', key: 'sekilas.', sub: 'Mouse, keyboard, headset, dan controller, langsung di satu dashboard dan di tray.', tags: ['Gratis', 'Windows 10 & 11', 'Open source'], toast: 'DualSense Controller tersisa 14%, waktunya mengisi daya.' },
 };
 
 function page(t) {

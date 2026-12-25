@@ -9,6 +9,7 @@
   <a href="README.he.md"><img src=".github/readme/lang-he.svg" height="34" alt="עברית" /></a>
   <a href="README.pt.md"><img src=".github/readme/lang-pt-active.svg" height="34" alt="Português" /></a>
   <a href="README.ru.md"><img src=".github/readme/lang-ru.svg" height="34" alt="Русский" /></a>
+  <a href="README.id.md"><img src=".github/readme/lang-id.svg" height="34" alt="Indonesia" /></a>
 </p>
 
 <p>
@@ -44,7 +45,7 @@ O Battery Hub lê o nível de bateria dos seus dispositivos sem fio direto dos r
 - **Alertas de bateria fraca**: uma notificação do Windows no nível que você escolher, para todos os dispositivos ou para cada um.
 - **Sabe quando um dispositivo está desligado**: mostra *Em repouso ou desligado* em vez de uma leitura antiga.
 - **Configuração de dispositivos desconhecidos**: uma busca de 30 segundos encontra o nível de bateria dos dispositivos que não são reconhecidos automaticamente.
-- **Seis idiomas**: English, Español, 简体中文, עברית, Português e Русский.
+- **Sete idiomas**: English, Español, 简体中文, עברית, Português, Русский e Bahasa Indonesia.
 - **Feito para o Windows 11**: temas claro e escuro, painel na bandeja, opção de reduzir animações e atualizações automáticas.
 
 ## Instalação

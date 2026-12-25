@@ -9,6 +9,7 @@
   <a href="README.he.md"><img src=".github/readme/lang-he.svg" height="34" alt="עברית" /></a>
   <a href="README.pt.md"><img src=".github/readme/lang-pt.svg" height="34" alt="Português" /></a>
   <a href="README.ru.md"><img src=".github/readme/lang-ru.svg" height="34" alt="Русский" /></a>
+  <a href="README.id.md"><img src=".github/readme/lang-id.svg" height="34" alt="Indonesia" /></a>
 </p>
 
 <p>
@@ -44,7 +45,7 @@ Battery Hub 直接从接收器、数据线和蓝牙读取无线设备的电量�
 - **低电量提醒**: 在你设定的电量时弹出 Windows 通知，可统一设置或为每个设备单独设置。
 - **识别设备已关闭**: 显示*休眠或已关闭*，而不是旧的读数。
 - **未知设备设置**: 30 秒扫描即可找到无法自动识别的设备的电量。
-- **六种语言**: English、Español、简体中文、עברית、Português 和 Русский。
+- **七种语言**: English、Español、简体中文、עברית、Português、Русский 和 Bahasa Indonesia。
 - **为 Windows 11 打造**: 浅色和深色主题、托盘弹出窗口、减少动画选项以及自动更新。
 
 ## 安装

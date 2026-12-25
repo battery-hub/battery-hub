@@ -81,6 +81,6 @@ test('the new Store messages are translated', () => {
   const { BH_STRINGS } = require('../src/renderer/i18n-strings');
   for (const text of ['Windows has startup turned off for Battery Hub.', 'Turn Battery Hub on in Windows Settings > Apps > Startup.',
     'Open Startup settings', 'Updates come from the Microsoft Store. Open it and check for updates.']) {
-    for (const lang of ['ru', 'es', 'zh', 'he', 'pt']) assert.ok(BH_STRINGS[lang][text], `${lang}: ${text}`);
+    for (const lang of ['ru', 'es', 'zh', 'he', 'pt', 'id']) assert.ok(BH_STRINGS[lang][text], `${lang}: ${text}`);
   }
 });
