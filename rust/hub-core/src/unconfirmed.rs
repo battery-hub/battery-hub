@@ -175,6 +175,10 @@ pub const IDS: &[&str] = &[
     "0600:036c", // GamePower ULTIMA dongle (#613, GamePower's ULTIMA software v11, table-audio.js)
     "093a:522c", // Lunacy Another One dongle (#611, its owner's Set up profile and OpenMouse: input report 9 byte 1, cosmic-byte.js)
     "093a:622c", // AULA SC900 Pro on its cable (cosmic-byte.js; Incott's 8K mice and the SC900 Pro on 522c too)
+    "34f0:5320", // Skullcandy Crusher PLYR 720X (#603) dongle (Skull-HQ 3.3.1, audeze.js)
+    "34f0:3311", // Skullcandy PLYR dongle (Skull-HQ 3.3.1, audeze.js)
+    "34f0:3221", // Skullcandy SLYR Pro Wireless for Xbox dongle (Skull-HQ 3.3.1, audeze.js)
+    "34f0:3223", // Skullcandy SLYR Pro Wireless for PlayStation dongle (Skull-HQ 3.3.1, audeze.js)
     "3662:2002", // Pwnage StormBreaker V2 dongle (web hub 3.5.5, table.js)
     "3662:2001", // Pwnage StormBreaker V2 cable (web hub 3.5.5, table.js)
     "3662:2004", // Pwnage StormBreaker Max CF dongle (web hub 3.5.5, table.js)
@@ -1645,7 +1649,7 @@ mod tests {
 
     #[test]
     fn the_list_matches_unconfirmed_js() {
-        assert_eq!(IDS.len(), 1586);
+        assert_eq!(IDS.len(), 1590);
         assert!(!IDS.contains(&"1532:0550"), "the Barracuda X 2.4 dongle, confirmed by its owner (#480)");
     }
 

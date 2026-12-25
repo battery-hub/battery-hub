@@ -1,4 +1,4 @@
-//! Audeze Maxwell and Maxwell 2, Skullcandy's PLYR / Crusher PLYR 720, and the Turtle Beach
+//! Audeze Maxwell and Maxwell 2, Skullcandy's PLYR, Crusher PLYR and SLYR Pro Wireless, and the Turtle Beach
 //! Stealth 500P dongle. Port of
 //! src/main/hid/drivers/audeze.js (upgrade-electron). Protocol recovered by HeadsetControl from
 //! Audeze's own app.
@@ -34,9 +34,12 @@ const AUDEZE_PRODUCTS: [u16; 7] = [0x4b19, 0x4b18, 0x4b29, 0x4b28, 0x4b1e, 0x4ba
 const AUDEZE_CABLES: [u16; 2] = [0x4b1e, 0x4b1a];
 /// Skullcandy's PLYR (34f0:3210) and Crusher PLYR 720 (34f0:5310) speak the same Airoha RACE
 /// framing (HaloBattery skullcandy.py, capture of 70 % = Skull-HQ; patalbansishashank/Headroom on
-/// the author's PLYR 720).
+/// the author's PLYR 720). Skullcandy's own Skull-HQ 3.3.1 (read 2026-12-25, issue #603) handles all its dongles
+/// with one Airoha library: 5310 (Crusher PS), 5320 (Crusher Xbox, the 720X), 3210 and 3311 (PLYR), 3221 (SLYR
+/// Xbox) and 3223 (SLYR PS). It opens the 0xFF13 collection, asks 0x0CD6 and takes the level after the status and
+/// the role byte, as here; 5320, 3311, 3221 and 3223 are not confirmed. (upgrade-electron 66d68fe)
 const SKULLCANDY: u16 = 0x34f0;
-const SKULLCANDY_PRODUCTS: [u16; 2] = [0x3210, 0x5310];
+const SKULLCANDY_PRODUCTS: [u16; 6] = [0x3210, 0x5310, 0x5320, 0x3311, 0x3221, 0x3223];
 /// The Turtle Beach Stealth 500P dongle (10f5:2280, issue #510) too: GhouI's tb-battery reader
 /// sends these bytes on its FF13 collection and reads 05 5D 05 00 D6 0C 00 00 <percent> back from
 /// input report 7; the reporter's scan has that collection and caught nothing, as a pulled reply
@@ -544,6 +547,23 @@ mod tests {
         }
         assert!(!Audeze.matches(&device(0x34f0, 0x4b19, &[])));
         assert!(!Audeze.matches(&device(0x3329, 0x3210, &[])));
+    }
+
+    // test/check-1225.test.js 'Skullcandy (#603): every dongle of Skull-HQ is asked the same way, on 0xFF13 first'
+    #[test]
+    fn every_skullcandy_dongle_of_skull_hq_is_asked_the_same_way_on_ff13_first() {
+        for id in [0x5320, 0x3311, 0x3221, 0x3223] {
+            // the channels of #603's scan
+            let d = device(0x34f0, id, &[("c", 0x0c, 1), ("v", 0xff13, 1), ("t", 0x0b, 5)]);
+            assert_eq!(drivers::detect(&d).map(|d| d.id()), Some("audeze"), "{id:04x}");
+            assert_eq!(candidates(&d)[0].usage_page, 0xff13);
+            assert!(crate::unconfirmed::IDS.contains(&format!("34f0:{id:04x}").as_str()));
+        }
+        assert!(drivers::detect(&device(0x34f0, 0x5210, &[("v", 0xff13, 1)])).is_none(), "the headset itself, on its cable");
+        // Skull-HQ's GetBatteryInfoCmd: 0x0CD6, then status 0, the role it asked for and the level
+        assert_eq!(build_request()[..10], [0x06, 7, 0x80, 0x05, 0x5a, 3, 0, 0xd6, 0x0c, 0]);
+        let reply = pad(&[0x07, 9, 0x80, 0x05, 0x5d, 5, 0, 0xd6, 0x0c, 0, 0, 89], 62);
+        assert_eq!(parse_reports(&[reply]), Some(Parsed::Level(Reading::level(89))));
     }
 
     // test/check-1212.test.js 'Turtle Beach Stealth 500P dongle 10f5:2280 is read like the Maxwell
