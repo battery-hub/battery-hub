@@ -101,15 +101,18 @@ test('every language has the same keys', () => {
   for (const key of Object.keys(BH_STRINGS.es)) assert.ok(Object.hasOwn(BH_STRINGS.ru, key), `Missing Russian key: ${key}`);
   const missing = Object.keys(BH_STRINGS.es).filter((k) => !(k in BH_STRINGS.pt));
   assert.deepEqual(missing, [], 'Portuguese has every text the others have (it may also have more: the Help panel)');
+  const missingId = Object.keys(BH_STRINGS.es).filter((k) => !(k in BH_STRINGS.id));
+  assert.deepEqual(missingId, [], 'Indonesian has every text the others have');
 });
 
-test('every language but English has a table and duration units; every pattern has Portuguese', () => {
+test('every language but English has a table and duration units; every pattern has Portuguese and Indonesian', () => {
   for (const lang of BH_LANGS.filter((l) => l !== 'en')) {
     assert.ok(BH_STRINGS[lang], `${lang} has a table`);
     assert.ok(UNITS[lang], `${lang} has duration units`);
     for (const unit of ['d', 'h', 'm', 's']) assert.ok(UNITS[lang][unit], `${lang} has a unit for ${unit}`);
   }
   for (const [re, forms] of PATTERNS) assert.equal(typeof forms.pt, 'function', `pt has a form of ${re}`);
+  for (const [re, forms] of PATTERNS) assert.equal(typeof forms.id, 'function', `id has a form of ${re}`);
 });
 
 test('es, zh and he have every pattern and every text Portuguese and Russian have', () => {
@@ -143,6 +146,7 @@ test('every language in the settings list is one the app knows', () => {
   assert.ok(select, 'the language selector is in index.html');
   const values = [...select[1].matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
   assert.ok(values.includes('pt'), 'Portuguese can be chosen');
+  assert.ok(values.includes('id'), 'Indonesian can be chosen');
   for (const v of values) assert.ok(v === 'system' || BH_LANGS.includes(v), `${v} is a known language`);
   for (const l of BH_LANGS) assert.ok(values.includes(l), `${l} can be chosen`);
 });
