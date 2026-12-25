@@ -38,6 +38,11 @@ const EXPLICIT = new Map([
   // CHERRY XTRFY 1K mouse receiver and the M64 Wireless on its cable (kysona.js)
   ['046a:0330', { key: 'family:CHERRY XTRFY mice', cable: false }],
   ['046a:0332', { key: 'family:CHERRY XTRFY mice', cable: true }],
+  // Pwnage Symm 3 (kysona.js), AULA SC900 Pro (cosmic-byte.js)
+  ['3662:2012', { key: 'family:Pwnage Symm 3', cable: false }],
+  ['3662:2011', { key: 'family:Pwnage Symm 3', cable: true }],
+  ['093a:522c', { key: 'family:PixArt 8K mice', cable: false }],
+  ['093a:622c', { key: 'family:PixArt 8K mice', cable: true }],
   // ATK N9 PRO and N9 Ultra (atk-serial.js): dongle, cable
   ['373b:11cb', { key: 'family:ATK N9 PRO', cable: false }],
   ['373b:11ca', { key: 'family:ATK N9 PRO', cable: true }],

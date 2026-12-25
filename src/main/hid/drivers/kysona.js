@@ -58,6 +58,8 @@ const VGN_COMPX_PIDS = new Set([0x1005, 0x1a05, 0x101d, 0x1a1a, 0x1032, 0x102d, 
 //   CHERRY XTRFY 1K Mouse Receiver 046a:0330 (issue #594) and the M64 Wireless on its cable 046a:0332
 //     (commitblyat/compx-mouse-tool PROTOCOL.md, on the mouse with firmware 2.00; krisgfx9 caught
 //     08 04 00 00 00 02 5f 00 0f f4 .. e5 at 95 %, 4084 mV)
+//   Pwnage Symm 3, dongle 3662:2012 (Pwnage's own web hub 3.5.5: Command.BatteryLevel 4, percent at 6, charging at 7;
+//     krisgfx9 caught 08 04 00 00 00 02 28 00 0E CE .. 43 at 40 %) and cable 3662:2011 (the hub's list)
 //   Corsair SABRE v2 PRO, MG and CF, receivers and cables (Corsair's own web hub; 50 %, 3863 mV on 1b1c:2b2a)
 //   Added for 3.0 from the makers' own lists (none confirmed on hardware here): Pulsar's cMouse page (HaloBattery #660
 //     read 5502 and 3524), G-Wolves env-models.json (3619 and 5618 read on hardware), DAREU's JM list (krisgfx9 read
@@ -86,7 +88,7 @@ const MORE_COMPX = {
 };
 const moreCompx = Object.entries(MORE_COMPX).flatMap(([vendor, ids]) => ids.trim().split(/\s+/).map((id) => `${vendor}:${id}`));
 const CORSAIR_SABRE_V2 = ['1b1c:2b2a', '1b1c:2b34', '1b1c:2b35', '1b1c:2b28', '1b1c:2b29', '1b1c:2b25'];
-const OTHER_BRANDS = new Set(['046a:0330', '046a:0332', '3710:5406', '3710:3414', '3710:3510', '3710:3527', '3710:5504', '3710:7507', '33e4:3854', '3367:1961', '14a5:c009', '14a5:c010', '35bb:d3fb',
+const OTHER_BRANDS = new Set(['046a:0330', '046a:0332', '3662:2012', '3662:2011', '3710:5406', '3710:3414', '3710:3510', '3710:3527', '3710:5504', '3710:7507', '33e4:3854', '3367:1961', '14a5:c009', '14a5:c010', '35bb:d3fb',
   ...CORSAIR_SABRE_V2, ...moreCompx]);
 const idOf = (d) => `${(d.vendorId || 0).toString(16).padStart(4, '0')}:${(d.productId || 0).toString(16).padStart(4, '0')}`;
 

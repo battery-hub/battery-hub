@@ -31,7 +31,7 @@ Module._load = function (request, ...rest) {
 };
 const generic = require('../src/main/hid/drivers/generic');
 const { detectDriver } = require('../src/main/hid/drivers');
-const { parseLunacy } = require('../src/main/hid/drivers/cosmic-byte');
+const { parsePixart } = require('../src/main/hid/drivers/cosmic-byte');
 const { isUnconfirmed } = require('../src/main/hid/unconfirmed');
 Module._load = load;
 
@@ -83,8 +83,8 @@ test('Lunacy Another One 093a:522c (#611): report 9 on FF05, byte 1 the level, o
   const listening = device(0x093a, 0x522c, 'Lunacy Another One', [{ ...FF05, frames: [[], push(39)] }]);
   assert.equal((await detectDriver(listening).readBattery(listening)).capacity, 39);
   assert.equal(hids.get(listening.channels[0].path).writes, undefined);
-  assert.deepEqual(parseLunacy(push(0xe1)), { capacity: 97, charging: true }); // OpenMouse's charge cycle
-  for (const f of [push(0), push(0x80), push(101), push(0xe5), push(0x89, 0xff), [0x09], [0x05, 39, 0x10]]) assert.equal(parseLunacy(f), null);
+  assert.deepEqual(parsePixart(push(0xe1)), { capacity: 97, charging: true }); // OpenMouse's charge cycle
+  for (const f of [push(0), push(0x80), push(101), push(0xe5), push(0x89, 0xff), [0x09], [0x05, 39, 0x10]]) assert.equal(parsePixart(f), null);
   // Incott, AULA SC900 and others share the id and may use another layout
   for (const name of ['Incott 8K Receiver', 'LB-M9PRO', '']) assert.equal(detectDriver({ ...d, product: name }), null);
   assert.ok(isUnconfirmed(`${0x093a}:${0x522c}:`));

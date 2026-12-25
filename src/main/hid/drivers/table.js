@@ -2332,6 +2332,13 @@ const DEVICES = [
     // Keychron's Wireless Link-KM 362d:d107 (Type A, issue #342) / d108 (Type C): the Launcher always uses this
     // 8K mouse protocol when 0xFFC1/0x0001 is there (read 2026-12-13). Not confirmed on hardware.
     [0x362d, 'Keychron Link-KM', [0xd107, 0xd108]],
+    // More mice of Keychron's Launcher (main.832c81200faf1239.js, read 2026-12-25): createByMouse takes this "8k"
+    // question for every mouse with 0xFFC1/0x0001 unless its own data (static/device/<id>/json/v3.json) names another
+    // protocol; these have none. G3, G5, M5 SE, M6 SE, M7, M8, M3 V2, LM7 and the HE mice; Lemokey G2, G4, LM7; SKN's
+    // YingLongL and ZHUQUE, JamesDonkey RSR7 Ultra+ (d047). Not confirmed on hardware.
+    [0x3434, 'Keychron 8K mouse', [0xd06e, 0xd06f, 0xd073, 0xd067, 0xd068, 0xd069, 0xd075, 0xd076, 0xd06b, 0xd06c, 0xd074, 0xd083,
+      0xd0a3, 0xd080, 0xd087, 0xd086, 0xd09d, 0xd094, 0xd092, 0xd08c, 0xd07a, 0xd08b, 0xd08d, 0xd091]],
+    [0x362d, 'Lemokey 8K mouse', [0xd034, 0xd035, 0xd036, 0xd037, 0xd044, 0xd043, 0xd03f, 0xd040, 0xd048, 0xd049, 0xd050]], [0x362d, 'SKN 8K mouse', [0xd02e, 0xd045, 0xd046, 0xd047]],
     // VGN's "vgn-kc2" mice read the same b3 06 (its web driver; vendor driver decoded): cables and receivers.
     [0x391d, 'VGN (Keychron platform)', [0x103c, 0x103d, 0x1045, 0x1023, 0x1024, 0x1042, 0x1043, 0x1025, 0x1026, 0x1a35, 0x1a36, 0x1a3e, 0x1a20, 0x1a21, 0x1a3b, 0x1a3c, 0x1a22, 0x1a23]],
   ].map(([vendorId, name, productIds]) => ({
@@ -3431,6 +3438,18 @@ const DEVICES = [
     channel: { usagePage: 0xffff },
     steps: [gwolvesNew],
   })),
+  // Pwnage mice (issue #629: Trinity CF on its dongle 3662:2006). Pwnage's own web hub (pwnage.com/pages/drivers-hub,
+  // hub-3.5.5.min.js, read 2026-12-25) lists each mouse's cable and dongle id and reads all five with one question:
+  // feature report 0 of 64 bytes, answered A1 with bytes 4 and 5 repeated; A0 = busy or no mouse, asked again. The
+  // bytes are the G-Wolves ones: renanleonel (windows-taskbar-battery pwnage.rs) caught A1 00 02 02 00 83 00 58 on
+  // 2006 while the hub showed 88 %, .. 01 49 on the cable 2005 (73 %, charging) and A0 with the mouse off. It is the
+  // 0xFFFF collection without a usage, not 0xFFFF/0x0001. The Symm 3 is a CompX mouse (kysona.js). Not confirmed here.
+  ...[['StormBreaker V2', 0x2002, 0x2001], ['StormBreaker Max CF', 0x2004, 0x2003], ['Trinity CF', 0x2006, 0x2005],
+    ['StormBreaker V3', 0x2008, 0x2007], ['Vanta', 0x200a, 0x200b]].flatMap(([model, dongle, wired]) => [[dongle, false], [wired, true]].map(([id, onCable]) => ({
+    name: `Pwnage ${model}${onCable ? ' (cable)' : ''}`, family: `Pwnage ${model}`, kind: 'mouse', vendorId: 0x3662, productIds: [id], wired: onCable,
+    channel: [{ usagePage: 0xffff, usage: null }, { usagePage: 0xffff, usage: 0 }],
+    steps: [gwolvesNew],
+  }))),
   ...YXT_MICE.flatMap(([cable, receiver, family]) => [[receiver, false], [cable, true]].map(([id, wired]) => ({
     name: wired ? `${family} (cable)` : family, family, kind: 'mouse', ...(wired ? { wired: true } : {}), vendorId: 0xb6a4, productIds: [id],
     // asked a second time when nothing came: the 40c1 only answers after a first read of the report
