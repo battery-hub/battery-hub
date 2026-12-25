@@ -67,12 +67,19 @@ function isOlder(version, latest) {
   return false;
 }
 
+// Ids that different makers' products share, so Battery Hub itself goes by the name too (the entries with `product` in
+// src/main/hid/drivers/table.js; test/triage.test.js keeps this list equal). Another name there is another device:
+// a Fantech headset was closed as a MCHOSE one (#627).
+const SHARED_IDS = new Set(['05AC:024F', '0C45:8032', '10D6:B011', '258A:0138', '291D:385D', '342D:E411', '3554:FA0A', '38A6:0001', '38A6:001F']);
+const sameDevice = (a, b) => a.hardware === b.hardware
+  && (!SHARED_IDS.has(a.hardware) || cleanName(a.name).toLowerCase() === cleanName(b.name).toLowerCase());
+
 // What to do with one new report, given the other device reports. Returns labels to add, an
 // optional comment and whether to close it.
 function decide(report, others, latest) {
   const labels = [];
   // The report to send people to: an open one, else the oldest that isn't itself a closed copy.
-  const same = report.hardware ? others.filter((o) => o.hardware === report.hardware).sort((a, b) => a.number - b.number) : [];
+  const same = report.hardware ? others.filter((o) => sameDevice(o, report)).sort((a, b) => a.number - b.number) : [];
   const first = same.find((o) => o.state === 'open' && !o.duplicate) || same.find((o) => !o.duplicate) || same[0];
   const cant = same.find((o) => o.cantSupport);
   if (cant) {
@@ -344,4 +351,4 @@ async function run({ github, context }) {
   await updateBoard(github, owner, repo, issues);
 }
 
-module.exports = { run, isStale, shouldReopen, isMalwareComment, parseReport, hardwareOf, decide, boardBody, cleanName, isOlder, isDeviceReport, isWorksReport };
+module.exports = { SHARED_IDS, run, isStale, shouldReopen, isMalwareComment, parseReport, hardwareOf, decide, boardBody, cleanName, isOlder, isDeviceReport, isWorksReport };
