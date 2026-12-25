@@ -270,6 +270,25 @@ const ULTRA_LINK: &[(u16, &str, &[u16])] = &[
     // this 8K mouse protocol when 0xFFC1/0x0001 is there (read 2026-12-13). Not confirmed on hardware.
     // (upgrade-electron b3f42d5)
     (0x362d, "Keychron Link-KM", &[0xd107, 0xd108]),
+    // More mice of Keychron's Launcher (main.832c81200faf1239.js, read 2026-12-25): createByMouse takes this
+    // "8k" question for every mouse with 0xFFC1/0x0001 unless its own data (static/device/<id>/json/v3.json)
+    // names another protocol; these have none. G3, G5, M5 SE, M6 SE, M7, M8, M3 V2, LM7 and the HE mice; Lemokey
+    // G2, G4, LM7; SKN's YingLongL and ZHUQUE, JamesDonkey RSR7 Ultra+ (d047). Not confirmed on hardware.
+    // (upgrade-electron 00ad686)
+    (
+        0x3434,
+        "Keychron 8K mouse",
+        &[
+            0xd06e, 0xd06f, 0xd073, 0xd067, 0xd068, 0xd069, 0xd075, 0xd076, 0xd06b, 0xd06c, 0xd074, 0xd083, 0xd0a3, 0xd080,
+            0xd087, 0xd086, 0xd09d, 0xd094, 0xd092, 0xd08c, 0xd07a, 0xd08b, 0xd08d, 0xd091,
+        ],
+    ),
+    (
+        0x362d,
+        "Lemokey 8K mouse",
+        &[0xd034, 0xd035, 0xd036, 0xd037, 0xd044, 0xd043, 0xd03f, 0xd040, 0xd048, 0xd049, 0xd050],
+    ),
+    (0x362d, "SKN 8K mouse", &[0xd02e, 0xd045, 0xd046, 0xd047]),
     (
         0x391d,
         "VGN (Keychron platform)",
@@ -1365,7 +1384,7 @@ mod tests {
     #[test]
     fn every_entry_is_found_for_each_id() {
         let mine = entries();
-        assert_eq!(mine.len(), 89);
+        assert_eq!(mine.len(), 92);
         for e in &mine {
             for &p in &e.product_ids {
                 // an entry matched on its name (the MCHOSE V9 PRO) is looked for under that name
@@ -1436,7 +1455,7 @@ mod tests {
     fn entries_keep_the_js_order_and_fields() {
         let mine = entries();
         let names: Vec<&str> = mine.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(&names[..17], &[
+        assert_eq!(&names[..20], &[
             "HECATE G5 Max",
             "HECATE G5 Max (dock base)",
             "HECATE G5 MAX v2",
@@ -1453,10 +1472,13 @@ mod tests {
             "SKN Ultra-Link 8K",
             "Lemokey G1",
             "Keychron Link-KM",
+            "Keychron 8K mouse",
+            "Lemokey 8K mouse",
+            "SKN 8K mouse",
             "VGN (Keychron platform)",
         ]);
-        assert_eq!(names[87], "Lenovo Wireless VoIP Headset");
-        assert_eq!(names[88], "Logitech G321");
+        assert_eq!(names[90], "Lenovo Wireless VoIP Headset");
+        assert_eq!(names[91], "Logitech G321");
         let core = names.iter().position(|n| *n == "HyperX Cloud Core Wireless").unwrap();
         assert_eq!(&names[core + 1..core + 3], ["HyperX Cloud Stinger Core Wireless", "HyperX Cloud Stinger Core Wireless (HP)"], "8dec3be");
         let x2 = names.iter().position(|n| *n == "Logitech G PRO X 2").unwrap();

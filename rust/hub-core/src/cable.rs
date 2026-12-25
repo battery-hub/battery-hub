@@ -51,6 +51,11 @@ fn explicit(id: &str) -> Option<Family> {
         // CHERRY XTRFY 1K mouse receiver and the M64 Wireless on its cable (kysona.js)
         "046a:0330" => fam("family:CHERRY XTRFY mice", Some(false), false),
         "046a:0332" => fam("family:CHERRY XTRFY mice", Some(true), false),
+        // Pwnage Symm 3 (kysona.js), AULA SC900 Pro (cosmic-byte.js) (upgrade-electron 00ad686)
+        "3662:2012" => fam("family:Pwnage Symm 3", Some(false), false),
+        "3662:2011" => fam("family:Pwnage Symm 3", Some(true), false),
+        "093a:522c" => fam("family:PixArt 8K mice", Some(false), false),
+        "093a:622c" => fam("family:PixArt 8K mice", Some(true), false),
         // ATK N9 PRO and N9 Ultra (atk-serial.js): dongle, cable
         "373b:11cb" => fam("family:ATK N9 PRO", Some(false), false),
         "373b:11ca" => fam("family:ATK N9 PRO", Some(true), false),

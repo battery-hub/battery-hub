@@ -21,17 +21,27 @@
 //! Lunacy Another One (PixArt 093a:522c, issue #611; upgrade-electron ea694f7): the same push. Its owner's Set up
 //! profile reads report 9 on FF05:0001, byte 1, as 0-100 and showed the right level (39 %). With 80 added it is
 //! charging: OpenMouse followed an Incott mouse on this PixArt receiver through a whole charge (09 5F = 95 %,
-//! 09 E1 = 97 % charging), and three more projects read it so. Lunacy publishes no program for it. Other makers
-//! share the id with another layout (byte 1 charging, byte 2 the level) or other commands, so only this product
-//! name is taken, and nothing is written to it. Byte 2 is <DPI stage 0-5><polling 0-6>. The built-in read isn't
-//! confirmed on hardware.
+//! 09 E1 = 97 % charging), and three more projects read it so. Lunacy publishes no program for it. Byte 2 is
+//! <DPI stage 0-5><polling 0-6>. Read the same way (upgrade-electron 00ad686):
+//! - Incott mice on their 8K receiver, 093a:522c "incott 8K wireless mouse" and "incott 029 pro 8K wireless mouse"
+//!   (OpenMouse captures/incott-8k-wireless). Older Incott firmware sends <charging 0/1> <level> instead, so a
+//!   byte 1 of 0 or 1 is never a level. On the cable no push has been seen from them, so 622c isn't taken.
+//! - AULA SC900 Pro "SC900PRO": 09 4D 30 on 522c = the 77 % Bluetooth showed, 09 C8 36 = 72 % charging on its cable
+//!   093a:622c (its owner, MertBak/battray issue 47).
+//!
+//! Others share the id with other commands, so only these names are taken, and nothing is written. The cable lists
+//! the collection twice, one of them dead, so both are heard. The mouse sends only while it is used. None of this
+//! is confirmed on hardware here.
 
 use std::collections::HashSet;
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use super::Driver;
+use regex::Regex;
+
+use super::tabled::HidPort;
+use super::{listen, Driver};
 use crate::{Channel, Hid, LogicalDevice, Profile, Reading, Res};
 
 const VENDOR: u16 = 0x248a;
@@ -39,7 +49,10 @@ pub const RECEIVER: u16 = 0x5b4a;
 pub const CABLE: u16 = 0x5b49;
 const PIXART: u16 = 0x093a;
 const PIXART_8K: u16 = 0x522c;
-const LUNACY: &str = "lunacy another one";
+const PIXART_CABLE: u16 = 0x622c;
+/// JS `PIXART_MICE`: the product names taken on the receiver, and on the cable.
+static ON_8K: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(lunacy another one(?-u:\b)|incott(?-u:\b).*8k wireless mouse$|sc900 ?pro$)").unwrap());
+static ON_PIXART_CABLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^sc900 ?pro$").unwrap());
 const LISTEN_MS: u64 = 2500;
 const HELLO: [u8; 9] = [0x09, 0x81, 0x01, 0, 0, 0, 0, 0, 0];
 /// The error for a frame from the mouse on its cable: it charges, and gives no level there.
@@ -53,11 +66,13 @@ fn channel_of(d: &LogicalDevice) -> Option<&Channel> {
     d.channels.iter().find(|c| c.usage_page == 0xff05 && c.usage == 0x01)
 }
 
-/// JS `/^lunacy another one\b/i` on the product name.
-fn is_lunacy(d: &LogicalDevice) -> bool {
-    let name = d.product.to_ascii_lowercase();
-    let named = name.strip_prefix(LUNACY).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
-    d.vendor_id == PIXART && d.product_id == PIXART_8K && named
+fn is_pixart(d: &LogicalDevice) -> bool {
+    d.vendor_id == PIXART
+        && match d.product_id {
+            PIXART_8K => ON_8K.is_match(&d.product),
+            PIXART_CABLE => ON_PIXART_CABLE.is_match(&d.product),
+            _ => false,
+        }
 }
 
 /// What one input report 9 says.
@@ -78,12 +93,12 @@ pub fn parse_push(f: &[u8], product_id: u16) -> Option<Push> {
     Some(if product_id == CABLE { Push::Charging } else { Push::Level(f[1]) })
 }
 
-/// JS `parseLunacy(f)`: byte 1 the level, with 80 added while it charges.
-pub fn parse_lunacy(f: &[u8]) -> Option<Reading> {
+/// JS `parsePixart(f)`: byte 1 the level, with 80 added while it charges.
+pub fn parse_pixart(f: &[u8]) -> Option<Reading> {
     let &[0x09, state, second, ..] = f else { return None };
     let (level, charging) = (state & 0x7f, state >= 0x80);
-    if !(1..=100).contains(&level) {
-        return None;
+    if !(2..=100).contains(&level) {
+        return None; // 0 and 1: the older layout's charging flag
     }
     if charging && (second >> 4 > 5 || second & 0x0f > 6) {
         return None; // a command's echo is 09 8x too
@@ -98,41 +113,36 @@ fn reading_of(push: Push) -> Res<Reading> {
     }
 }
 
-/// What a read needs from the HID session (a fake in the tests).
-trait Io {
-    fn acquire(&mut self, path: &CStr) -> Res<()>;
-    fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>>;
-    fn send_feature_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()>;
-    fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>>;
-}
-
-impl Io for Hid {
-    fn acquire(&mut self, path: &CStr) -> Res<()> {
-        Hid::acquire(self, path)
+/// A PixArt mouse is only listened to, on each of its FF05 collections.
+fn read_pixart<P: HidPort + ?Sized>(io: &mut P, d: &LogicalDevice) -> Res<Reading> {
+    let channels = d.channels.iter().filter(|c| c.usage_page == 0xff05 && c.usage == 0x01);
+    let mut heard = listen::open(io, channels.map(|c| c.path.as_c_str()))?;
+    if let Some(reading) = listen::queued(io, &mut heard, parse_pixart)? {
+        return Ok(reading);
     }
-    fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>> {
-        Hid::read_queued(self, path)
+    let deadline = Instant::now() + Duration::from_millis(LISTEN_MS);
+    while Instant::now() < deadline {
+        if let Some(reading) = listen::next(io, &mut heard, parse_pixart, 100)? {
+            return Ok(reading);
+        }
     }
-    fn send_feature_report(&mut self, path: &CStr, bytes: &[u8]) -> Res<()> {
-        Hid::send_feature_report(self, path, bytes)
-    }
-    fn read(&mut self, path: &CStr, timeout_ms: i32) -> Res<Vec<u8>> {
-        Hid::read(self, path, timeout_ms)
-    }
+    Err(NOTHING.into())
 }
 
 /// The last valid frame already queued; else 09 81 01 once per collection (a refusal is ignored),
-/// then listen up to 2.5 s. Lunacy's mouse is only listened to.
-fn read_with(io: &mut impl Io, d: &LogicalDevice, greeted: &Mutex<HashSet<CString>>) -> Res<Reading> {
+/// then listen up to 2.5 s.
+fn read_with<P: HidPort + ?Sized>(io: &mut P, d: &LogicalDevice, greeted: &Mutex<HashSet<CString>>) -> Res<Reading> {
     let ch = channel_of(d).ok_or_else(|| "no battery channel".to_string())?;
+    if is_pixart(d) {
+        return read_pixart(io, d);
+    }
     let path = ch.path.as_c_str();
-    let lunacy = is_lunacy(d);
-    let parse = |f: &[u8]| if lunacy { parse_lunacy(f).map(Ok) } else { parse_push(f, d.product_id).map(reading_of) };
+    let parse = |f: &[u8]| parse_push(f, d.product_id).map(reading_of);
     io.acquire(path)?;
     if let Some(reading) = io.read_queued(path)?.iter().rev().find_map(|f| parse(f)) {
         return reading;
     }
-    let first = !lunacy && greeted.lock().map(|mut g| g.insert(ch.path.clone())).unwrap_or(false);
+    let first = greeted.lock().map(|mut g| g.insert(ch.path.clone())).unwrap_or(false);
     if first {
         let _ = io.send_feature_report(path, &HELLO); // the push comes anyway
     }
@@ -154,7 +164,7 @@ impl Driver for CosmicByte {
 
     fn matches(&self, d: &LogicalDevice) -> bool {
         let aether = d.vendor_id == VENDOR && (d.product_id == RECEIVER || d.product_id == CABLE);
-        (aether || is_lunacy(d)) && channel_of(d).is_some()
+        (aether || is_pixart(d)) && channel_of(d).is_some()
     }
 
     fn read_battery(&self, hid: &mut Hid, d: &LogicalDevice, _profile: Option<&Profile>) -> Res<Reading> {
@@ -165,6 +175,7 @@ impl Driver for CosmicByte {
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+    use std::ffi::CStr;
 
     use super::*;
     use crate::device::test_device;
@@ -179,7 +190,7 @@ mod tests {
         reads: usize,
     }
 
-    impl Io for Fake {
+    impl HidPort for Fake {
         fn acquire(&mut self, _path: &CStr) -> Res<()> {
             Ok(())
         }
@@ -193,6 +204,12 @@ mod tests {
         fn read(&mut self, _path: &CStr, _timeout_ms: i32) -> Res<Vec<u8>> {
             self.reads += 1;
             Ok(self.frames.pop_front().unwrap_or_default())
+        }
+        fn write(&mut self, _path: &CStr, _bytes: &[u8]) -> Res<usize> {
+            panic!("nothing is written")
+        }
+        fn get_feature_report(&mut self, _path: &CStr, _report_id: u8, _length: usize) -> Res<Vec<u8>> {
+            panic!("no feature report is read")
         }
     }
 
@@ -263,9 +280,9 @@ mod tests {
         let mut io = Fake { frames: VecDeque::from([vec![], push(39, 0x10)]), ..Fake::default() };
         assert_eq!(read_with(&mut io, &d, &greeted), Ok(Reading::new(39, false)));
         assert!(io.features.is_empty() && greeted.lock().unwrap().is_empty(), "nothing is written to it");
-        assert_eq!(parse_lunacy(&push(0xe1, 0x10)), Some(Reading::new(97, true)), "OpenMouse's charge cycle");
+        assert_eq!(parse_pixart(&push(0xe1, 0x10)), Some(Reading::new(97, true)), "OpenMouse's charge cycle");
         for f in [push(0, 0x10), push(0x80, 0x10), push(101, 0x10), push(0xe5, 0x10), push(0x89, 0xff), vec![0x09], vec![0x05, 39, 0x10]] {
-            assert_eq!(parse_lunacy(&f), None, "{f:02x?}");
+            assert_eq!(parse_pixart(&f), None, "{f:02x?}");
         }
         // Incott, AULA SC900 and others share the id and may use another layout
         for name in ["Incott 8K Receiver", "LB-M9PRO", "", "Lunacy Another Ones"] {
@@ -286,5 +303,55 @@ mod tests {
         let err = read_with(&mut io, &aether(RECEIVER), &greeted).unwrap_err();
         assert_eq!(err, "waiting for the mouse to send its level");
         assert!(crate::diagnostics::is_expected_failure(&err, false));
+    }
+
+    /// Each collection's waiting frames; nothing may be written to them.
+    struct Collections(Vec<Vec<Vec<u8>>>);
+
+    impl HidPort for Collections {
+        fn acquire(&mut self, _path: &CStr) -> Res<()> {
+            Ok(())
+        }
+        fn read(&mut self, _path: &CStr, _timeout_ms: i32) -> Res<Vec<u8>> {
+            Ok(vec![])
+        }
+        fn read_queued(&mut self, path: &CStr) -> Res<Vec<Vec<u8>>> {
+            let i: usize = path.to_str().unwrap()[1..].parse().unwrap();
+            Ok(std::mem::take(&mut self.0[i]))
+        }
+        fn write(&mut self, _path: &CStr, _bytes: &[u8]) -> Res<usize> {
+            panic!("nothing is written")
+        }
+        fn get_feature_report(&mut self, _path: &CStr, _report_id: u8, _length: usize) -> Res<Vec<u8>> {
+            panic!("no feature report is read")
+        }
+        fn send_feature_report(&mut self, _path: &CStr, _bytes: &[u8]) -> Res<()> {
+            panic!("nothing is written")
+        }
+    }
+
+    // test/check-1225 'Incott 8K receiver and AULA SC900 Pro: only by name, only listened to, both FF05 collections heard'
+    #[test]
+    fn incott_8k_receiver_and_aula_sc900_pro_only_by_name_both_collections_heard() {
+        let on = |id, name: &str| test_device(PIXART, id, name, &[(0xff05, 1), (0xff05, 1)]);
+        for (id, name, frame, reading) in [
+            (PIXART_8K, "incott 8K wireless mouse", [0x09, 0x5f, 0x10, 0x04], Reading::new(95, false)),
+            (PIXART_8K, "incott 029 pro 8K wireless mouse", [0x09, 0xe1, 0x10, 0x04], Reading::new(97, true)),
+            (PIXART_8K, "SC900PRO", [0x09, 0x4d, 0x30, 0], Reading::new(77, false)),
+            (PIXART_CABLE, "SC900PRO", [0x09, 0xc8, 0x36, 0], Reading::new(72, true)),
+        ] {
+            let d = on(id, name);
+            assert_eq!(detect(&d).map(|x| x.id()), Some("cosmic-byte"), "{name}");
+            assert_eq!(read_with(&mut Collections(vec![vec![], vec![frame.to_vec()]]), &d, &Mutex::default()), Ok(reading), "{name}");
+            assert!(crate::unconfirmed::IDS.contains(&format!("093a:{id:04x}").as_str()));
+        }
+        assert_eq!(parse_pixart(&[0x09, 0x01, 0x55]), None, "Incott's older layout: charging, then the level");
+        assert_eq!(parse_pixart(&[0x09, 0x81, 0x01]), None, "a command's echo");
+        for (id, name) in [(PIXART_8K, "Wireless Gaming Mouse"), (PIXART_8K, "LB-M9PRO"), (PIXART_CABLE, "incott Esports G23 Pro mouse")] {
+            assert!(detect(&on(id, name)).is_none(), "{name}");
+        }
+        let fam = |p| crate::cable::family_of(PIXART, p, "SC900PRO", Some("cosmic-byte")).unwrap();
+        assert_eq!((fam(PIXART_8K).cable, fam(PIXART_CABLE).cable), (Some(false), Some(true)));
+        assert_eq!(fam(PIXART_8K).key, fam(PIXART_CABLE).key);
     }
 }

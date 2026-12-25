@@ -84,8 +84,11 @@ const VGN_COMPX_PIDS: [u16; 16] = [
 ///   (commitblyat/compx-mouse-tool PROTOCOL.md, on the mouse with firmware 2.00; krisgfx9 caught
 ///   08 04 00 00 00 02 5f 00 0f f4 .. e5 at 95 %, 4084 mV). Not confirmed on hardware here.
 ///   (upgrade-electron ac4b0b5)
-const OTHER_BRANDS: [&str; 19] = [
-    "046a:0330", "046a:0332", "3710:5406", "3710:3414", "3710:3510", "3710:3527", "3710:5504", "3710:7507", "33e4:3854", "3367:1961", "14a5:c009",
+/// - Pwnage Symm 3, dongle 3662:2012 (Pwnage's own web hub 3.5.5: Command.BatteryLevel 4, percent at 6, charging
+///   at 7; krisgfx9 caught 08 04 00 00 00 02 28 00 0E CE .. 43 at 40 %) and cable 3662:2011 (the hub's list). Not
+///   confirmed on hardware here. (upgrade-electron 00ad686)
+const OTHER_BRANDS: [&str; 21] = [
+    "046a:0330", "046a:0332", "3662:2012", "3662:2011", "3710:5406", "3710:3414", "3710:3510", "3710:3527", "3710:5504", "3710:7507", "33e4:3854", "3367:1961", "14a5:c009",
     "14a5:c010", "35bb:d3fb",
     // Corsair SABRE v2 PRO, MG and CF, receivers and cables (Corsair's own web hub; 50 %, 3863 mV on 1b1c:2b2a).
     // (upgrade-electron 45c0635)

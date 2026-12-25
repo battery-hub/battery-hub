@@ -1758,3 +1758,53 @@ fn gamepower_ultima_is_asked_on_its_only_vendor_channel_as_its_own_software_does
     assert!(ask([0x55, 0x6f, 1, 0]).is_err());
     assert!(crate::unconfirmed::IDS.contains(&"0600:036c"));
 }
+
+// ---- test/check-1225.test.js: Pwnage mice (#629), Keychron's 8K mice (upgrade-electron 00ad686) ----
+
+#[test]
+fn pwnage_the_question_goes_to_the_ffff_collection_without_a_usage() {
+    // the channels of #629's scan
+    let scan: [Coll; 4] = [(1, 6, 0), (0xffff, 1, 1), (0xffff, 0, 1), (0xffa0, 1, 1)];
+    let ask = |id: u16, reply: &[u8]| {
+        let d = device(0x3662, id, &scan);
+        let rules = super::table::find(&d).unwrap().channel.as_deref();
+        assert_eq!(tabled::channels_for(&d, rules).iter().map(|c| c.path_str()).collect::<Vec<_>>(), ["30-2"], "not FFFF:0001");
+        assert_eq!(detect(&d).map(|x| x.id()), Some("tabled"));
+        let mut port = Fake::new(|_: &[u8]| vec![pad(&[&[0], reply].concat(), 65)]);
+        let reading = tabled::read_battery(&mut port, &d);
+        assert_eq!(port.sent[0], pad(&[0, 0, 0, 2, 2, 0, 0x83], 65));
+        reading
+    };
+    assert_eq!(ask(0x2006, &[0xa1, 0, 2, 2, 0, 0x83, 0, 0x58]), ok(88, false));
+    assert_eq!(ask(0x2005, &[0xa1, 0, 2, 2, 0, 0x83, 1, 0x49]), ok(73, true));
+    assert!(ask(0x2006, &[0xa0, 0, 2, 2, 0, 0x83, 0, 0]).is_err());
+}
+
+#[test]
+fn pwnage_every_mouse_of_its_hub_is_unconfirmed_and_one_card_with_its_cable() {
+    for (dongle, cable) in [(0x2002, 0x2001), (0x2004, 0x2003), (0x2006, 0x2005), (0x2008, 0x2007), (0x200a, 0x200b), (0x2012, 0x2011)] {
+        let (driver, channel) = if dongle == 0x2012 { ("kysona", (0xff02, 2, 1)) } else { ("tabled", (0xffff, 0, 1)) };
+        for id in [dongle, cable] {
+            assert_eq!(detect(&device(0x3662, id, &[channel])).map(|x| x.id()), Some(driver), "{id:04x}");
+            assert!(asked_about(&format!("3662:{id:04x}")), "{id:04x}");
+        }
+        let (on_dongle, on_cable) = (family(0x3662, dongle, driver), family(0x3662, cable, driver));
+        assert_eq!(on_dongle.key, on_cable.key);
+        assert!(on_dongle.cable != Some(true) && on_cable.cable == Some(true), "{cable:04x}");
+    }
+    let symm = [0x08, 0x04, 0, 0, 0, 0x02, 0x28, 0, 0x0e, 0xce, 0, 0, 0, 0, 0, 0, 0x43];
+    assert_eq!(kysona::parse_frame(&symm, false).map(|r| (r.capacity, r.charging)), Some((40, Some(false))), "the captured answer");
+}
+
+#[test]
+fn keychrons_8k_question_also_goes_to_the_other_mice_its_launcher_asks_that_way() {
+    for (vendor, id) in [(0x3434, 0xd06e), (0x3434, 0xd091), (0x362d, 0xd034), (0x362d, 0xd050), (0x362d, 0xd046)] {
+        let answer = |q: &[u8]| {
+            assert_eq!(q[..2], [0xb3, 0x06]);
+            vec![with(&[(0, 0xb4), (1, 6), (20, 0x80 | 64)])]
+        };
+        assert_eq!(read_on(vendor, id, &[(1, 2, 0), (0xffc1, 1, 1)], &[], answer), ok(64, true));
+        assert!(asked_about(&format!("{vendor:04x}:{id:04x}")));
+    }
+    assert!(detect(&device(0x3434, 0xd06e, &[(1, 2, 0)])).is_none());
+}

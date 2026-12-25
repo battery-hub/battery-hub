@@ -256,6 +256,38 @@ fn g_wolves_new(name: &str, product_id: u16, wired: bool, family: Option<&str>) 
     }
 }
 
+/// Pwnage mice (issue #629: Trinity CF on its dongle 3662:2006). Pwnage's own web hub
+/// (pwnage.com/pages/drivers-hub, hub-3.5.5.min.js, read 2026-12-25) lists each mouse's cable and dongle id and
+/// reads all five with one question: feature report 0 of 64 bytes, answered A1 with bytes 4 and 5 repeated; A0 =
+/// busy or no mouse, asked again. The bytes are the G-Wolves ones: renanleonel (windows-taskbar-battery
+/// pwnage.rs) caught A1 00 02 02 00 83 00 58 on 2006 while the hub showed 88 %, .. 01 49 on the cable 2005 (73 %,
+/// charging) and A0 with the mouse off. It is the 0xFFFF collection without a usage, not 0xFFFF/0x0001. The
+/// Symm 3 is a CompX mouse (kysona.rs). Not confirmed here. (upgrade-electron 00ad686)
+const PWNAGE: [(&str, u16, u16); 5] = [
+    ("StormBreaker V2", 0x2002, 0x2001),
+    ("StormBreaker Max CF", 0x2004, 0x2003),
+    ("Trinity CF", 0x2006, 0x2005),
+    ("StormBreaker V3", 0x2008, 0x2007),
+    ("Vanta", 0x200a, 0x200b),
+];
+
+/// [`PWNAGE`]: each mouse on its dongle, then on its cable.
+fn pwnage() -> impl Iterator<Item = Entry> {
+    PWNAGE.into_iter().flat_map(|(model, dongle, cable)| {
+        [(dongle, false), (cable, true)].map(|(id, wired)| {
+            let family = format!("Pwnage {model}");
+            let name = if wired { format!("{family} (cable)") } else { family.clone() };
+            Entry {
+                family: Some(family),
+                wired,
+                channel: Some(vec![Rule::page(0xffff).no_usage(), Rule::page(0xffff).usage(0)]),
+                steps: vec![g_wolves_new_step()],
+                ..Entry::new(&name, "mouse", 0x3662, &[id])
+            }
+        })
+    })
+}
+
 pub(super) fn entries() -> Vec<Entry> {
     let mut v = vec![
         // Plantronics / Poly BT600 dongle with a Voyager headset (HeadsetControl plantronics_bt600.hpp,
@@ -875,6 +907,7 @@ pub(super) fn entries() -> Vec<Entry> {
         g_wolves_new("G-Wolves mouse (8K receiver)", 0x3817, false, Some("G-Wolves HTM Plus")),
         g_wolves_new("G-Wolves HTM Plus (cable)", 0x3808, true, Some("G-Wolves HTM Plus")),
     ]);
+    v.extend(pwnage());
     // ...YXT_MICE.flatMap(...)
     v.extend(yxt_mice());
     v.extend(vec![
