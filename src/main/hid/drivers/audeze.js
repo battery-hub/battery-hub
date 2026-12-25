@@ -13,7 +13,10 @@ const { pad } = require('./exchange');
 // Maxwell and Maxwell 2, PC and Xbox; 4b1e is the Xbox Maxwell on USB-C and 4ba9 the Maxwell 2 ANC
 // dongle (HeadsetControl PRs #642, #644, both checked on hardware). Skullcandy's PLYR (34f0:3210) and
 // Crusher PLYR 720 (34f0:5310) speak the same Airoha RACE framing (HaloBattery skullcandy.py, capture
-// of 70 % = Skull-HQ; patalbansishashank/Headroom on the author's PLYR 720). The Turtle Beach Stealth 500P
+// of 70 % = Skull-HQ; patalbansishashank/Headroom on the author's PLYR 720). Skullcandy's own Skull-HQ 3.3.1 (read
+// 2026-12-25, issue #603) handles all its dongles with one Airoha library: 5310 (Crusher PS), 5320 (Crusher Xbox, the
+// 720X), 3210 and 3311 (PLYR), 3221 (SLYR Xbox) and 3223 (SLYR PS). It opens the 0xFF13 collection, asks 0x0CD6 and
+// takes the level after the status and the role byte, as here; 5320, 3311, 3221 and 3223 are not confirmed. The Turtle Beach Stealth 500P
 // dongle (10f5:2280, issue #510) too: GhouI's tb-battery reader sends these bytes on its FF13 collection and reads
 // 05 5D 05 00 D6 0C 00 00 <percent> back from input report 7; the reporter's scan has that collection and caught
 // nothing, as a pulled reply would. Swarm II itself wasn't read; its owner confirmed the level on 2.1.1.
@@ -32,7 +35,7 @@ const PRODUCTS = new Map([
   // Alienware Pro Wireless Headset a529: the same question, 58 % on hardware in two projects (xeno-control, maxwin).
   // AW920H a515: its own question, below.
   [0x413c, new Set([0xa529, 0xa515])],
-  [0x34f0, new Set([0x3210, 0x5310])],
+  [0x34f0, new Set([0x3210, 0x5310, 0x5320, 0x3311, 0x3221, 0x3223])],
   [0x10f5, new Set([0x2280, 0x223c, 0x2232, 0x2275, 0x224c, 0x225a, 0x2238, 0x2242])],
 ]);
 // Turtle Beach headsets that Swarm II asks through a CoAP tunnel: a RACE message 99 02 carrying "GET /GSI", answered by

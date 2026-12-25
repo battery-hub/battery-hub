@@ -96,6 +96,21 @@ test("Keychron's 8K question also goes to the other mice its Launcher asks that 
   assert.equal(detectDriver(device(0x3434, 0xd06e, '', [{ usagePage: 1, usage: 2 }])), null);
 });
 
+test('Skullcandy (#603): every dongle of Skull-HQ is asked the same way, on 0xFF13 first', () => {
+  const audeze = require('../src/main/hid/drivers/audeze');
+  for (const id of [0x5320, 0x3311, 0x3221, 0x3223]) {
+    // the channels of #603's scan
+    const d = device(0x34f0, id, 'CRUSHER PLYR 720X Dongle Chat', [{ usagePage: 0x0c, usage: 1 }, { usagePage: 0xff13, usage: 1 }, { usagePage: 0x0b, usage: 5 }]);
+    assert.equal(detectDriver(d).id, 'audeze');
+    assert.equal(audeze.candidates(d)[0].usagePage, 0xff13);
+    assert.ok(isUnconfirmed(`${0x34f0}:${id}:`));
+  }
+  assert.equal(detectDriver(device(0x34f0, 0x5210, '', [{ usagePage: 0xff13, usage: 1 }])), null, 'the headset itself, on its cable');
+  // Skull-HQ's GetBatteryInfoCmd: 0x0CD6, then status 0, the role it asked for and the level
+  assert.deepEqual(audeze.buildRequest().slice(0, 10), [0x06, 7, 0x80, 0x05, 0x5a, 3, 0, 0xd6, 0x0c, 0]);
+  assert.deepEqual(audeze.parseReports([[0x07, 9, 0x80, 0x05, 0x5d, 5, 0, 0xd6, 0x0c, 0, 0, 89]]), { capacity: 89, charging: null });
+});
+
 test('Incott 8K receiver and AULA SC900 Pro: only by name, only listened to, both FF05 collections heard', async () => {
   const FF05 = { usagePage: 0xff05, usage: 1 };
   for (const [id, name, frame, reading] of [
