@@ -1485,10 +1485,10 @@ static YXT_SEQ: AtomicU32 = AtomicU32::new(0);
 /// table.js `yxtRequest`: YXT mice (vendor b6a4), as YXT's own web driver reads them
 /// (device.yxt-tech.com, ReadConnStaBatLev, read 2026-12-22; issue #593): feature report 6, 41 bytes
 /// with the id, on FF01/0001. Byte 3 = 81 (read CONNSTA_BATLEV), 4 a sequence number (1-255), 8 = 3
-/// (bytes wanted). (upgrade-electron ac4b0b5)
-pub fn yxt_request() -> Vec<u8> {
+/// (bytes wanted). Byte 2 is `selector`: 0 for YXT's own mice. (upgrade-electron ac4b0b5)
+pub fn yxt_request(selector: u8) -> Vec<u8> {
     let seq = (YXT_SEQ.fetch_add(1, Ordering::Relaxed) % 255 + 1) as u8;
-    pad(&[0x06, 0x00, 0x00, 0x81, seq, 0x00, 0x00, 0x00, 0x03], 41)
+    pad(&[0x06, 0x00, selector, 0x81, seq, 0x00, 0x00, 0x00, 0x03], 41)
 }
 
 /// table.js `yxtBattery`: 81 at 3, 0 at 5, 8 not 0, then 9 = the mouse is linked, 10 = level with bit 7
@@ -1511,13 +1511,30 @@ pub fn yxt_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Par
 /// table.js `YXT_STEPS`.
 pub fn yxt_steps() -> Vec<Step> {
     vec![Step {
-        request: Request::Dynamic(Box::new(|_| yxt_request())),
+        request: Request::Dynamic(Box::new(|_| yxt_request(0x00))),
         via: Via::Feature,
         report_id: 0x06,
         length: 41,
         wait_ms: Some(120),
         tries: Some(5),
         parse: Box::new(yxt_battery),
+        ..Step::default()
+    }]
+}
+
+/// table.js `CY_STEPS`: the CY receiver b832:0011 (issue #640) answers the same question with 10 at byte 2:
+/// an owner's USB capture of FURYCUBE's own app on a G11 (krisgfx9/Wireless-Device-Battery-Monitor issue
+/// #4588, gamebooster.cpp) has 06 00 10 81 01 00 00 00 03 -> 06 00 10 81 01 00 00 00 03 01 1F 08 (linked,
+/// 31 %), read about 310 ms later. (upgrade-electron b1dd8c9)
+pub fn cy_steps() -> Vec<Step> {
+    vec![Step {
+        request: Request::Dynamic(Box::new(|_| yxt_request(0x10))),
+        via: Via::Feature,
+        report_id: 0x06,
+        length: 41,
+        wait_ms: Some(310),
+        tries: Some(3),
+        parse: Box::new(|f, product_id, reading| if f.get(2) == Some(&0x10) { yxt_battery(f, product_id, reading) } else { None }),
         ..Step::default()
     }]
 }

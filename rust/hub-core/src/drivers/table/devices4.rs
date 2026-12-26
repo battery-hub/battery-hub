@@ -929,6 +929,13 @@ pub(super) fn entries() -> Vec<Entry> {
     // ...YXT_MICE.flatMap(...)
     v.extend(yxt_mice());
     v.extend(vec![
+        // Not confirmed on hardware; the mouse of #640 isn't named, so other mice may use this receiver too.
+        // (upgrade-electron b1dd8c9)
+        Entry {
+            channel: Some(vec![Rule::page(0xff01).usage(0x01)]),
+            steps: cy_steps(),
+            ..Entry::new("FURYCUBE G11 (CY receiver)", "mouse", 0xb832, &[0x0011])
+        },
         // Delux M800 Pro / Kmart wireless mouse receiver and cable (fuyue521 misc_mice.cpp; OpenMouse's
         // kmart, confirmed on 5b2f): feature report 0C 01 20 00 <sequence> (the sequence must change),
         // level at 18, state at 19 (1 charging, 2 full). fuyue521 PollDeluxM800 checks the 0x20 echo.

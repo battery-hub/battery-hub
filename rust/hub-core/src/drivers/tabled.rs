@@ -690,6 +690,33 @@ mod tests {
         assert!(table::find(&crate::device::test_device(0xb6a4, 0x4101, "", &[(0xff01, 1)])).is_none());
     }
 
+    // test/check-1226.test.js 'the CY receiver b832:0011 (FURYCUBE G11): YXT's question with 10 at byte 2 (#640)'
+    #[test]
+    fn the_cy_receiver_b832_0011_is_asked_yxts_question_with_10_at_byte_2_640() {
+        let d = device(0xb832, 0x0011, "Wireless Receiver", &[(0xff00, 1, 0, "a"), (0xff01, 1, 0, "b")]);
+        let entry = table::find(&d).expect("the CY receiver's entry");
+        assert_eq!(paths(&channels_for(&d, entry.channel.as_deref())), ["b"]);
+        let reply = |link: u8, level: u8, two: u8| pad(&[0x06, 0, two, 0x81, 1, 0, 0, 0, 3, link, level, 0x08], 41);
+        let read = |answer: Vec<u8>| {
+            let mut dev = Fake { features: VecDeque::from([answer]), ..Default::default() };
+            let reading = read_battery(&mut dev, &d);
+            (reading.map(|r| (r.capacity, r.charging)), dev)
+        };
+        let (reading, dev) = read(reply(1, 0x1f, 0x10));
+        assert_eq!(reading, Ok((31, Some(false))), "the captured answer");
+        let question = dev.features_sent[0].clone();
+        assert_eq!((question.len(), &question[..4], &question[5..9]), (41, &[6, 0, 0x10, 0x81][..], &[0, 0, 0, 3][..]));
+        assert_eq!(read(reply(1, 0x9f, 0x10)).0, Ok((31, Some(true))));
+        assert_eq!(read(reply(0, 0x1f, 0x10)).0, Err("mouse is off".to_string()));
+        // another selector's answer, our own question read back, and asleep: an empty report
+        let parse = |f: &[u8]| (entry.steps[0].parse)(f, 0x0011, &Partial::default());
+        assert_eq!(parse(&reply(1, 0x1f, 0x00)), None);
+        assert_eq!(parse(&question), None);
+        assert_eq!(parse(&pad(&[0x06], 41)), None);
+        assert!(crate::unconfirmed::IDS.contains(&"b832:0011"));
+        // YXT's own mice are still asked with 00 there: fantech_wg9rd_is_asked_as_yxts_own_web_driver_asks_it_593
+    }
+
     /// test/check-1226.test.js's receiver 25a7:2420: what it gives back for FD and for FB (none: all zeros).
     fn read_2420(fd: &[u8], fb: &[u8]) -> (Res<(u8, Option<bool>)>, Vec<u8>) {
         struct Receiver<'a> {
