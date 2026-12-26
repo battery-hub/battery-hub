@@ -112,16 +112,26 @@ fn akko_mode(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     (g.len() >= 2 && g[0] == 0xaa && g[1] == 0x55).then(Part::empty)
 }
 
-/// table.js `akkoBattery`: <1 = can read> <level> <0 = online>; no charging flag.
+/// table.js `akkoBattery`: <1 = can read> <level> <0 = online> <can write>; no charging flag.
 fn akko_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
     let g = akko_data(f);
-    if g.len() < 3 || g[0] != 1 {
+    if g.len() < 4 || g[0] > 1 || !(1..=100).contains(&g[1]) || g[2] > 1 || g[3] > 1 {
         return None;
     }
-    if g[2] != 0 {
+    Some(if g[0] == 1 && g[2] == 0 { Part::new(g[1], false) } else { OFFLINE })
+}
+
+/// table.js `royalaxeBattery`: ROYALAXE's answer to the same FB: 01 <level> <charging> 01 00 01, or
+/// 00 <last level> 00 00 00 00 when it's off. (upgrade-electron 198ee81)
+fn royalaxe_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+    let g = akko_data(f);
+    if g.len() < 6 || !(1..=100).contains(&g[1]) || g[2] > 1 {
+        return None;
+    }
+    if g[0] == 0 {
         return Some(OFFLINE);
     }
-    (1..=100).contains(&g[1]).then(|| Part::new(g[1], false))
+    (g[0] == 1 && g[3..6] == [1, 0, 1]).then(|| Part::new(g[1], g[2] == 1))
 }
 
 /// table.js `atkEvisionReply`: ATK HUB's EVISION_V2 keyboard replies (the YOGO 75 PRO entry): AA,
@@ -451,13 +461,21 @@ pub(super) fn entries() -> Vec<Entry> {
         // (web.akkogear.com, read 2026-12-10: filter {type "DeviceYZW", 9639/9248, usage page 1, usage 6}, class
         // ZF, feature report 0, 64 bytes). It sends FD and reads back AA 55 (a keyboard is on 2.4G), then every
         // 2 s sends FB and reads back <1 = can read> <level> <0 = online> <can write>. It has no charging flag,
-        // and while the keyboard is away it keeps the last level. Not confirmed on hardware.
+        // and while the keyboard is away it keeps the last level: krisgfx9 (Wireless-Device-Battery-Monitor,
+        // docs/akko_keyboard_receiver.md) measured 01 3A 00 01 awake, 01 3D 01 01 idle and 00 3D 01 00 asleep.
+        // ROYALAXE keyboards come with the same receiver (R108 / Y97, issue #642: no answer with FD first). An
+        // R87's owner recorded it with FB alone (s0ng1v/Octans issue #142): 01 5A 00 01 00 01 = 90 %,
+        // 01 5F 01 01 00 01 = 95 % on the charger, 00 55 00 00 00 00 switched off, so FB is asked by itself when
+        // FD gets no AA 55. Not confirmed on hardware here. (upgrade-electron 198ee81)
         Entry {
             channel: Some(vec![Rule::page(0x0001).usage(0x06)]),
             steps: vec![
                 Step::feature(0x00, 65, akko_mode).with_request(pad(&[0x00, 0xfd], 65)).with_wait(20).with_tries(4),
                 Step::feature(0x00, 65, akko_battery).with_request(pad(&[0x00, 0xfb], 65)).with_wait(20).with_tries(4),
             ],
+            fallback_steps: Some(vec![
+                Step::feature(0x00, 65, royalaxe_battery).with_request(pad(&[0x00, 0xfb], 65)).with_wait(20).with_tries(4),
+            ]),
             ..Entry::new("Akko 2.4G receiver", "keyboard", 0x25a7, &[0x2420])
         },
         // ATK YOGO 75 PRO keyboard on its 2.4G dongle 373B:11FF (issue #444), as ATK's own ATK HUB reads it
@@ -1872,7 +1890,8 @@ mod tests {
         assert_eq!((level.parse)(&framed(&[0x01, 57, 0x00, 0x01]), 0x2420, &p), Some(Part::new(57, false)));
         assert_eq!((level.parse)(&[0x01, 57, 0x00, 0x01], 0x2420, &p), Some(Part::new(57, false)));
         assert_eq!((level.parse)(&framed(&[0x01, 57, 0x01]), 0x2420, &p), Some(OFFLINE));
-        assert_eq!((level.parse)(&framed(&[0x00, 57, 0x00]), 0x2420, &p), None);
+        assert_eq!((level.parse)(&framed(&[0x00, 57, 0x00]), 0x2420, &p), Some(OFFLINE), "the receiver only keeps the last level");
+        assert_eq!((level.parse)(&framed(&[0x00, 0, 0x00]), 0x2420, &p), None);
         assert_eq!((level.parse)(&framed(&[0x01, 0, 0x00]), 0x2420, &p), None, "0 is no level");
         assert_eq!((level.parse)(&framed(&[0x01, 101, 0x00]), 0x2420, &p), None);
         assert_eq!((level.parse)(&framed(&[0x01, 100, 0x00]), 0x2420, &p), Some(Part::new(100, false)));

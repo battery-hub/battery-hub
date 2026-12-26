@@ -690,6 +690,67 @@ mod tests {
         assert!(table::find(&crate::device::test_device(0xb6a4, 0x4101, "", &[(0xff01, 1)])).is_none());
     }
 
+    /// test/check-1226.test.js's receiver 25a7:2420: what it gives back for FD and for FB (none: all zeros).
+    fn read_2420(fd: &[u8], fb: &[u8]) -> (Res<(u8, Option<bool>)>, Vec<u8>) {
+        struct Receiver<'a> {
+            fd: &'a [u8],
+            fb: &'a [u8],
+            asked: Vec<u8>,
+        }
+        impl HidPort for Receiver<'_> {
+            fn acquire(&mut self, _: &CStr) -> Res<()> {
+                Ok(())
+            }
+            fn read(&mut self, _: &CStr, _: i32) -> Res<Vec<u8>> {
+                Ok(Vec::new())
+            }
+            fn read_queued(&mut self, _: &CStr) -> Res<Vec<Vec<u8>>> {
+                Ok(Vec::new())
+            }
+            fn write(&mut self, _: &CStr, bytes: &[u8]) -> Res<usize> {
+                Ok(bytes.len())
+            }
+            fn get_feature_report(&mut self, _: &CStr, _: u8, _: usize) -> Res<Vec<u8>> {
+                let answer = if self.asked.last() == Some(&0xfd) { self.fd } else { self.fb };
+                Ok(pad(&[&[0], answer].concat(), 65))
+            }
+            fn send_feature_report(&mut self, _: &CStr, bytes: &[u8]) -> Res<()> {
+                self.asked.push(bytes[1]);
+                Ok(())
+            }
+        }
+        let d = device(0x25a7, 0x2420, "2.4G Wireless Device", &[(1, 6, 0, "akko-1226")]);
+        let mut port = Receiver { fd, fb, asked: Vec::new() };
+        let reading = read_battery(&mut port, &d).map(|r| (r.capacity, r.charging));
+        (reading, port.asked)
+    }
+
+    // test/check-1226.test.js 'ROYALAXE on 25a7:2420: FB alone when FD gets no answer, with the frames an R87 gave (#642)'
+    #[test]
+    fn royalaxe_on_25a7_2420_fb_alone_when_fd_gets_no_answer_642() {
+        let (awake, asked) = read_2420(&[], &[0x01, 0x5a, 0x00, 0x01, 0x00, 0x01]);
+        assert_eq!(awake, Ok((90, Some(false))));
+        assert_eq!((asked.first(), asked.last()), (Some(&0xfd), Some(&0xfb)));
+        assert_eq!(read_2420(&[], &[0x01, 0x5f, 0x01, 0x01, 0x00, 0x01]).0, Ok((95, Some(true))));
+        assert_eq!(read_2420(&[], &[0x00, 0x55, 0x00, 0x00, 0x00, 0x00]).0, Err("keyboard is off".into()));
+        for silent in [&[][..], &[0x01, 0x5a, 0x00, 0x01, 0x00, 0x00]] {
+            // all zeros is no answer, not 0 %; and another firmware's tail
+            let err = read_2420(&[], silent).0.unwrap_err();
+            assert!(err.contains("not answering"), "{err}");
+        }
+    }
+
+    // test/check-1226.test.js 'Akko on 25a7:2420: a resting keyboard is off or asleep, not "not answering" (measured frames)'
+    #[test]
+    fn akko_on_25a7_2420_a_resting_keyboard_is_off_not_silent() {
+        let akko = [0xaa, 0x55, 0x01];
+        assert_eq!(read_2420(&akko, &[0x01, 0x3a, 0x00, 0x01]).0, Ok((58, Some(false))));
+        assert_eq!(read_2420(&akko, &[0x01, 0x3d, 0x01, 0x01]).0, Err("keyboard is off".into()));
+        assert_eq!(read_2420(&akko, &[0x00, 0x3d, 0x01, 0x00]).0, Err("keyboard is off".into()));
+        let err = read_2420(&akko, &[0xfb]).0.unwrap_err(); // our own question handed back
+        assert!(err.contains("not answering"), "{err}");
+    }
+
     #[test]
     fn a_fixed_request_is_sent_again_as_it_was() {
         let mut dev = Fake { features: VecDeque::from([vec![0x05, 0x90, 0x11, 40]]), feature_length_only: Some(8), ..Default::default() };

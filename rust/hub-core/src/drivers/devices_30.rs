@@ -293,6 +293,15 @@ fn logitech_g325_the_battery_index_is_looked_up() {
 #[test]
 fn astro_a50_x_reads_like_the_a50_gen_5() {
     assert_eq!(read(0x046d, 0x0b0b, (0xff32, 0x74, -1), |_| vec![frame("02 0c 06 00 06 0c 5f 00 01")]), ok(95, true));
+    // the frame its owner's scan caught reads as the 80 % they saw (#643; upgrade-electron 198ee81)
+    assert_eq!(read(0x046d, 0x0b0b, (0xff32, 0x74, -1), |_| vec![frame("02 0c 06 00 06 00 50 50 00")]), ok(80, false));
+}
+
+// test/check-1226 (#633): confirmed by an owner, the others aren't
+#[test]
+fn hs6209_receiver_1ea7_0066_is_confirmed() {
+    assert!(!asked_about("1ea7:0066"));
+    assert!(asked_about("1ea7:0064") && asked_about("1ea7:0067"));
 }
 
 #[test]
