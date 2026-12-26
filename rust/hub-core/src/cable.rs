@@ -51,11 +51,9 @@ fn explicit(id: &str) -> Option<Family> {
         // CHERRY XTRFY 1K mouse receiver and the M64 Wireless on its cable (kysona.js)
         "046a:0330" => fam("family:CHERRY XTRFY mice", Some(false), false),
         "046a:0332" => fam("family:CHERRY XTRFY mice", Some(true), false),
-        // Pwnage Symm 3 (kysona.js), AULA SC900 Pro (cosmic-byte.js) (upgrade-electron 00ad686)
+        // Pwnage Symm 3 (kysona.js) (upgrade-electron 00ad686)
         "3662:2012" => fam("family:Pwnage Symm 3", Some(false), false),
         "3662:2011" => fam("family:Pwnage Symm 3", Some(true), false),
-        "093a:522c" => fam("family:PixArt 8K mice", Some(false), false),
-        "093a:622c" => fam("family:PixArt 8K mice", Some(true), false),
         // ATK N9 PRO and N9 Ultra (atk-serial.js): dongle, cable
         "373b:11cb" => fam("family:ATK N9 PRO", Some(false), false),
         "373b:11ca" => fam("family:ATK N9 PRO", Some(true), false),
@@ -145,6 +143,8 @@ const SAME_DRIVER_ON_CABLE: [&str; 16] = [
 /// "viper ultimate wired" and "viper ultimate wireless" are one mouse.
 static RAZER_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" (wired|wireless|receiver)( alt)?$").unwrap());
 
+static SC900_PRO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^sc900 ?pro$").unwrap());
+
 fn razer_family(product_id: u16) -> Option<Family> {
     let (_, _, row_name) = razer_devices::RAZER_DEVICES.iter().find(|(pid, _, _)| *pid == product_id)?;
     // OpenRazer calls 00e8 "naga v3 pro hyperspeed"
@@ -158,6 +158,11 @@ pub fn family_of(vendor_id: u16, product_id: u16, product: &str, driver_id: Opti
     let hex = format!("{vendor_id:04x}:{product_id:04x}");
     if let Some(f) = explicit(&hex) {
         return Some(f);
+    }
+    // PixArt's receiver 093a:522c and cable 622c belong to mice of several makers: only the AULA SC900 Pro is
+    // known on both (cosmic_byte.rs), and only its name pairs them. (upgrade-electron 4fd998d)
+    if vendor_id == 0x093a && matches!(product_id, 0x522c | 0x622c) {
+        return SC900_PRO.is_match(product).then(|| fam("family:AULA SC900 Pro", Some(product_id == 0x622c), false));
     }
     // A Glorious id the model list doesn't know falls through to the same-driver rule below.
     if driver_id == Some("sinowealth") && vendor_id == sinowealth::GLORIOUS {
@@ -243,13 +248,15 @@ pub fn cable_members<'a>(card: &Card, cards: &[Card], live: &'a [(LogicalDevice,
 }
 
 /// cable.js `belongsToCard(device, driverId, cards)`: a connected id that belongs to a card as its
-/// cable identity (or comes with its receiver), so Add device can leave it out.
+/// cable identity (or comes with its receiver), so Add device can leave it out. A card that is itself a
+/// cable id takes no other cable: that is a second device. (upgrade-electron 4fd998d)
 pub fn belongs_to_card(vendor_id: u16, product_id: u16, product: &str, driver_id: Option<&str>, cards: &[Card]) -> bool {
     let Some(family) = family_of(vendor_id, product_id, product, driver_id) else { return false };
     if family.many_models || (family.cable != Some(true) && !family.companion) {
         return false;
     }
-    cards.iter().filter(|c| !c.hidden && family_of_card(c).is_some_and(|f| f.key == family.key)).count() == 1
+    let same: Vec<Family> = cards.iter().filter(|c| !c.hidden).filter_map(family_of_card).filter(|f| f.key == family.key).collect();
+    matches!(&same[..], [only] if family.companion || only.cable != Some(true))
 }
 
 #[cfg(test)]
@@ -297,6 +304,7 @@ mod tests {
             .filter(|e| e.wired)
             .filter(|e| !all.iter().any(|o| !o.wired && key(o) == key(e)))
             .filter(|e| key(e) != darmoshark && key(e) != omni && key(e) != kd300 && key(e) != f68)
+            .filter(|e| !["Lemokey 8K mouse", "SKN 8K mouse"].contains(&e.name.as_str())) // which receiver is theirs isn't known: joined to none
             .map(|e| e.name.as_str())
             .collect();
         assert_eq!(lonely, Vec::<&str>::new());
@@ -315,6 +323,45 @@ mod tests {
         assert!(belongs_to_card(0x3837, 0x6008, "V9 Turbo", None, std::slice::from_ref(&card)));
         let two = vec![card.clone(), { let mut c = card.clone(); c.id = "14391:24586:x".into(); c }];
         assert!(cable_members(&card, &two, &live).is_empty());
+    }
+
+    fn card_of(vendor_id: u16, product_id: u16, product: &str, driver_id: &str) -> Card {
+        let mut c = Card::new(&format!("{vendor_id}:{product_id}:"));
+        c.driver_id = Some(driver_id.into());
+        c.product = Some(product.into());
+        c
+    }
+
+    // test/check-1226.test.js 'pairing: mice of different makers on PixArt's shared ids are never one card'
+    #[test]
+    fn mice_of_different_makers_on_pixarts_shared_ids_are_never_one_card() {
+        let on_cable = |product: &str| (crate::device::test_device(0x093a, 0x622c, product, &[]), Some("cosmic-byte"));
+        let live = [on_cable("SC900PRO"), on_cable("LB-M9PRO")];
+        let members = |card: &Card| cable_members(card, std::slice::from_ref(card), &live).iter().map(|m| m.device.product.clone()).collect::<Vec<_>>();
+        let belongs = |card: &Card| belongs_to_card(0x093a, 0x622c, "SC900PRO", Some("cosmic-byte"), std::slice::from_ref(card));
+        for other in ["Lunacy Another One", "incott 8K wireless mouse"] {
+            let mine = card_of(0x093a, 0x522c, other, "cosmic-byte");
+            assert!(members(&mine).is_empty() && !belongs(&mine), "{other}");
+        }
+        let mine = card_of(0x093a, 0x522c, "SC900PRO", "cosmic-byte");
+        assert_eq!(members(&mine), ["SC900PRO"]);
+        assert!(belongs(&mine));
+    }
+
+    // test/check-1226.test.js 'pairing: Keychron and Lemokey 8K mice on their cable never take each other's level'
+    #[test]
+    fn keychron_and_lemokey_8k_mice_on_their_cable_never_take_each_others_level() {
+        let pair = |vendor: u16, card_id: u16, live_id: u16| {
+            let mine = [card_of(vendor, card_id, "", "tabled")];
+            let live = [(crate::device::test_device(vendor, live_id, "", &[]), Some("tabled"))];
+            let members: Vec<u16> = cable_members(&mine[0], &mine, &live).iter().map(|m| m.device.product_id).collect();
+            (members, belongs_to_card(vendor, live_id, "", Some("tabled"), &mine))
+        };
+        for (vendor, a, b) in [(0x3434, 0xd06e, 0xd091), (0x362d, 0xd034, 0xd050), (0x362d, 0xd046, 0xd047)] {
+            assert_eq!(pair(vendor, a, b), (vec![], false), "the second mouse can still be added");
+        }
+        // Keychron's own receiver: its mouse on the cable is read there, as an M6 already was
+        assert_eq!(pair(0x3434, 0xd028, 0xd06e), (vec![0xd06e], true));
     }
 
     // test/cable.test.js 'Attack Shark G3 Pro cable 1d57:212c pairs with the Xenta receiver 1d57:fa60'

@@ -274,7 +274,8 @@ const ULTRA_LINK: &[(u16, &str, &[u16])] = &[
     // "8k" question for every mouse with 0xFFC1/0x0001 unless its own data (static/device/<id>/json/v3.json)
     // names another protocol; these have none. G3, G5, M5 SE, M6 SE, M7, M8, M3 V2, LM7 and the HE mice; Lemokey
     // G2, G4, LM7; SKN's YingLongL and ZHUQUE, JamesDonkey RSR7 Ultra+ (d047). Not confirmed on hardware.
-    // (upgrade-electron 00ad686)
+    // These are the mice on their cable, so one is never taken for another's; Keychron's join the card of
+    // Keychron's receiver, 362d's pairing isn't known. (upgrade-electron 00ad686, 4fd998d)
     (
         0x3434,
         "Keychron 8K mouse",
@@ -320,7 +321,10 @@ pub(super) fn keychron_mouse() -> Step {
 
 /// One entry of [`ULTRA_LINK`].
 fn ultra_link(vendor_id: u16, name: &str, product_ids: &[u16]) -> Entry {
+    let on_cable = name.ends_with(" 8K mouse");
     Entry {
+        wired: on_cable,
+        family: (on_cable && vendor_id == 0x3434).then(|| "Keychron Ultra-Link 8K".to_string()),
         // the JD Jingzao JZM5 behind d107 answers on 008C (JZM5-Battery, measured; issue #342)
         channel: Some(if product_ids.contains(&0xd107) {
             vec![Rule::page(0xffc1).usage(0x01), Rule::page(0x008c).usage(0x01)]
