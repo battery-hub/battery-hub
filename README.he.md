@@ -9,6 +9,7 @@
   <a href="README.he.md"><img src=".github/readme/lang-he-active.svg" height="34" alt="עברית" /></a>
   <a href="README.pt.md"><img src=".github/readme/lang-pt.svg" height="34" alt="Português" /></a>
   <a href="README.ru.md"><img src=".github/readme/lang-ru.svg" height="34" alt="Русский" /></a>
+  <a href="README.id.md"><img src=".github/readme/lang-id.svg" height="34" alt="Indonesia" /></a>
 </p>
 
 <p>
@@ -46,7 +47,7 @@
 - ‏**התראות על סוללה חלשה**: התראה של Windows ברמה שתבחרו, לכל המכשירים או לכל מכשיר בנפרד.
 - ‏**יודע כשמכשיר כבוי**: מציג *במנוחה או כבוי* במקום קריאה ישנה.
 - ‏**הגדרה למכשירים לא מוכרים**: סריקה של 30 שניות מוצאת את רמת הסוללה של מכשירים שלא מזוהים אוטומטית.
-- ‏**שש שפות**: English, Español, 简体中文, עברית, Português ו-Русский.
+- ‏**שבע שפות**: English, Español, 简体中文, עברית, Português, Русский ו-Bahasa Indonesia.
 - ‏**נבנה עבור Windows 11**: ערכות נושא בהירה וכהה, חלונית במגש, אפשרות להפחתת אנימציות ועדכונים אוטומטיים.
 
 ## ‏התקנה
