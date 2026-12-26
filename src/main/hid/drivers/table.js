@@ -979,9 +979,9 @@ function deluxRequest() {
 // mouse is linked, 10 = level with bit 7 for charging, 11 = the chip. MarcoVilera/peripheral-battery reads the
 // WG9RD the same way; wushuai0802/myfinder-device-battery checked 40c1 on hardware (75 %).
 let yxtSeq = 0;
-function yxtRequest() {
+function yxtRequest(selector = 0x00) {
   yxtSeq = (yxtSeq % 255) + 1;
-  return pad([0x06, 0x00, 0x00, 0x81, yxtSeq, 0x00, 0x00, 0x00, 0x03], 41);
+  return pad([0x06, 0x00, selector, 0x81, yxtSeq, 0x00, 0x00, 0x00, 0x03], 41);
 }
 function yxtBattery(f) {
   if (f.length < 12 || f[0] !== 0x06 || f[3] !== 0x81 || f[5] !== 0x00 || f[8] === 0x00) return null;
@@ -990,7 +990,14 @@ function yxtBattery(f) {
   const capacity = f[10] & 0x7f;
   return capacity < 1 || capacity > 100 ? null : { capacity, charging: (f[10] & 0x80) !== 0 };
 }
-const YXT_STEPS = [{ via: 'feature', request: yxtRequest, reportId: 0x06, length: 41, wait: 120, tries: 5, parse: yxtBattery }];
+const YXT_STEPS = [{ via: 'feature', request: () => yxtRequest(), reportId: 0x06, length: 41, wait: 120, tries: 5, parse: yxtBattery }];
+// The CY receiver b832:0011 (issue #640) answers the same question with 10 at byte 2: an owner's USB capture of
+// FURYCUBE's own app on a G11 (krisgfx9/Wireless-Device-Battery-Monitor issue #4588, gamebooster.cpp) has
+// 06 00 10 81 01 00 00 00 03 -> 06 00 10 81 01 00 00 00 03 01 1F 08 (linked, 31 %), read about 310 ms later.
+const CY_STEPS = [{
+  via: 'feature', request: () => yxtRequest(0x10), reportId: 0x06, length: 41, wait: 310, tries: 3,
+  parse: (f) => (f[2] === 0x10 ? yxtBattery(f) : null),
+}];
 // [cable, receiver]: the mice in that driver's list. Its keyboards (4100/4101) are left out.
 const YXT_MICE = [[0x40a0, 0x40a1, 'Fantech KANATA WIRELESS WG9RD'], [0x4000, 0x4001, 'YXT M100'], [0x4002, 0x4003, 'YXT M120'],
   [0x4080, 0x4081, 'YXT M200'], [0x4090, 0x4091, 'YXT M210'], [0x40a2, 0x40a3, 'YXT M320'], [0x40b0, 0x40b1, 'YXT M400'],
@@ -3469,6 +3476,11 @@ const DEVICES = [
     // asked a second time when nothing came: the 40c1 only answers after a first read of the report
     channel: { usagePage: 0xff01, usage: 0x01 }, steps: YXT_STEPS, fallbackSteps: YXT_STEPS,
   }))),
+  {
+    // Not confirmed on hardware; the mouse of #640 isn't named, so other mice may use this receiver too.
+    name: 'FURYCUBE G11 (CY receiver)', kind: 'mouse', vendorId: 0xb832, productIds: [0x0011],
+    channel: { usagePage: 0xff01, usage: 0x01 }, steps: CY_STEPS,
+  },
   {
     // Delux M800 Pro / Kmart wireless mouse receiver and cable (fuyue521 misc_mice.cpp; OpenMouse's kmart,
     // confirmed on 5b2f): feature report 0C 01 20 00 <sequence> (the sequence must change), level at 18,

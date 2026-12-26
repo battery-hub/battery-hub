@@ -63,3 +63,23 @@ test('the HS6209 receiver 1ea7:0066 is confirmed by an owner (#633), the others 
   assert.ok(!IDS.has('1ea7:0066'));
   assert.ok(IDS.has('1ea7:0064') && IDS.has('1ea7:0067'));
 });
+
+test('the CY receiver b832:0011 (FURYCUBE G11): YXT\'s question with 10 at byte 2 (#640)', () => {
+  const channels = [{ usagePage: 0xff00, usage: 1, path: 'a' }, { usagePage: 0xff01, usage: 1, path: 'b' }];
+  const entry = table.find({ vendorId: 0xb832, productId: 0x0011, product: 'Wireless Receiver', channels });
+  const [step] = entry.steps;
+  const question = step.request();
+  assert.deepStrictEqual([...question.slice(0, 4), ...question.slice(5, 9)], [0x06, 0x00, 0x10, 0x81, 0x00, 0x00, 0x00, 0x03]);
+  assert.strictEqual(question.length, 41);
+  const reply = (link, level, two = 0x10) => [0x06, 0x00, two, 0x81, 0x01, 0, 0, 0, 0x03, link, level, 0x08, ...new Array(29).fill(0)];
+  assert.deepStrictEqual(step.parse(reply(1, 0x1f)), { capacity: 31, charging: false }); // the captured answer
+  assert.deepStrictEqual(step.parse(reply(1, 0x9f)), { capacity: 31, charging: true });
+  assert.ok(step.parse(reply(0, 0x1f)).offline);
+  assert.strictEqual(step.parse(reply(1, 0x1f, 0x00)), null);
+  assert.strictEqual(step.parse(question), null); // our own question read back
+  assert.strictEqual(step.parse([0x06, ...new Array(40).fill(0)]), null); // asleep: an empty report
+  assert.ok(require('../src/main/hid/unconfirmed').IDS.has('b832:0011'));
+  // YXT's own mice are still asked with 00 there
+  const yxt = table.find({ vendorId: 0xb6a4, productId: 0x40a1, channels });
+  assert.strictEqual(yxt.steps[0].request()[2], 0x00);
+});

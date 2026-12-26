@@ -204,6 +204,7 @@ Battery Hub reads the devices below directly, plus any Bluetooth device that rep
 | Fevell | Z1 (04f3:026f, added with Set up) |
 | Finalmouse | not confirmed yet: UltralightX on its dongle (361d:0100); also not confirmed yet: Starlight X (dongle and cable) |
 | Fractal Design | not confirmed yet: Scape headset on its dongle (36bc:0001) |
+| FURYCUBE | not confirmed yet: G11 mouse, and others on the same 2.4G receiver (b832:0011) |
 | Gigabyte | not confirmed yet: AORUS M10 mouse |
 | ROCCAT | not confirmed yet: Kone Pro Air, Kone XP Air mice, Syn Max Air headset |
 | HATOR | not confirmed yet: Hypergang 3 EVO, Hyperpunk 3 EVO and Phoenix 3 headsets |

@@ -1549,6 +1549,7 @@ const IDS = new Set([
   '9886:0062', // ASTRO A30 (README, CHANGELOG, logitech-f2.js, ledger)
   '9886:0050', // ASTRO A30 (#279, logitech-f2.js; wattray's recording)
   '9886:004f', // ASTRO A30 (logitech-f2.js; wattray's list)
+  'b832:0011', // FURYCUBE G11, CY receiver (#640, table.js: an owner's capture of FURYCUBE's app)
 ]);
 
 // 'vvvv:pppp' (lowercase hex) for a saved device id ("vendor:product:serial", decimal), or null for

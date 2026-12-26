@@ -20,6 +20,7 @@ All notable changes to this project are documented here. Versions follow
 - Pwnage StormBreaker V2, V3 and Max CF, Trinity CF, Vanta and Symm 3 mice, on their dongle and cable (issue #629): level and charging, asked the way Pwnage's own web hub asks. Not confirmed on hardware yet.
 - Incott mice on Incott's 8K receiver (093a:522c), and the AULA SC900 Pro on its dongle and cable: level and charging, from what the mouse sends by itself while it is used. Not confirmed on hardware yet.
 - More 8K mice of Keychron's platform (Keychron G and M series, Lemokey G2, G4 and LM7, SKN, JamesDonkey RSR7 Ultra+): level and charging, asked the way Keychron's own Launcher asks. Not confirmed on hardware yet.
+- FURYCUBE G11 mouse, and others on the same 2.4G receiver (b832:0011, issue #640): level and charging, asked the way FURYCUBE's own app asks. Not confirmed on hardware yet.
 - Lunacy Another One mouse on its 2.4G dongle (093a:522c, issue #611): level and charging, from what the mouse sends by itself. Not confirmed on hardware yet.
 
 ### Fixed
