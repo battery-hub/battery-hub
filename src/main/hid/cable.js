@@ -38,11 +38,9 @@ const EXPLICIT = new Map([
   // CHERRY XTRFY 1K mouse receiver and the M64 Wireless on its cable (kysona.js)
   ['046a:0330', { key: 'family:CHERRY XTRFY mice', cable: false }],
   ['046a:0332', { key: 'family:CHERRY XTRFY mice', cable: true }],
-  // Pwnage Symm 3 (kysona.js), AULA SC900 Pro (cosmic-byte.js)
+  // Pwnage Symm 3 (kysona.js)
   ['3662:2012', { key: 'family:Pwnage Symm 3', cable: false }],
   ['3662:2011', { key: 'family:Pwnage Symm 3', cable: true }],
-  ['093a:522c', { key: 'family:PixArt 8K mice', cable: false }],
-  ['093a:622c', { key: 'family:PixArt 8K mice', cable: true }],
   // ATK N9 PRO and N9 Ultra (atk-serial.js): dongle, cable
   ['373b:11cb', { key: 'family:ATK N9 PRO', cable: false }],
   ['373b:11ca', { key: 'family:ATK N9 PRO', cable: true }],
@@ -133,6 +131,11 @@ function familyOf(device, driverId) {
   if (!device || typeof device.vendorId !== 'number' || typeof device.productId !== 'number') return null;
   const explicit = EXPLICIT.get(idOf(device.vendorId, device.productId));
   if (explicit) return explicit;
+  // PixArt's receiver 093a:522c and cable 622c belong to mice of several makers: only the AULA SC900 Pro is known
+  // on both (cosmic-byte.js), and only its name pairs them.
+  if (device.vendorId === 0x093a && (device.productId === 0x522c || device.productId === 0x622c)) {
+    return /^sc900 ?pro$/i.test(device.product || '') ? { key: 'family:AULA SC900 Pro', cable: device.productId === 0x622c } : null;
+  }
   if (driverId === 'tabled') {
     const entry = table.find(device);
     if (!entry) return null;
@@ -187,11 +190,12 @@ function cableMembers(card, cards, live) {
 }
 
 // True for a connected id that belongs to a card as its cable identity (or comes with its receiver),
-// so Add device can leave it out.
+// so Add device can leave it out. A card that is itself a cable id takes no other cable: that is a second device.
 function belongsToCard(device, driverId, cards) {
   const family = familyOf(device, driverId);
   if (!family || family.manyModels || (family.cable !== true && !family.companion)) return false;
-  return cards.filter((c) => !c.hidden && (familyOfCard(c) || {}).key === family.key).length === 1;
+  const same = cards.filter((c) => !c.hidden).map(familyOfCard).filter((f) => f && f.key === family.key);
+  return same.length === 1 && (family.companion === true || same[0].cable !== true);
 }
 
 module.exports = { familyOf, familyOfCard, cableMembers, belongsToCard };

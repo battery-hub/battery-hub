@@ -2348,7 +2348,8 @@ const DEVICES = [
     // More mice of Keychron's Launcher (main.832c81200faf1239.js, read 2026-12-25): createByMouse takes this "8k"
     // question for every mouse with 0xFFC1/0x0001 unless its own data (static/device/<id>/json/v3.json) names another
     // protocol; these have none. G3, G5, M5 SE, M6 SE, M7, M8, M3 V2, LM7 and the HE mice; Lemokey G2, G4, LM7; SKN's
-    // YingLongL and ZHUQUE, JamesDonkey RSR7 Ultra+ (d047). Not confirmed on hardware.
+    // YingLongL and ZHUQUE, JamesDonkey RSR7 Ultra+ (d047). Not confirmed on hardware. These are the mice on their cable,
+    // so one is never taken for another's; Keychron's join the card of Keychron's receiver, 362d's pairing isn't known.
     [0x3434, 'Keychron 8K mouse', [0xd06e, 0xd06f, 0xd073, 0xd067, 0xd068, 0xd069, 0xd075, 0xd076, 0xd06b, 0xd06c, 0xd074, 0xd083,
       0xd0a3, 0xd080, 0xd087, 0xd086, 0xd09d, 0xd094, 0xd092, 0xd08c, 0xd07a, 0xd08b, 0xd08d, 0xd091]],
     [0x362d, 'Lemokey 8K mouse', [0xd034, 0xd035, 0xd036, 0xd037, 0xd044, 0xd043, 0xd03f, 0xd040, 0xd048, 0xd049, 0xd050]], [0x362d, 'SKN 8K mouse', [0xd02e, 0xd045, 0xd046, 0xd047]],
@@ -2360,6 +2361,7 @@ const DEVICES = [
     // output report b3 06 on 0xFFC1, the reply b4 06 ... holds level | 0x80 (charging) at byte 20.
     // Windows refuses it as a feature report. Keyboards behind the receiver may not answer.
     name, kind: 'mouse', vendorId, productIds,
+    ...(/ 8K mouse$/.test(name) && { wired: true, ...(vendorId === 0x3434 && { family: 'Keychron Ultra-Link 8K' }) }),
     // the JD Jingzao JZM5 behind d107 answers on 008C (JZM5-Battery, measured; issue #342)
     channel: productIds.includes(0xd107) ? [{ usagePage: 0xffc1, usage: 0x01 }, { usagePage: 0x008c, usage: 0x01 }] : { usagePage: 0xffc1, usage: 0x01 },
     steps: [keychronMouse],

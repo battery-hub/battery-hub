@@ -83,3 +83,33 @@ test('the CY receiver b832:0011 (FURYCUBE G11): YXT\'s question with 10 at byte 
   const yxt = table.find({ vendorId: 0xb6a4, productId: 0x40a1, channels });
   assert.strictEqual(yxt.steps[0].request()[2], 0x00);
 });
+
+test('pairing: mice of different makers on PixArt\'s shared ids are never one card', () => {
+  const cable = require('../src/main/hid/cable');
+  const live = (productId, product) => ({ device: { id: `2362:${productId}:`, vendorId: 0x093a, productId, product }, driverId: 'cosmic-byte' });
+  const card = (product) => ({ id: `${0x093a}:${0x522c}:`, driverId: 'cosmic-byte', product });
+  const sc900 = live(0x622c, 'SC900PRO');
+  for (const other of ['Lunacy Another One', 'incott 8K wireless mouse']) {
+    const mine = card(other);
+    assert.deepStrictEqual(cable.cableMembers(mine, [mine], [sc900, live(0x622c, 'LB-M9PRO')]), []);
+    assert.ok(!cable.belongsToCard(sc900.device, 'cosmic-byte', [mine]));
+  }
+  const mine = card('SC900PRO');
+  assert.deepStrictEqual(cable.cableMembers(mine, [mine], [sc900, live(0x622c, 'LB-M9PRO')]).map((m) => m.device.product), ['SC900PRO']);
+  assert.ok(cable.belongsToCard(sc900.device, 'cosmic-byte', [mine]));
+});
+
+test('pairing: Keychron and Lemokey 8K mice on their cable never take each other\'s level', () => {
+  const cable = require('../src/main/hid/cable');
+  const live = (vendorId, productId) => ({ device: { id: `${vendorId}:${productId}:`, vendorId, productId, product: '' }, driverId: 'tabled' });
+  const card = (vendorId, productId) => ({ id: `${vendorId}:${productId}:`, driverId: 'tabled', product: '' });
+  for (const [vendorId, a, b] of [[0x3434, 0xd06e, 0xd091], [0x362d, 0xd034, 0xd050], [0x362d, 0xd046, 0xd047]]) {
+    const mine = card(vendorId, a);
+    assert.deepStrictEqual(cable.cableMembers(mine, [mine], [live(vendorId, b)]), []);
+    assert.ok(!cable.belongsToCard(live(vendorId, b).device, 'tabled', [mine]), 'the second mouse can still be added');
+  }
+  // Keychron's own receiver: its mouse on the cable is read there, as an M6 already was
+  const receiver = card(0x3434, 0xd028);
+  assert.deepStrictEqual(cable.cableMembers(receiver, [receiver], [live(0x3434, 0xd06e)]).map((m) => m.device.productId), [0xd06e]);
+  assert.ok(cable.belongsToCard(live(0x3434, 0xd06e).device, 'tabled', [receiver]));
+});
