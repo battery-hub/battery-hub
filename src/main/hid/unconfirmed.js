@@ -25,7 +25,7 @@ const IDS = new Set([
   '0b05:1b84', // ASUS ROG Pelta (README, CHANGELOG, ledger)
   '0b05:1d41', // ASUS ROG Delta II KJP (CHANGELOG, ledger, table.js)
   '0c45:8032', // AULA MINI60 HE cable (README, CHANGELOG, table.js)
-  '0c45:fdfd', // AJAZZ AK820 Pro 2.4G dongle (ledger 'unconfirmed on hw'; unsure)
+  '0c45:fdfd', // AJAZZ AK820 Pro 2.4G dongle on AJAZZ's own firmware (the Jackrabbit QMK firmware is confirmed, #307)
   '0c45:fef9', // Weikav NUT75, NUT65 V2, MOX65 receiver (README, CHANGELOG, table.js)
   '0c45:fefc', // AJAZZ AK820 MAX, AULA F87 Pro V2C SONiX receiver (README, CHANGELOG, table.js)
   '0ecb:20a5', // JBL Quantum 360X Wireless (README, CHANGELOG, table.js)
@@ -80,7 +80,6 @@ const IDS = new Set([
   '258a:201c', // Glorious Model D 2 PRO 4K/8K cable (#423, sinowealth.js)
   '258a:201d', // Glorious Series 2 PRO cable (#423, sinowealth.js)
   '1ea7:0064', // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
-  '1ea7:0066', // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
   '1ea7:0067', // HS6209 receiver, same collections as 32c2:0066 (#588)
   '1ea7:0169', // HS6209 receiver, B5 01 status (mouse-battery-tray, acer-popgo-companion)
   '32c2:0012', // HS6209 receiver, Havit MS65WB (#543), B5 01 status like 32c2:0018

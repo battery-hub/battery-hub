@@ -517,9 +517,15 @@ const akkoData = (f) => (f.length > 0 && f[0] === 0 ? f.slice(1) : f);
 const akkoMode = (f) => { const g = akkoData(f); return g.length >= 2 && g[0] === 0xaa && g[1] === 0x55 ? {} : null; };
 function akkoBattery(f) {
   const g = akkoData(f);
-  if (g.length < 3 || g[0] !== 1) return null;
-  if (g[2] !== 0) return OFFLINE;
-  return g[1] >= 1 && g[1] <= 100 ? { capacity: g[1], charging: false } : null;
+  if (g.length < 4 || g[0] > 1 || g[1] < 1 || g[1] > 100 || g[2] > 1 || g[3] > 1) return null;
+  return g[0] === 1 && g[2] === 0 ? { capacity: g[1], charging: false } : OFFLINE;
+}
+// ROYALAXE's answer to the same FB: 01 <level> <charging> 01 00 01, or 00 <last level> 00 00 00 00 when it's off.
+function royalaxeBattery(f) {
+  const g = akkoData(f);
+  if (g.length < 6 || g[1] < 1 || g[1] > 100 || g[2] > 1) return null;
+  if (g[0] === 0) return OFFLINE;
+  return g[0] === 1 && g[3] === 1 && g[4] === 0 && g[5] === 1 ? { capacity: g[1], charging: g[2] === 1 } : null;
 }
 
 // ASUS Gear Link's earbud battery reply (the Cetra Open entry): CC 12 12 00 00 <left> <right> <case>.
@@ -3104,12 +3110,20 @@ const DEVICES = [
     // (web.akkogear.com, read 2026-12-10: filter {type "DeviceYZW", 9639/9248, usage page 1, usage 6}, class
     // ZF, feature report 0, 64 bytes). It sends FD and reads back AA 55 (a keyboard is on 2.4G), then every
     // 2 s sends FB and reads back <1 = can read> <level> <0 = online> <can write>. It has no charging flag,
-    // and while the keyboard is away it keeps the last level. Not confirmed on hardware.
+    // and while the keyboard is away it keeps the last level: krisgfx9 (Wireless-Device-Battery-Monitor,
+    // docs/akko_keyboard_receiver.md) measured 01 3A 00 01 awake, 01 3D 01 01 idle and 00 3D 01 00 asleep.
+    // ROYALAXE keyboards come with the same receiver (R108 / Y97, issue #642: no answer with FD first). An R87's
+    // owner recorded it with FB alone (s0ng1v/Octans issue #142): 01 5A 00 01 00 01 = 90 %, 01 5F 01 01 00 01 =
+    // 95 % on the charger, 00 55 00 00 00 00 switched off, so FB is asked by itself when FD gets no AA 55.
+    // Not confirmed on hardware here.
     name: 'Akko 2.4G receiver', kind: 'keyboard', vendorId: 0x25a7, productIds: [0x2420],
     channel: { usagePage: 0x0001, usage: 0x0006 },
     steps: [
       { via: 'feature', request: pad([0x00, 0xfd], 65), reportId: 0x00, length: 65, wait: 20, tries: 4, parse: akkoMode },
       { via: 'feature', request: pad([0x00, 0xfb], 65), reportId: 0x00, length: 65, wait: 20, tries: 4, parse: akkoBattery },
+    ],
+    fallbackSteps: [
+      { via: 'feature', request: pad([0x00, 0xfb], 65), reportId: 0x00, length: 65, wait: 20, tries: 4, parse: royalaxeBattery },
     ],
   },
   {
