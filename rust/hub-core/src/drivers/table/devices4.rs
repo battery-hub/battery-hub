@@ -134,6 +134,33 @@ fn royalaxe_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Pa
     (g[0] == 1 && g[3..6] == [1, 0, 1]).then(|| Part::new(g[1], g[2] == 1))
 }
 
+/// table.js `shinetekBattery`: Shinetek's status answer (the keyboards on 1a2c:8fff): AA 55 CC 33 0E <level>
+/// <link: 0 none, 1 2.4G, 3 cable> <1 charging>. (upgrade-electron 76ab606)
+fn shinetek_battery(f: &[u8], wired: bool) -> Option<Part> {
+    if f.len() < 8 || f[..5] != [0xaa, 0x55, 0xcc, 0x33, 0x0e] {
+        return None;
+    }
+    if f[6] == 0 {
+        return if wired { None } else { Some(OFFLINE) };
+    }
+    if f[6] > 3 || !(1..=100).contains(&f[5]) {
+        return None; // FF: a moment without a level, as the cable goes in or out
+    }
+    Some(if f[7] == 1 { Part::new(f[5], true) } else { Part::level(f[5]) })
+}
+
+/// One of the Shinetek keyboard entries.
+fn shinetek(name: &str, product_ids: &[u16], wired: bool) -> Entry {
+    Entry {
+        family: Some("Shinetek keyboard".into()),
+        many_models: true,
+        wired,
+        channel: Some(vec![Rule::page(0xff02).usage(0x02)]),
+        steps: vec![Step::new(pad(&[0x00, 0xaa, 0x55, 0xcc, 0x33, 0x0e], 65), move |f, _, _| shinetek_battery(f, wired))],
+        ..Entry::new(name, "keyboard", 0x1a2c, product_ids)
+    }
+}
+
 /// table.js `atkEvisionReply`: ATK HUB's EVISION_V2 keyboard replies (the YOGO 75 PRO entry): AA,
 /// byte 2 = FF an error, the request code echoed at bytes 5-6, data from byte 8.
 fn atk_evision_reply(f: &[u8], code: u8) -> bool {
@@ -478,6 +505,20 @@ pub(super) fn entries() -> Vec<Entry> {
             ]),
             ..Entry::new("Akko 2.4G receiver", "keyboard", 0x25a7, &[0x2420])
         },
+        // Keyboards on Shinetek's platform. AJAZZ's own web driver (ajazz.shinetek-ic.net,
+        // page-9c57e487fba44e27.js, read 2026-12-27) opens FF02/0002 of the shared receiver 8fff and of each
+        // cable and writes AA 55 CC 33 0E on report 0 (getDeviceStatusAndBattery). Owners' frames agree: an
+        // AK820 Max Plus on the receiver 0E 42 01 00 = 66 % (BrimDeck #613), a LANGTU T98 0E 4E 01 = 78 %, FF as
+        // the cable goes in (vigil-watt's docs), an Attack Shark X98 on 8fff (krisgfx9's semico.cpp). Byte 7
+        // stayed 0 on that T98 while it charged, so 0 there isn't taken as "not charging". Several makers'
+        // keyboards share the receiver. Its mice are asked another way that nobody has measured: left out, as are
+        // 9fff (issue #647) and 7fff (issue #374, answers nothing). Not confirmed on hardware here.
+        // (upgrade-electron 76ab606)
+        shinetek("Shinetek keyboard receiver", &[0x8fff], false),
+        shinetek("AJAZZ AK820 (cable)", &[0xa128], true),
+        shinetek("AJAZZ AK108 V2 (cable)", &[0xa143], true),
+        shinetek("AJAZZ AK820 MAX (cable)", &[0xa036, 0xa206, 0xa207, 0xa208], true),
+        shinetek("Attack Shark X98 (cable)", &[0xa034], true),
         // ATK YOGO 75 PRO keyboard on its 2.4G dongle 373B:11FF (issue #444), as ATK's own ATK HUB reads it
         // (v3.2.35, read 2026-12-09: device table "0x11ff":"yogo_75pro", EVISION_V2 keyboard controller).
         // On 0xFF60/0x61 it writes 32-byte frames AA <cmd> <offset lo> <offset hi> <length> <request code

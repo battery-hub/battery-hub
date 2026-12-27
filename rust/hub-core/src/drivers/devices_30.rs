@@ -481,6 +481,8 @@ fn steelseries_arctis_pro_wireless_nova_4_and_the_new_ids_of_known_headsets() {
     let base = (0xff00, 1, 0);
     assert_eq!(read(0x1038, 0x1290, base, |q| vec![frame(if q[1] == 0x41 { "04 02" } else { "02 00" })]), level(50));
     assert_eq!(read(0x1038, 0x1290, base, |_| vec![frame("02 02")]), off("headset"));
+    // the frames its owner's scan caught read as the 100 % they saw (#649; upgrade-electron 76ab606)
+    assert_eq!(read(0x1038, 0x1290, base, |q| vec![frame(if q[1] == 0x41 { "04 02" } else { "04 00" })]), level(100));
     let nova = (0xffc0, 1, 3);
     assert_eq!(read(0x1038, 0x12f2, nova, |_| vec![frame("b0 03 03 01")]), ok(75, true));
     assert_eq!(read(0x1038, 0x12f6, nova, |_| vec![frame("b0 02 04 03")]), off("headset"));
@@ -1816,4 +1818,50 @@ fn keychrons_8k_question_also_goes_to_the_other_mice_its_launcher_asks_that_way(
         assert!(asked_about(&format!("{vendor:04x}:{id:04x}")));
     }
     assert!(detect(&device(0x3434, 0xd06e, &[(1, 2, 0)])).is_none());
+}
+
+// test/check-1227.test.js 'Shinetek keyboards: AA 55 CC 33 0E on FF02, with the frames their owners recorded'
+#[test]
+fn shinetek_keyboards_aa_55_cc_33_0e_on_ff02_with_their_owners_frames() {
+    // the receiver's collections, as an owner's report lists them
+    let scan: [Coll; 3] = [(0xff02, 2, 0), (1, 6, 1), (0xff01, 0xff01, 3)];
+    let ask = |id: u16, text: &str| {
+        read_on(0x1a2c, id, &scan, &[], |q| {
+            assert_eq!(q, pad(&[0, 0xaa, 0x55, 0xcc, 0x33, 0x0e], 65));
+            vec![frame(text)]
+        })
+    };
+    assert_eq!(ask(0x8fff, "aa 55 cc 33 0e 42 01 00"), level(66), "AK820 Max Plus");
+    assert_eq!(ask(0x8fff, "aa 55 cc 33 0e 4e 01"), level(78), "LANGTU T98");
+    assert_eq!(ask(0x8fff, "aa 55 cc 33 0e 57 01 01"), ok(87, true));
+    assert_eq!(ask(0x8fff, "aa 55 cc 33 0e 42 00"), off("keyboard"), "no keyboard behind the receiver");
+    assert_eq!(ask(0xa036, "aa 55 cc 33 0e 64 03 00"), level(100), "on its cable");
+    let silent: Res<Reading> = Err("keyboard is not answering".into());
+    assert_eq!(ask(0x8fff, "aa 55 cc 33 0e ff 01"), silent, "the cable going in");
+    assert_eq!(ask(0x8fff, "aa 55 cc 33 0f 42 01"), silent, "another command's answer");
+    // our own question read back; silence on a cable keeps the timeout's own words (read_entry)
+    assert_eq!(ask(0xa036, "aa 55 cc 33 0e"), Err("timeout waiting for battery response".into()));
+}
+
+// test/check-1227.test.js 'Shinetek: the ids are not confirmed, and 7fff and 9fff are not claimed (#374, #647)'
+#[test]
+fn shinetek_ids_are_unconfirmed_and_7fff_and_9fff_are_not_claimed() {
+    let on = |id| device(0x1a2c, id, &[(0xff02, 2, 0)]);
+    for id in [0x8fff, 0xa034, 0xa036, 0xa128, 0xa143, 0xa206, 0xa207, 0xa208] {
+        assert_eq!(detect(&on(id)).map(|x| x.id()), Some("tabled"), "{id:04x}");
+        assert!(asked_about(&format!("1a2c:{id:04x}")), "{id:04x}");
+    }
+    assert!(detect(&on(0x7fff)).is_none() && detect(&on(0x9fff)).is_none());
+}
+
+// test/check-1227.test.js 'Shinetek: a keyboard on its cable joins the receiver's card, but can still be added by itself'
+#[test]
+fn a_shinetek_keyboard_on_its_cable_joins_the_receivers_card_but_can_still_be_added() {
+    let mut card = crate::card::Card::new(&format!("{}:{}:", 0x1a2c, 0x8fff));
+    card.driver_id = Some("tabled".into());
+    let cards = [card];
+    let live = [(test_device(0x1a2c, 0xa036, "", &[]), Some("tabled"))];
+    let members: Vec<u16> = crate::cable::cable_members(&cards[0], &cards, &live).iter().map(|m| m.device.product_id).collect();
+    assert_eq!(members, [0xa036]);
+    assert!(!crate::cable::belongs_to_card(0x1a2c, 0xa036, "", Some("tabled"), &cards));
 }
