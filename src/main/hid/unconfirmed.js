@@ -1550,6 +1550,14 @@ const IDS = new Set([
   '9886:0050', // ASTRO A30 (#279, logitech-f2.js; wattray's recording)
   '9886:004f', // ASTRO A30 (logitech-f2.js; wattray's list)
   'b832:0011', // FURYCUBE G11, CY receiver (#640, table.js: an owner's capture of FURYCUBE's app)
+  '1a2c:8fff', // Shinetek keyboard receiver (table.js: AJAZZ's own web driver)
+  '1a2c:a128', // AJAZZ AK820 cable (same)
+  '1a2c:a143', // AJAZZ AK108 V2 cable (same)
+  '1a2c:a036', // AJAZZ AK820 MAX cables (same)
+  '1a2c:a206',
+  '1a2c:a207',
+  '1a2c:a208',
+  '1a2c:a034', // Attack Shark X98 cable (same frame; an owner's collections)
 ]);
 
 // 'vvvv:pppp' (lowercase hex) for a saved device id ("vendor:product:serial", decimal), or null for

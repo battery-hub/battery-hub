@@ -21,6 +21,7 @@ All notable changes to this project are documented here. Versions follow
 - Incott mice on Incott's 8K receiver (093a:522c), and the AULA SC900 Pro on its dongle and cable: level and charging, from what the mouse sends by itself while it is used. Not confirmed on hardware yet.
 - More 8K mice of Keychron's platform (Keychron G and M series, Lemokey G2, G4 and LM7, SKN, JamesDonkey RSR7 Ultra+): level and charging, asked the way Keychron's own Launcher asks. Not confirmed on hardware yet.
 - FURYCUBE G11 mouse, and others on the same 2.4G receiver (b832:0011, issue #640): level and charging, asked the way FURYCUBE's own app asks. Not confirmed on hardware yet.
+- Keyboards on Shinetek's 2.4G receiver (1a2c:8fff), such as the AJAZZ AK820 Max Plus, Attack Shark X98 and LANGTU T75 and T98, and the AJAZZ AK820, AK820 MAX, AK108 V2 and Attack Shark X98 on their cable: level, and charging when the keyboard reports it, asked the way AJAZZ's own web driver asks. Not confirmed on hardware yet.
 - Lunacy Another One mouse on its 2.4G dongle (093a:522c, issue #611): level and charging, from what the mouse sends by itself. Not confirmed on hardware yet.
 
 ### Fixed

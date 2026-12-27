@@ -528,6 +528,14 @@ function royalaxeBattery(f) {
   return g[0] === 1 && g[3] === 1 && g[4] === 0 && g[5] === 1 ? { capacity: g[1], charging: g[2] === 1 } : null;
 }
 
+// Shinetek's status answer (the keyboards on 1a2c:8fff): AA 55 CC 33 0E <level> <link: 0 none, 1 2.4G, 3 cable> <1 charging>.
+function shinetekBattery(f, wired) {
+  if (f.length < 8 || f[0] !== 0xaa || f[1] !== 0x55 || f[2] !== 0xcc || f[3] !== 0x33 || f[4] !== 0x0e) return null;
+  if (f[6] === 0) return wired ? null : OFFLINE;
+  if (f[6] > 3 || f[5] < 1 || f[5] > 100) return null; // FF: a moment without a level, as the cable goes in or out
+  return f[7] === 1 ? { capacity: f[5], charging: true } : { capacity: f[5] };
+}
+
 // ASUS Gear Link's earbud battery reply (the Cetra Open entry): CC 12 12 00 00 <left> <right> <case>.
 function cetraOpenLevel(f) {
   if (f.length < 8 || f[0] !== 0xcc) return null;
@@ -3135,6 +3143,19 @@ const DEVICES = [
       { via: 'feature', request: pad([0x00, 0xfb], 65), reportId: 0x00, length: 65, wait: 20, tries: 4, parse: royalaxeBattery },
     ],
   },
+  // Keyboards on Shinetek's platform. AJAZZ's own web driver (ajazz.shinetek-ic.net, page-9c57e487fba44e27.js, read
+  // 2026-12-27) opens FF02/0002 of the shared receiver 8fff and of each cable and writes AA 55 CC 33 0E on report 0
+  // (getDeviceStatusAndBattery). Owners' frames agree: an AK820 Max Plus on the receiver 0E 42 01 00 = 66 % (BrimDeck
+  // #613), a LANGTU T98 0E 4E 01 = 78 %, FF as the cable goes in (vigil-watt's docs), an Attack Shark X98 on 8fff
+  // (krisgfx9's semico.cpp). Byte 7 stayed 0 on that T98 while it charged, so 0 there isn't taken as "not charging".
+  // Several makers' keyboards share the receiver. Its mice are asked another way that nobody has measured: left out, as
+  // are 9fff (issue #647) and 7fff (issue #374, answers nothing). Not confirmed on hardware here.
+  ...[['Shinetek keyboard receiver', [0x8fff], false], ['AJAZZ AK820 (cable)', [0xa128], true], ['AJAZZ AK108 V2 (cable)', [0xa143], true],
+    ['AJAZZ AK820 MAX (cable)', [0xa036, 0xa206, 0xa207, 0xa208], true], ['Attack Shark X98 (cable)', [0xa034], true]].map(([name, productIds, wired]) => ({
+    name, family: 'Shinetek keyboard', manyModels: true, kind: 'keyboard', vendorId: 0x1a2c, productIds, wired,
+    channel: { usagePage: 0xff02, usage: 0x0002 },
+    steps: [{ request: pad([0x00, 0xaa, 0x55, 0xcc, 0x33, 0x0e], 65), parse: (f) => shinetekBattery(f, wired) }],
+  })),
   {
     // ATK YOGO 75 PRO keyboard on its 2.4G dongle 373B:11FF (issue #444), as ATK's own ATK HUB reads it (v3.2.35,
     // read 2026-12-09: device table "0x11ff":"yogo_75pro", EVISION_V2 keyboard controller). On 0xFF60/0x61 it
