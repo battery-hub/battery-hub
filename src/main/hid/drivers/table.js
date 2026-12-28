@@ -991,14 +991,16 @@ function yxtRequest(selector = 0x00) {
   yxtSeq = (yxtSeq % 255) + 1;
   return pad([0x06, 0x00, selector, 0x81, yxtSeq, 0x00, 0x00, 0x00, 0x03], 41);
 }
-function yxtBattery(f) {
+// On the cable byte 9 is 0 and says nothing: a GB-WM18W on b6a4:4000 sent 06 00 00 81 01 00 00 00 03 00 E4 03 while it
+// charged, and its maker's app ignores the byte there (krisgfx9/Wireless-Device-Battery-Monitor, gamebooster.cpp, #4261).
+function yxtBattery(f, onCable = false) {
   if (f.length < 12 || f[0] !== 0x06 || f[3] !== 0x81 || f[5] !== 0x00 || f[8] === 0x00) return null;
   if (!f[9] && !f[10] && !f[11]) return null; // our own request read back, no answer yet
-  if (!f[9]) return OFFLINE;
+  if (!f[9] && !onCable) return OFFLINE;
   const capacity = f[10] & 0x7f;
   return capacity < 1 || capacity > 100 ? null : { capacity, charging: (f[10] & 0x80) !== 0 };
 }
-const YXT_STEPS = [{ via: 'feature', request: () => yxtRequest(), reportId: 0x06, length: 41, wait: 120, tries: 5, parse: yxtBattery }];
+const yxtSteps = (onCable) => [{ via: 'feature', request: () => yxtRequest(), reportId: 0x06, length: 41, wait: 120, tries: 5, parse: (f) => yxtBattery(f, onCable) }];
 // The CY receiver b832:0011 (issue #640) answers the same question with 10 at byte 2: an owner's USB capture of
 // FURYCUBE's own app on a G11 (krisgfx9/Wireless-Device-Battery-Monitor issue #4588, gamebooster.cpp) has
 // 06 00 10 81 01 00 00 00 03 -> 06 00 10 81 01 00 00 00 03 01 1F 08 (linked, 31 %), read about 310 ms later.
@@ -3497,7 +3499,7 @@ const DEVICES = [
   ...YXT_MICE.flatMap(([cable, receiver, family]) => [[receiver, false], [cable, true]].map(([id, wired]) => ({
     name: wired ? `${family} (cable)` : family, family, kind: 'mouse', ...(wired ? { wired: true } : {}), vendorId: 0xb6a4, productIds: [id],
     // asked a second time when nothing came: the 40c1 only answers after a first read of the report
-    channel: { usagePage: 0xff01, usage: 0x01 }, steps: YXT_STEPS, fallbackSteps: YXT_STEPS,
+    channel: { usagePage: 0xff01, usage: 0x01 }, steps: yxtSteps(wired), fallbackSteps: yxtSteps(wired),
   }))),
   {
     // Not confirmed on hardware; the mouse of #640 isn't named, so other mice may use this receiver too.

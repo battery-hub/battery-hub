@@ -28,6 +28,7 @@ All notable changes to this project are documented here. Versions follow
 - After a restart, a device that hasn't answered yet no longer shows as charging from the last time Battery Hub ran.
 - A mouse whose receiver has two identical channels could show the level it had one reading earlier.
 - A Logitech PRO X2 SUPERSTRIKE, and other mice on the same receiver (046D:C54D), no longer stay two cards when the mouse is also on its charging cable ([#619](https://github.com/battery-hub/battery-hub/issues/619)). Not confirmed on hardware yet.
+- Mice of YXT's platform on their cable, such as the Fantech KANATA WIRELESS WG9RD, showed as off when added from the cable. Not confirmed on hardware yet.
 - Keychron mice on the Keychron Link (3434:d030): Windows refused the read because the report is longer than Battery Hub asked for. Not confirmed on hardware yet.
 - NuPhy WH80 on its dongle: the level is read from the place an owner measured, and dongles that scramble their answer are understood. Not confirmed on hardware yet.
 - ROYALAXE keyboards on their 2.4G receiver (25a7:2420, issue #642) showed "not answering": they are now asked the way an owner of an R87 recorded, with level and charging. An Akko keyboard on the same receiver that has gone to sleep shows as off, not as "not answering". Not confirmed on hardware yet.
