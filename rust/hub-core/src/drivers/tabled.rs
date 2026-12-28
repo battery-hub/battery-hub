@@ -690,6 +690,28 @@ mod tests {
         assert!(table::find(&crate::device::test_device(0xb6a4, 0x4101, "", &[(0xff01, 1)])).is_none());
     }
 
+    // test/check-1228.test.js 'YXT mice: on the cable the link byte is 0 and does not mean off (frames of a GB-WM18W)'
+    // and 'YXT mice: on the receiver a link byte of 0 is still off, whatever the product id'
+    #[test]
+    fn yxt_mice_on_the_cable_the_link_byte_is_0_and_does_not_mean_off() {
+        let entry = |id: u16| table::find(&device(0xb6a4, id, "", &[(0xff01, 1, 0, "a")])).expect("a YXT entry");
+        let answer = |link: u8, level: u8| pad(&[0x06, 0, 0, 0x81, 1, 0, 0, 0, 3, link, level, 0x03], 41);
+        let p = Partial::default();
+        for step in [&entry(0x4000).steps[0], &entry(0x4000).fallback_steps.as_ref().unwrap()[0], &entry(0x40a0).steps[0]] {
+            assert_eq!((step.parse)(&answer(0, 0xe4), 0x4000, &p), Some(Part::new(100, true)));
+            assert_eq!((step.parse)(&yxt_request(0), 0x4000, &p), None, "our own question read back");
+            assert_eq!((step.parse)(&pad(&[0x06], 41), 0x4000, &p), None, "asleep: an empty report");
+        }
+        let receiver = &entry(0x4001).steps[0];
+        assert_eq!((receiver.parse)(&answer(0, 0xe4), 0x4001, &p), Some(OFFLINE));
+        assert_eq!((receiver.parse)(&answer(1, 0x64), 0x4001, &p), Some(Part::new(100, false)));
+        assert_eq!((receiver.parse)(&answer(1, 0xe4), 0x4001, &p), Some(Part::new(100, true)));
+        // and through the app's own read
+        let mut dev = Fake { features: VecDeque::from([answer(0, 0xe4)]), ..Default::default() };
+        let reading = read_battery(&mut dev, &device(0xb6a4, 0x4000, "", &[(0xff01, 1, 0, "a")])).unwrap();
+        assert_eq!((reading.capacity, reading.charging), (100, Some(true)));
+    }
+
     // test/check-1226.test.js 'the CY receiver b832:0011 (FURYCUBE G11): YXT's question with 10 at byte 2 (#640)'
     #[test]
     fn the_cy_receiver_b832_0011_is_asked_yxts_question_with_10_at_byte_2_640() {

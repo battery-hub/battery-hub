@@ -1494,22 +1494,26 @@ pub fn yxt_request(selector: u8) -> Vec<u8> {
 /// table.js `yxtBattery`: 81 at 3, 0 at 5, 8 not 0, then 9 = the mouse is linked, 10 = level with bit 7
 /// for charging, 11 = the chip. MarcoVilera/peripheral-battery reads the WG9RD the same way;
 /// wushuai0802/myfinder-device-battery checked 40c1 on hardware (75 %).
-pub fn yxt_battery(f: &[u8], _product_id: u16, _reading: &Partial) -> Option<Part> {
+///
+/// On the cable byte 9 is 0 and says nothing: a GB-WM18W on b6a4:4000 sent 06 00 00 81 01 00 00 00 03 00 E4 03
+/// while it charged, and its maker's app ignores the byte there (krisgfx9/Wireless-Device-Battery-Monitor,
+/// gamebooster.cpp, #4261). (upgrade-electron 497f742)
+pub fn yxt_battery(f: &[u8], on_cable: bool) -> Option<Part> {
     if f.len() < 12 || f[0] != 0x06 || f[3] != 0x81 || f[5] != 0x00 || f[8] == 0x00 {
         return None;
     }
     if f[9..12] == [0, 0, 0] {
         return None; // our own request read back, no answer yet
     }
-    if f[9] == 0 {
+    if f[9] == 0 && !on_cable {
         return Some(OFFLINE);
     }
     let level = f[10] & 0x7f;
     (1..=100).contains(&level).then(|| Part::new(level, f[10] & 0x80 != 0))
 }
 
-/// table.js `YXT_STEPS`.
-pub fn yxt_steps() -> Vec<Step> {
+/// table.js `yxtSteps`.
+pub fn yxt_steps(on_cable: bool) -> Vec<Step> {
     vec![Step {
         request: Request::Dynamic(Box::new(|_| yxt_request(0x00))),
         via: Via::Feature,
@@ -1517,7 +1521,7 @@ pub fn yxt_steps() -> Vec<Step> {
         length: 41,
         wait_ms: Some(120),
         tries: Some(5),
-        parse: Box::new(yxt_battery),
+        parse: Box::new(move |f, _, _| yxt_battery(f, on_cable)),
         ..Step::default()
     }]
 }
@@ -1534,7 +1538,7 @@ pub fn cy_steps() -> Vec<Step> {
         length: 41,
         wait_ms: Some(310),
         tries: Some(3),
-        parse: Box::new(|f, product_id, reading| if f.get(2) == Some(&0x10) { yxt_battery(f, product_id, reading) } else { None }),
+        parse: Box::new(|f, _, _| if f.get(2) == Some(&0x10) { yxt_battery(f, false) } else { None }),
         ..Step::default()
     }]
 }
@@ -1559,8 +1563,8 @@ pub fn yxt_mice() -> Vec<Entry> {
         family: Some(family.to_string()),
         wired,
         channel: Some(vec![Rule::page(0xff01).usage(0x01)]),
-        steps: yxt_steps(),
-        fallback_steps: Some(yxt_steps()),
+        steps: yxt_steps(wired),
+        fallback_steps: Some(yxt_steps(wired)),
         ..Entry::new(name, "mouse", 0xb6a4, &[id])
     };
     YXT_MICE
