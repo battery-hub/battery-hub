@@ -130,6 +130,9 @@ const DRAW_TRAY_KIND = `function drawTrayKind(x, s, kind, fill, color, charging,
   } else if (kind === 'pen') {
     line(22.5, 2.5, 27.5, 7.5, 10.5, 20.5, 4.5, 21.5, 5.5, 15.5, 22.5, 2.5);
     line(19.5, 5.5, 24.5, 10.5);
+  } else if (kind === 'phone') {
+    rr(9.75, 1.75, 12.5, 20, 2.5); x.stroke();
+    line(14.5, 17.5, 17.5, 17.5);
   } else { // plug
     line(12, 2, 12, 7); line(20, 2, 20, 7);
     x.beginPath(); x.moveTo(7.5, 7); x.lineTo(24.5, 7); x.lineTo(24.5, 11); x.arc(16, 11, 8.5, 0, Math.PI); x.closePath(); x.fill(); x.stroke();

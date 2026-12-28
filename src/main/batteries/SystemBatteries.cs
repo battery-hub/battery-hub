@@ -26,6 +26,7 @@ static class Program
     static readonly PropertyKey CONNECTED = Key("83DA6326-97A6-4088-9453-A1923F573B29", 15);
     static readonly PropertyKey NAME = Key("b725f130-47ef-101a-a5f1-02608c9eebac", 10);
     static readonly PropertyKey CONTAINER = Key("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c", 2); // DEVPKEY_Device_ContainerId
+    static readonly PropertyKey CATEGORY = Key("78c34fc8-104a-4aca-9ea4-524d52996e57", 90); // DEVPKEY_DeviceContainer_Category
     const string KEYBOARD_CLASS = "{4d36e96b-e325-11ce-bfc1-08002be10318}";
     const string MOUSE_CLASS = "{4d36e96f-e325-11ce-bfc1-08002be10318}";
 
@@ -92,14 +93,20 @@ static class Program
     }
 
     // Only a clear answer: a gaming mouse often has a keyboard part too, so both together say nothing.
+    // A phone has no keyboard or mouse part, but Windows files its container under "Communication.Phone"
+    // (an iPhone 12 over Bluetooth LE; the same phone's classic Bluetooth node says "Unknown").
     static string TypeOf(uint node, Dictionary<Guid, int> kinds)
     {
         byte[] container = Read(node, CONTAINER);
-        if (container == null || container.Length != 16) return null;
         int k;
-        if (!kinds.TryGetValue(new Guid(container), out k)) return null;
-        if (k == 1) return "keyboard";
-        if (k == 2) return "mouse";
+        if (container != null && container.Length == 16 && kinds.TryGetValue(new Guid(container), out k))
+        {
+            if (k == 1) return "keyboard";
+            if (k == 2) return "mouse";
+            return null;
+        }
+        string category = Text(Read(node, CATEGORY));
+        if (category != null && Array.IndexOf(category.Split('\0'), "Communication.Phone") >= 0) return "phone";
         return null;
     }
 

@@ -441,7 +441,7 @@ ipcMain.handle('devices:list-live', async () => {
     manufacturer: SYSTEM_SOURCE[d.kind],
     channelCount: 0,
     suggestedDriver: 'system',
-    ...(d.type ? { deviceType: d.type } : {}), // what Windows made of it: keyboard or mouse
+    ...(d.type ? { deviceType: d.type } : {}), // what Windows made of it: keyboard, mouse or phone
   }));
   // Supported devices first: nobody should have to hunt for them among hubs and receivers.
   return [...fromWindows, ...hid]

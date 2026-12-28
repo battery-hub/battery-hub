@@ -6,6 +6,9 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- A phone icon. A phone that Windows reads over Bluetooth gets it by itself, from the category Windows gives the device (an iPhone showed the plug icon); it can also be picked by hand, and it has its own tray pictures. Tested with an iPhone 12 over Bluetooth LE.
+
 ## [2.1.4] - 2026-12-24
 
 ### Fixed
