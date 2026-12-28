@@ -175,14 +175,14 @@ devices for 1-2 weeks; fixes go into further betas.
 - **The Microsoft Store gets 3.0.0 together with the release and the new website** (the user, later on
   2026-12-22, in the website session; it replaces "Store users stay on the Electron app for now"). The
   GitHub installer still never closes or removes the Store's copy: the Store updates that one itself.
-  Nothing of this is built yet; see "The Store package" below.
+  The package is built and tried, not sent; see "The Store package" below.
 - **The switch from a real Electron install** is tested in Windows Sandbox, through the Electron app's
   own updater, before 3.0.0 is published. A first round passed on 2026-12-23 (8e48b8a built with the final
   identity as 3.0.0-beta.2, unsigned; Electron 2.1.3 built here, its update address pointed at a local server):
   installed when 2.1.3 is quit, and by "Restart and install"; back to 2.1.3 and forward again; Electron and the
   beta side by side (the installer started by hand as the beta's updater starts it). Each time the old app, its
   shortcuts and its start-with-Windows entry were replaced and every setting, device and history entry kept.
-  Run again on 2026-12-28 on the signed 3.0.0 files (built from c3057b0) and the published Electron 2.1.4 and
+  Run again on 2026-12-28 on the signed 3.0.0 files (built from c3057b0, and again after two fixes, from bc18ee8) and the published Electron 2.1.4 and
   beta 3, unchanged; GitHub was a local https server there. All passed: outside the first 10 % 2.1.4 is not offered it; inside,
   it installs on quit and by "Restart and install"; back to 2.1.4 and forward again; beta 3 beside 2.1.4 updates
   itself to 3.0.0 (signed with the first key, 3.0.0 carries the second) and takes both places. 4 cards, 395 history
@@ -195,31 +195,29 @@ devices for 1-2 weeks; fixes go into further betas.
   higher number (without the line: everyone). It holds back only the Electron app's updater: the betas'
   updater and a download by hand get 3.0.0 at once.
 
-### The Store package (the app is ready for it, 2026-12-23; no package built or tried yet)
+### The Store package (built and tried in Windows Sandbox, 2026-12-28; not sent)
 
-Same product and package identity as today (`packaging/store/identity.js` on upgrade-electron), so the
-Store updates the copies people have. Done in the app (`app/src/msix.rs`; Windows says whether it runs from a
-package, so the package holds the same .exe as the installer), each to be seen working in a real package:
+`rust/scripts/store.ps1`, after `release.ps1 -Channel final`, packs the program that built into
+`rust/dist-store/Battery-Hub-Store-<version>.msix`: the manifest is `rust/store/AppxManifest.xml`, the identity
+and pictures are upgrade-electron's (`packaging/store`), so the Store updates the copies people have. The
+manifest is 2.1.4's but for the version and zh-TW. `app/src/msix.rs` holds what differs in a package; Windows says
+whether the app runs from one, so it is the same program as the installer's.
 
-- Its own updater stays off, and the update button is hidden. The package carries `package-manifest.json`, as
-  the Electron one does, for Check for problems, which says "(Microsoft Store)" in its report.
-- Start with Windows is the package's startup task `BatteryHubStartup`, not the Run key. When Windows has it
-  switched off, the switch goes back and a notification leads to Windows' Startup settings. The task can't pass
-  `--hidden`, so with Start minimized on, every start is a hidden one (as in the Electron copy). The task keeps
-  its id, so what people chose should carry over.
-- Notifications use the package's own app id; their pictures are in the package's `LocalState`.
+Seen working in the real package (a 2.1.4 package built from its tag, both signed with a test certificate):
 
-Still open:
+- The update from 2.1.4, while that ran: 4 cards, 395 history entries and every setting kept, taken from the
+  package's private folder. Start with Windows stayed on; the switch in Settings turns the startup task off and on.
+- No update button. Check for problems: "Everything looks fine", all files match. Notifications reach Windows
+  with their picture. A new install, and removing the package.
+- With Start minimized on, every start is a hidden one (the task can't pass `--hidden`), as in the Electron copy.
+- Beside a beta: the Store's copy keeps its own settings, the beta's stay untouched.
+- Without WebView2 a message says so, with Microsoft's address (Tauri's own one, not `page_missing`).
 
-- Settings: the Store's Electron app keeps `%APPDATA%\battery-hub` in the package's private folder. With the
-  same identity the Rust app should find it there and copy it as usual. To be proven by a real update from
-  the Electron package to the Rust one.
-- WebView2: a package can't run the installer's bootstrapper. A PC without it gets the app's own message with
-  a link to Microsoft's page (`page_missing`); see that it comes up from the package.
-- A PC with the beta and the Store's copy: the package can see the beta's `%APPDATA%\battery-hub-rust`, so the
-  Store's copy may start from the beta's settings instead of its own Electron ones.
-- The package itself: the manifest and the pictures in `packaging/store` can be used again; the build
-  (`scripts/build-store.js`) is electron-builder's and needs a counterpart (makeappx).
+Two faults were found this way and fixed (11791ea): the Start with Windows switch crashed the Store's copy
+(the MTA ended with the first call's thread), and beside a beta it opened the beta's settings, not its own.
+
+Not covered: the Store's own signature and update, real devices, sign-in with Windows, the startup task when
+switched off in Task Manager, Windows 10. Scripts: `.claude/rust-targets/sandbox/store.wsb`, `store-in`, `store-out`.
 
 **Sending it.** `store.yml` runs on every full release and builds the ELECTRON package from the tag. This
 branch has no `store.yml`, so a 3.0.0 tag from here would send nothing; with the Electron one merged in it
