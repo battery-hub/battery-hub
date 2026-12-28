@@ -44,7 +44,7 @@ Battery Hub reads the battery level of your wireless devices straight from their
 - **Low-battery alerts**: a Windows notification at the level you choose, for all devices or one at a time.
 - **Knows when a device is off**: shows *Asleep or off* instead of an old reading.
 - **Setup for unknown devices**: a 30-second scan finds the battery level of devices that aren't recognised automatically.
-- **Six languages**: English, Español, 简体中文, עברית, Português and Русский.
+- **Seven languages**: English, Español, Français, 简体中文, עברית, Português and Русский.
 - **Made for Windows 11**: light and dark themes, a tray flyout, a reduce-motion option and automatic updates.
 
 ## Installation

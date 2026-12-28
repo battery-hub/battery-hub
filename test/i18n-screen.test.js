@@ -1,5 +1,5 @@
-// Every piece of text the app writes on screen must have a Portuguese translation, so a new screen
-// or a new sentence can't ship half in English. The scan reads the renderer's source:
+// Every piece of text the app writes on screen must have a Portuguese and a French translation, so a
+// new screen or a new sentence can't ship half in English. The scan reads the renderer's source:
 //   - text between tags and title/placeholder/aria-label in index.html and flyout.html
 //   - every string literal in the window scripts that looks like a sentence or a label
 //   - the text inside HTML that app.js and the other scripts build with template literals
@@ -16,13 +16,14 @@ const { bhTranslate } = require('../src/renderer/i18n-core');
 const RENDERER = path.join(__dirname, '../src/renderer');
 const SCRIPTS = ['app.js', 'detail.js', 'support.js', 'flyout.js'];
 const PAGES = ['index.html', 'flyout.html'];
-const NOT_TEXT = new Set(['Enter', 'Escape', 'Home', 'End', 'Tab', 'Battery Hub', 'English', 'Español', 'Português (Brasil)', '中文', 'עברית']);
+const NOT_TEXT = new Set(['Enter', 'Escape', 'Home', 'End', 'Tab', 'Battery Hub', 'English', 'Español', 'Français', 'Português (Brasil)', '中文', 'עברית']);
 const HOLE = '\u0001'; // stands where a template puts a value
 
 const read = (f) => fs.readFileSync(path.join(RENDERER, f), 'utf8');
 const withoutComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
 const squash = (t) => t.replace(/\s+/g, ' ').trim();
-const translated = (t) => bhTranslate(t, 'pt') !== t || squash(t) in BH_STRINGS.pt;
+const LANGS = { pt: 'Portuguese', fr: 'French' };
+const translated = (t, lang = 'pt') => bhTranslate(t, lang) !== t || squash(t) in BH_STRINGS[lang];
 
 function literals(src) {
   const re = /'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g;
@@ -45,8 +46,10 @@ function htmlTexts(html) {
 }
 
 function assertCovered(where, texts) {
-  const missing = [...new Set(texts)].filter((t) => !translated(t));
-  assert.deepEqual(missing, [], `${where}: these have no Portuguese translation`);
+  for (const [lang, name] of Object.entries(LANGS)) {
+    const missing = [...new Set(texts)].filter((t) => !translated(t, lang));
+    assert.deepEqual(missing, [], `${where}: these have no ${name} translation`);
+  }
 }
 
 test('the pages have no text without a Portuguese translation', () => {

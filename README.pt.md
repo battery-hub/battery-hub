@@ -44,7 +44,7 @@ O Battery Hub lê o nível de bateria dos seus dispositivos sem fio direto dos r
 - **Alertas de bateria fraca**: uma notificação do Windows no nível que você escolher, para todos os dispositivos ou para cada um.
 - **Sabe quando um dispositivo está desligado**: mostra *Em repouso ou desligado* em vez de uma leitura antiga.
 - **Configuração de dispositivos desconhecidos**: uma busca de 30 segundos encontra o nível de bateria dos dispositivos que não são reconhecidos automaticamente.
-- **Seis idiomas**: English, Español, 简体中文, עברית, Português e Русский.
+- **Sete idiomas**: English, Español, Français, 简体中文, עברית, Português e Русский.
 - **Feito para o Windows 11**: temas claro e escuro, painel na bandeja, opção de reduzir animações e atualizações automáticas.
 
 ## Instalação

@@ -59,7 +59,8 @@
       "he",
       "pt-BR",
       "pt-PT",
-      "ru"
+      "ru",
+      "fr"
     ],
     "win": {
       "target": "nsis",

@@ -11,7 +11,8 @@ test('the language follows Windows unless one is chosen', () => {
   assert.equal(resolveLanguage('system', 'he'), 'he');
   assert.equal(resolveLanguage('system', 'ru-RU'), 'ru');
   assert.equal(resolveLanguage('ru', 'en-US'), 'ru');
-  assert.equal(resolveLanguage('system', 'fr-FR'), 'en');
+  assert.equal(resolveLanguage('system', 'de-DE'), 'en'); // a language Battery Hub doesn't have
+  assert.equal(resolveLanguage('system', 'fr-FR'), 'fr');
   assert.equal(resolveLanguage(undefined, 'he-IL'), 'he');
   assert.equal(resolveLanguage('es', 'he-IL'), 'es');
 });

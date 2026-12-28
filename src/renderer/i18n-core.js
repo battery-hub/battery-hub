@@ -3,7 +3,7 @@
 // unknown comes back unchanged, so a missing translation shows English rather than nothing.
 // Pure: loaded as a plain script by the windows (after i18n-strings.js) and required by the main
 // process for the tray and notifications.
-const BH_LANGS = ['en', 'es', 'zh', 'he', 'pt', 'ru'];
+const BH_LANGS = ['en', 'es', 'zh', 'he', 'pt', 'ru', 'fr'];
 
 // 'system' or a missing setting follows the Windows display language.
 function resolveLanguage(setting, locale) {
@@ -11,6 +11,7 @@ function resolveLanguage(setting, locale) {
   const l = String(locale || '').toLowerCase();
   if (l.startsWith('es')) return 'es';
   if (l.startsWith('ru')) return 'ru';
+  if (/^fr(?:[-_]|$)/.test(l)) return 'fr'; // fr-FR, fr-BE, fr-CA, fr-CH...
   if (l.startsWith('zh')) return 'zh';
   if (l.startsWith('he') || l.startsWith('iw')) return 'he';
   if (/^pt(?:[-_]|$)/.test(l)) return 'pt'; // pt-BR, and pt-PT too: better than English
@@ -24,6 +25,7 @@ const UNITS = {
   he: { d: ' ימ׳', h: ' שע׳', m: ' דק׳', s: ' שנ׳' },
   pt: { d: ' d', h: ' h', m: ' min', s: ' s' },
   ru: { d: ' дн.', h: ' ч', m: ' мин', s: ' сек.' },
+  fr: { d: ' j', h: ' h', m: ' min', s: ' s' },
 };
 function duration(text, lang) {
   return text.replace(/(\d+)([dhms])\b/g, (all, n, unit) => n + UNITS[lang][unit]);
@@ -368,6 +370,75 @@ const RU_PATTERNS = [
   [/^(.+) is charged \((\d+)%\)\.$/, (m) => `Устройство «${m[1]}» заряжено (${m[2]}%).`],
 ];
 
+// French: 0 and 1 take the singular.
+const frPlural = (n, one, many) => (Number(n) < 2 ? one : many);
+function frDiagnosticAgo(text) {
+  if (text === 'just now') return 'à l\'instant';
+  const m = text.match(/^(\d+) (min|h|days) ago$/);
+  if (!m) return text;
+  return `il y a ${m[1]} ${m[2] === 'days' ? frPlural(m[1], 'jour', 'jours') : m[2]}`;
+}
+
+const FR_PATTERNS = [
+  [/^Updated (\d+[dhms]) ago$/, (m) => `Mis à jour il y a ${duration(m[1], 'fr')}`],
+  [/^(\d+[dhms]) ago$/, (m) => `il y a ${duration(m[1], 'fr')}`],
+  [/^~((?:\d+[dhm] ?)+) left$/, (m) => `Encore ~${duration(m[1], 'fr')}`],
+  [/^~((?:\d+[dhm] ?)+)$/, (m) => `~${duration(m[1], 'fr')}`],
+  [/^([\d.]+)% a day$/, (m) => `${m[1].replace('.', ',')} % par jour`],
+  [/^([\d.]+)% an hour$/, (m) => `${m[1].replace('.', ',')} % par heure`],
+  [/^Same as Settings \((\d+)%\)$/, (m) => `Comme dans les paramètres (${m[1]} %)`],
+  [/^Same as Settings \((\d+) days?\)$/, (m) => `Comme dans les paramètres (${m[1]} ${frPlural(m[1], 'jour', 'jours')})`],
+  [/^Charging, (\d+)%$/, (m) => `En charge, ${m[1]} %`],
+  [/^(\d+) hidden devices?$/, (m) => `${m[1]} ${frPlural(m[1], 'appareil masqué', 'appareils masqués')}`],
+  [/^(.*) · (\d+) channels?$/, (m) => `${m[1]} · ${m[2]} ${frPlural(m[2], 'canal', 'canaux')}`],
+  [/^Version (\S+)$/, (m) => `Version ${m[1]}`],
+  [/^Update available: (v\S+)$/, (m) => `Mise à jour disponible : ${m[1]}`],
+  [/^Update ready: (v\S+)$/, (m) => `Mise à jour prête : ${m[1]}`],
+  [/^Set up (.+)$/, (m) => `Configurer ${m[1]}`],
+  [/^(.+): open details$/, (m) => `${m[1]} : ouvrir le détail`],
+  // notifications, worded so the device's gender never matters
+  [/^(.+) is at (\d+)%\. Time to charge\.$/, (m) => `${m[1]} : ${m[2]} %. Il est temps de le recharger.`],
+  [/^(.+) is charging \((\d+)%\)\.$/, (m) => `${m[1]} : en charge (${m[2]} %).`],
+  [/^(.+) is charged \((\d+)%\)\.$/, (m) => `${m[1]} : charge terminée (${m[2]} %).`],
+  [/^(.+): last reading (\d+) days? ago\. The next one comes when Battery Hub can read it again\.$/, (m) => `${m[1]} : dernier relevé il y a ${m[2]} ${frPlural(m[2], 'jour', 'jours')}. Le prochain arrivera quand Battery Hub pourra de nouveau le lire.`],
+  // The check in Settings > Help (diagnostics.js).
+  [/^All (\d+) files match what was shipped\.$/, (m) => `Les ${m[1]} fichiers sont identiques à ceux d'origine.`],
+  [/^(\d+) of (\d+) files are missing or changed\.$/, (m) => `${m[1]} fichiers sur ${m[2]} sont absents ou modifiés.`],
+  [/^You have (\S+), the latest version\.$/, (m) => `Vous avez la ${m[1]}, la dernière version.`],
+  [/^You have (\S+)\. The latest is (\S+)\.$/, (m) => `Vous avez la ${m[1]}. La dernière est la ${m[2]}.`],
+  [/^You have (\S+)\. Couldn't reach GitHub to compare\.$/, (m) => `Vous avez la ${m[1]}. Impossible de joindre GitHub pour comparer.`],
+  [/^Working: found (\d+) devices? in (\d+) ms\.$/, (m) => `Fonctionne : ${m[1]} ${frPlural(m[1], 'appareil trouvé', 'appareils trouvés')} en ${m[2]} ms.`],
+  [/^Working: Windows has a battery reading for (\d+) devices?\.$/, (m) => `Fonctionne : Windows a un relevé de batterie pour ${m[1]} ${frPlural(m[1], 'appareil', 'appareils')}.`],
+  [/^(\d+) in the last week\.$/, (m) => `${m[1]} au cours de la dernière semaine.`],
+  [/^(.+?) The app was ended from outside (\d+) times? \(Windows shutting down, or ended in Task Manager\), which isn't counted\.$/, (m) => `${bhTranslate(m[1], 'fr')} L'application a été fermée de l'extérieur ${m[2]} fois (arrêt de Windows ou Gestionnaire des tâches), ce qui n'est pas compté.`],
+  [/^Last read (.+)\.$/, (m) => `Dernier relevé ${frDiagnosticAgo(m[1])}.`],
+  [/^Didn't answer, so it may be asleep\. Last read (.+)\.$/, (m) => `Pas de réponse, il est peut-être en veille. Dernier relevé ${frDiagnosticAgo(m[1])}.`],
+  [/^Can't read it: (.+)$/, (m) => `Lecture impossible : ${m[1]}`],
+  [/^The check couldn't finish: (.+)$/, (m) => `La vérification n'a pas pu se terminer : ${bhTranslate(m[1], 'fr')}`],
+  [/^(Opens GitHub with the report filled in|Your browser opened with the report filled in)\. Nothing is posted until you submit it there\. You need a free GitHub account\. Issues are public, so your user name, device serials and Bluetooth details are left out\.( This report is too long for a link, so the full version is also copied for you to paste in\.)?$/, (m) => (m[1].startsWith('Opens') ? 'Ouvre GitHub avec le rapport déjà rempli.' : 'Votre navigateur s\'est ouvert avec le rapport déjà rempli.')
+    + ' Rien n\'est publié tant que vous ne l\'envoyez pas là-bas. Un compte GitHub gratuit est nécessaire.'
+    + ' Les issues sont publiques : votre nom d\'utilisateur, les numéros de série des appareils et les détails Bluetooth sont retirés.'
+    + (m[2] ? ' Ce rapport est trop long pour un lien : la version complète a aussi été copiée pour que vous puissiez la coller.' : '')],
+  // The rest of the Help panel (support.js).
+  [/^Sent as report #(\d+)\. Replies show up in Settings → Help → Your reports, and you'll get a notification\.$/, (m) => `Envoyé sous le rapport n° ${m[1]}. Les réponses apparaîtront dans Paramètres → Aide → Vos rapports, et vous recevrez une notification.`],
+  [/^Sent as report #(\d+)\. The device will be added to the list\.$/, (m) => `Envoyé sous le rapport n° ${m[1]}. L'appareil sera ajouté à la liste.`],
+  [/^It couldn't be sent: (.+)$/, (m) => `L'envoi a échoué : ${bhTranslate(m[1], 'fr')}`],
+  [/^Your reports couldn't be loaded: (.+)$/, (m) => `Impossible de charger vos rapports : ${bhTranslate(m[1], 'fr')}`],
+  [/^Open report #(\d+)$/, (m) => `Ouvrir le rapport n° ${m[1]}`],
+  [/^Someone with the same device opened report #(\d+)\. Add yours to it instead of starting a new one\.$/, (m) => `Quelqu'un avec le même appareil a ouvert le rapport n° ${m[1]}. Ajoutez-y le vôtre plutôt que d'en créer un nouveau.`],
+  [/^This device was looked at in report #(\d+), which has the answer\. Add yours there if something changed\.$/, (m) => `Cet appareil a été étudié dans le rapport n° ${m[1]}, qui contient la réponse. Ajoutez-y le vôtre si quelque chose a changé.`],
+  [/^Battery Hub opened a report on it (.+)\. Add anything new as a comment there\.$/, (m) => `Battery Hub a ouvert un rapport à son sujet ${m[1]}. Ajoutez-y toute nouveauté en commentaire.`],
+  [/^(.+) This problem may already be fixed\. Update, then scan again\.$/, (m) => `${bhTranslate(m[1], 'fr')} Ce problème est peut-être déjà corrigé. Mettez à jour, puis relancez l'analyse.`],
+  [/^The report couldn't be made: (.+)$/, (m) => `Impossible de créer le rapport : ${bhTranslate(m[1], 'fr')}`],
+  [/^The form couldn't be opened: (.+)$/, (m) => `Impossible d'ouvrir le formulaire : ${bhTranslate(m[1], 'fr')}`],
+  [/^Opens GitHub with the device filled in, so it can be listed and built in for everyone\. Nothing is posted until you submit it there\. (.+)$/, (m) => `Ouvre GitHub avec l'appareil déjà rempli, pour qu'il soit ajouté à la liste et intégré pour tout le monde. Rien n'est publié tant que vous ne l'envoyez pas là-bas. ${bhTranslate(m[1], 'fr')}`],
+  // Set up a device: the scan and the choice of the battery value (app.js)
+  [/^The scan takes (\d+) seconds\. While it runs, turn the device off and on once or twice, because many devices only report their battery at power on\. If the device has its own app, keep it open\.$/, (m) => `L'analyse dure ${m[1]} secondes. Pendant ce temps, éteignez et rallumez l'appareil une ou deux fois, car beaucoup d'appareils n'indiquent leur batterie qu'à l'allumage. Si l'appareil a sa propre application, laissez-la ouverte.`],
+  [/^Scan failed: (.+)$/, (m) => `L'analyse a échoué : ${bhTranslate(m[1], 'fr')}`],
+  [/^Channel 0x([0-9a-fA-F]+), (\w+) report (\d+), seen (\d+) times$/, (m) => `Canal 0x${m[1]}, rapport ${({ input: 'd\'entrée', output: 'de sortie', feature: 'de fonctionnalité' })[m[2]] || m[2]} ${m[3]}, vu ${m[4]} fois`],
+  [/^Battery from (\d+)% to (\d+)%, between (\d+)% and (\d+)%\. Use the arrow keys to read each point\.$/, (m) => `Batterie de ${m[1]} % à ${m[2]} %, entre ${m[3]} % et ${m[4]} %. Utilisez les flèches du clavier pour lire chaque point.`],
+];
+
 function bhTranslate(text, lang) {
   if (lang === 'en' || text == null) return text;
   const s = String(text);
@@ -385,8 +456,8 @@ function bhTranslate(text, lang) {
       if (m && forms[lang]) { out = forms[lang](m, lang); break; }
     }
   }
-  if (out === undefined && lang === 'ru') {
-    for (const [re, format] of RU_PATTERNS) {
+  if (out === undefined && (lang === 'ru' || lang === 'fr')) {
+    for (const [re, format] of (lang === 'fr' ? FR_PATTERNS : RU_PATTERNS)) {
       const m = normalized.match(re);
       if (m) { out = format(m); break; }
     }

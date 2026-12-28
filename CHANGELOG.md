@@ -6,6 +6,9 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- French. Pick **Français** in Settings > Appearance > Language, or leave it on **System** with Windows in French. Every text on screen, the tray menu and the notifications are translated, with French plurals and dates.
+
 ## [2.1.4] - 2026-12-24
 
 ### Fixed
