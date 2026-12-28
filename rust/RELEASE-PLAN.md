@@ -213,6 +213,9 @@ Seen working in the real package (a 2.1.4 package built from its tag, both signe
 - Beside a beta: the Store's copy keeps its own settings, the beta's stay untouched.
 - Without WebView2 a message says so, with Microsoft's address (Tauri's own one, not `page_missing`).
 
+Microsoft's App Certification Kit gives it the same overall result as the 2.1.4 package (WARNING, from its DPI test, in both).
+The one difference is optional: `LargeTile.scale-400.png`, the same picture as in 2.1.4, is over 200 KB.
+
 Two faults were found this way and fixed (11791ea): the Start with Windows switch crashed the Store's copy
 (the MTA ended with the first call's thread), and beside a beta it opened the beta's settings, not its own.
 
