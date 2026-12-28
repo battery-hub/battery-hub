@@ -11,7 +11,9 @@ const LOGITECH = 0x046d;
 // c548 is the Bolt receiver (issue #569: MX Keys S and MX Master 3S on one Bolt showed as one card). Bolt
 // keeps its pairings at other 0xB5 sub-addresses (Solaar, BoltReceiver): 0x50+slot <sub> <kind in the low
 // nibble> <wpid lo> <wpid hi> <serial ..>, and the name at 0x60+slot, asked with 01: <sub> 01 <length>
-// <ASCII...>. Bolt is not confirmed on hardware yet.
+// <ASCII...>. That answer has room for 13 characters; a longer name goes on in the answer to 02:
+// <sub> 02 <ASCII...>. On hardware (two devices on one Bolt, #569; an MX Anywhere 3S, wpid b037:
+// 61 01 0e "MX Anywhere 3", then 61 02 "S").
 const BOLT = 0xc548;
 const RECEIVER_PIDS = [0xc547, BOLT]; // receivers split into one card per paired device
 // Lightspeed receivers that hold one device (Linux's hid-logitech-dj lists c539 and c53f as its
@@ -19,7 +21,7 @@ const RECEIVER_PIDS = [0xc547, BOLT]; // receivers split into one card per paire
 // device which unit it is (see hidpp.identify), and its cable card joins it (issue #243, G903).
 const SINGLE_RECEIVER_PIDS = [0xc539, 0xc53f, 0xc543]; // c543: the G PRO 2 LIGHTSPEED's receiver (Linux hid-logitech-dj, #489)
 const isSingleReceiver = (device) => device.vendorId === LOGITECH && SINGLE_RECEIVER_PIDS.includes(device.productId);
-const KINDS = { 1: 'Logitech keyboard', 2: 'Logitech mouse' };
+const { LOGITECH_KINDS: KINDS, LOGITECH_DEVICE } = require('../names'); // until the receiver gives the name
 const DEVICE_TYPES = { 1: 'keyboard', 2: 'mouse' }; // for the icon: a short name like "G913 TKL" can't tell
 
 const hasChannel = (device, usage) => device.channels.some((c) => c.usagePage === 0xff00 && c.usage === usage);
@@ -66,10 +68,21 @@ function parseBoltPairing(params) {
   return { wpid, kind: params[1] & 0x0f };
 }
 
-function parseBoltName(params) {
-  const length = Math.min(14, params[2] || 0);
-  if (!length || params.length < 3 + length) return null;
-  return String.fromCharCode(...params.slice(3, 3 + length)).replace(/\0+$/, '') || null;
+// params: the answer to 01; more: the answer to 02, for a name longer than the first answer holds.
+function parseBoltName(params, more = null) {
+  const length = params[2] || 0;
+  if (!length) return null;
+  let bytes = Array.from(params.slice(3, 3 + length));
+  if (bytes.length < length && more) bytes = bytes.concat(Array.from(more.slice(2, 2 + length - bytes.length)));
+  if (bytes.length < length) return null;
+  return String.fromCharCode(...bytes).replace(/\0+$/, '') || null;
+}
+const boltNameGoesOn = (params) => (params[2] || 0) > params.length - 3;
+
+async function readBoltName(ask, slot) {
+  const first = await ask(0x60 + slot, 0x01);
+  if (!boltNameGoesOn(first)) return parseBoltName(first);
+  return parseBoltName(first, await ask(0x60 + slot, 0x02));
 }
 
 // Device name (0xB5 0x40+n): <sub> <length> <ASCII...>
@@ -86,7 +99,7 @@ function childOf(parent, { slot, wpid, kind, name }) {
   const child = {
     ...base,
     id: `${parent.id}:${wpidHex(wpid)}`,
-    product: name || KINDS[kind] || 'Logitech device',
+    product: name || KINDS[kind] || LOGITECH_DEVICE,
     receiver: { slot, wpid, kind },
   };
   if (DEVICE_TYPES[kind]) child.deviceType = DEVICE_TYPES[kind];
@@ -115,8 +128,8 @@ const TIMEOUT = /^timeout/;
 // a reply can also be lost (G HUB talks to the same receiver), so what it held before is kept. Any
 // other failure means the receiver could not be reached, and the whole scan counts as unanswered.
 // The registers of one kind of receiver: where its pairings and names sit and how to read them.
-const UNIFYING_LAYOUT = { pairing: (slot) => [PAIRING + slot - 1], name: (slot) => [NAME + slot - 1], parsePairing, parseName };
-const BOLT_LAYOUT = { pairing: (slot) => [0x50 + slot], name: (slot) => [0x60 + slot, 0x01], parsePairing: parseBoltPairing, parseName: parseBoltName };
+const UNIFYING_LAYOUT = { pairing: (slot) => [PAIRING + slot - 1], parsePairing, readName: async (ask, slot) => parseName(await ask(NAME + slot - 1)) };
+const BOLT_LAYOUT = { pairing: (slot) => [0x50 + slot], parsePairing: parseBoltPairing, readName: readBoltName };
 const layoutOf = (device) => (device.productId === BOLT ? BOLT_LAYOUT : UNIFYING_LAYOUT);
 
 async function scanReceiver(ask, layout = UNIFYING_LAYOUT) {
@@ -136,7 +149,7 @@ async function scanReceiver(ask, layout = UNIFYING_LAYOUT) {
     }
     if (!pairing) continue;
     let name = null;
-    try { name = layout.parseName(await ask(...layout.name(slot))); } catch (_) {}
+    try { name = await layout.readName(ask, slot); } catch (_) {}
     devices.push({ slot, ...pairing, name });
   }
   return { answered, devices, timedOut };

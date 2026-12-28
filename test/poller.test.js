@@ -889,3 +889,40 @@ test('#601: a 0 % from the receiver of a sleeping headset reads as off and keeps
   assert.equal(devices.mouse.lastReading.capacity, 0);
   delete devices.mouse;
 });
+
+test('a card saved under a stand-in name takes the name the device list gives later', async () => {
+  const saved = hidClient.enumerate;
+  try {
+    devices.mouse = { id: 'mouse', driverId: 'generic', product: 'Logitech mouse' };
+    hidClient.enumerate = async () => [{ id: 'mouse', product: 'MX Anywhere 3S' }];
+    await pollWithChangeMidRead(() => {}, () => finishRead.resolve({ capacity: 80, charging: false }));
+    assert.equal(devices.mouse.product, 'MX Anywhere 3S');
+    // a real name is never replaced, nor by a stand-in; the owner's own name is kept apart
+    devices.mouse.customName = 'Ma souris';
+    hidClient.enumerate = async () => [{ id: 'mouse', product: 'Logitech mouse' }];
+    await pollWithChangeMidRead(() => {}, () => finishRead.resolve({ capacity: 80, charging: false }));
+    assert.equal(devices.mouse.product, 'MX Anywhere 3S');
+    assert.equal(devices.mouse.customName, 'Ma souris');
+  } finally {
+    hidClient.enumerate = saved;
+    delete devices.mouse;
+  }
+});
+
+test('a K65 PLUS card saved under its dongle\'s name takes the keyboard\'s name; a name typed or set later stays', async () => {
+  const saved = hidClient.enumerate;
+  const dongle = { id: 'kb', vendorId: 0x1b1c, productId: 0x2b07, product: 'K65 PLUS Wireless Receiver', channels: [{ path: 'a', usagePage: 0xff42, usage: 0x01 }] };
+  try {
+    devices.kb = { id: 'kb', driverId: 'tabled', product: 'K65 PLUS Wireless Receiver', deviceType: 'keyboard' };
+    hidClient.enumerate = async () => [dongle];
+    await pollWithChangeMidRead(() => {}, () => finishRead.resolve({ capacity: 98, charging: false }));
+    assert.equal(devices.kb.product, 'K65 PLUS Wireless');
+    // a card whose name no longer is the dongle's own is left alone
+    devices.kb.product = 'Something else';
+    await pollWithChangeMidRead(() => {}, () => finishRead.resolve({ capacity: 98, charging: false }));
+    assert.equal(devices.kb.product, 'Something else');
+  } finally {
+    hidClient.enumerate = saved;
+    delete devices.kb;
+  }
+});

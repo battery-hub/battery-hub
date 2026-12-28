@@ -420,6 +420,11 @@ const tableKindOf = (d) => {
   const driver = detectDriver(d);
   return driver && driver.id === 'tabled' ? require('./hid/drivers/table').iconKind(d) : null;
 };
+// The name a table entry gives a receiver made for one product (the K65 PLUS dongle).
+const tableNameOf = (d) => {
+  const driver = detectDriver(d);
+  return driver && driver.id === 'tabled' ? require('./hid/drivers/table').cardName(d) : null;
+};
 
 ipcMain.handle('devices:list-live', async () => {
   const [devices, systemDevices] = await Promise.all([hidClient.enumerate({ fresh: true }), system.scan()]);
@@ -429,7 +434,7 @@ ipcMain.handle('devices:list-live', async () => {
     serialNumber: d.serialNumber,
     vendorId: d.vendorId,
     productId: d.productId,
-    product: d.product,
+    product: tableNameOf(d) || d.product,
     manufacturer: d.manufacturer,
     channelCount: d.channels.length,
     suggestedDriver: detectDriver(d) ? detectDriver(d).id : null,

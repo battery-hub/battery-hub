@@ -1105,8 +1105,10 @@ const DEVICES = [
     ],
   },
   {
-    // The K65 PLUS Wireless dongle (HaloBattery #154, on hardware: 01 02 00 e8 03 = 100 %).
+    // The K65 PLUS Wireless dongle (HaloBattery #154, on hardware: 01 02 00 e8 03 = 100 %). It is made for
+    // that keyboard and names itself "K65 PLUS Wireless Receiver", so the card is named after the keyboard.
     name: 'Corsair K65 PLUS Wireless (dongle)', family: 'Corsair wireless keyboards', kind: 'keyboard', vendorId: 0x1b1c, productIds: [0x2b07],
+    cardName: 'K65 PLUS Wireless',
     channel: { usagePage: 0xff42, usage: 0x01 }, // the 0x0002 notice channel is never written
     steps: [olhStep(BRAGI_HEADSET, 0x0f, bragiBattery)],
   },
@@ -2912,4 +2914,11 @@ function iconKind(logicalDevice) {
   return entry && ICON_KINDS.has(entry.kind) ? entry.kind : null;
 }
 
-module.exports = { DEVICES, find, iconKind };
+// The card's name for a receiver made for one product, which names itself rather than the device
+// (cardName on its entry); null for every other device, which keeps the name Windows gives it.
+function cardName(logicalDevice) {
+  const entry = find(logicalDevice);
+  return (entry && entry.cardName) || null;
+}
+
+module.exports = { DEVICES, find, iconKind, cardName };
