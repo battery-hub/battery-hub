@@ -1002,7 +1002,7 @@ fn window_toggle_maximize(window: tauri::WebviewWindow) {
 // ---- start ----
 
 fn roaming(app: &AppHandle) -> PathBuf {
-    app.path().data_dir().unwrap_or_else(|_| std::env::temp_dir())
+    msix::settings_root(app.path().data_dir().unwrap_or_else(|_| std::env::temp_dir()), [DATA_DIR, ELECTRON_DIR])
 }
 
 /// battery-hub.log, in the settings folder (made here if it is new).
