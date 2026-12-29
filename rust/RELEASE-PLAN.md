@@ -175,7 +175,7 @@ devices for 1-2 weeks; fixes go into further betas.
 - **The Microsoft Store gets 3.0.0 together with the release and the new website** (the user, later on
   2026-12-22, in the website session; it replaces "Store users stay on the Electron app for now"). The
   GitHub installer still never closes or removes the Store's copy: the Store updates that one itself.
-  The package is built and tried, not sent; see "The Store package" below.
+  The package is sent and held; see "The Store package" below.
 - **The switch from a real Electron install** is tested in Windows Sandbox, through the Electron app's
   own updater, before 3.0.0 is published. A first round passed on 2026-12-23 (8e48b8a built with the final
   identity as 3.0.0-beta.2, unsigned; Electron 2.1.3 built here, its update address pointed at a local server):
@@ -195,7 +195,7 @@ devices for 1-2 weeks; fixes go into further betas.
   higher number (without the line: everyone). It holds back only the Electron app's updater: the betas'
   updater and a download by hand get 3.0.0 at once.
 
-### The Store package (built and tried in Windows Sandbox, 2026-12-28; not sent)
+### The Store package (built and tried in Windows Sandbox, 2026-12-28; sent, held, 2026-12-29)
 
 `rust/scripts/store.ps1`, after `release.ps1 -Channel final`, packs the program that built into
 `rust/dist-store/Battery-Hub-Store-<version>.msix`: the manifest is `rust/store/AppxManifest.xml`, the identity
@@ -222,11 +222,15 @@ Two faults were found this way and fixed (11791ea): the Start with Windows switc
 Not covered: the Store's own signature and update, real devices, sign-in with Windows, the startup task when
 switched off in Task Manager, Windows 10. Scripts: `.claude/rust-targets/sandbox/store.wsb`, `store-in`, `store-out`.
 
-**Sending it.** `store.yml` runs on every full release and builds the ELECTRON package from the tag. This
-branch has no `store.yml`, so a 3.0.0 tag from here would send nothing; with the Electron one merged in it
-would send the wrong app. It needs a Rust version before the 3.0.0 tag. Certification takes days, so the
-package goes in before release day and waits for it (a publishing hold or date for this one release; the
-usual rule is to publish by itself). Submitting needs the user's own OK.
+**Sent for certification 2026-12-29**, with the user's OK, held: `TargetPublishMode` came back `Manual`, so it
+goes live only when Publish now is pressed in Partner Center, after the GitHub release. Run 52571516401 of `store.yml`
+from branch `claude/store-3.0` (2913392, not on main) took the package from a draft release (deleted since) and
+checked its SHA-256 (b6a17d6f...). It ended at `CommitStarted`; whether Microsoft passes it shows only in Partner Center.
+
+Until it is live, no other Store run: a new submission replaces the held one (2.1.2's upload deleted the held 2.1.1).
+So the 3.0.0 tag has to be on a commit WITHOUT main's `store.yml`, which runs on every full release and
+would send an Electron package built from the tag. This branch has none. The same goes for a 2.1.x release.
+After 3.0.0 `store.yml` needs a Rust version.
 
 ## Stage 4: switch-over release 3.0.0
 
