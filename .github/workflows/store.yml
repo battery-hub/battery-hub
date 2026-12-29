@@ -19,9 +19,17 @@ on:
       tag:
         description: 'Version tag to send, e.g. v2.1.1'
         required: true
+      draft:
+        description: 'Send the .msix attached to this draft release (named in "tag") instead of building one'
+        type: boolean
+        default: false
+      sha256:
+        description: 'With draft: the SHA-256 the .msix must have'
+        default: ''
 
+# write: only a token that may write sees draft releases. Nothing here writes to the repository.
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   store:
@@ -31,20 +39,41 @@ jobs:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
       PRODUCT_ID: 9NNT29WSSV7S
     steps:
+      # A package made elsewhere (3.0.0: rust/scripts/store.ps1), sent before its release is public. It
+      # waits after certification until someone selects Publish now in Partner Center.
+      - name: Take the package from the draft release
+        if: ${{ inputs.draft }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA256: ${{ inputs.sha256 }}
+        run: |
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern 'Battery-Hub-Store-*.msix' --dir dist/store
+          if ($LASTEXITCODE) { throw "No package in the draft release $env:TAG" }
+          $msix = @(Get-ChildItem dist/store/*.msix)
+          if ($msix.Count -ne 1) { throw "Expected one package, found $($msix.Count)" }
+          $sha = (Get-FileHash $msix[0].FullName -Algorithm SHA256).Hash
+          if ($sha -ne $env:SHA256) { throw "The package's SHA-256 is $sha, not $env:SHA256" }
+          Write-Host "$($msix[0].Name) $sha"
+
       - name: Checkout the released version
+        if: ${{ !inputs.draft }}
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.release.tag_name || inputs.tag }}
 
       - name: Setup Node
+        if: ${{ !inputs.draft }}
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
       - name: Install dependencies
+        if: ${{ !inputs.draft }}
         run: npm ci
 
       - name: Build the Store package
+        if: ${{ !inputs.draft }}
         run: npm run store
 
       - name: Install the Microsoft Store CLI
@@ -88,10 +117,12 @@ jobs:
       # The new draft also copies the last submission's publish setting. That was "Don't publish until
       # I select Publish now" (Manual), so 2.1.1 and 2.1.2 never went live by themselves: always
       # set it to publish as soon as Microsoft certifies it.
-      - name: Set What's new and publish by itself
+      # A package from a draft release is held (Manual) instead: its GitHub release comes first.
+      - name: Set What's new and when it is published
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.draft && 'Manual' || 'Immediate' }}
         run: |
           $body = (gh release view $env:TAG --repo $env:GITHUB_REPOSITORY --json body --jq .body) -join "`n"
           $text = $body -replace '\r', '' `
@@ -106,13 +137,14 @@ jobs:
           foreach ($lang in $submission.Listings.PSObject.Properties.Name) {
             $submission.Listings.$lang.BaseListing.ReleaseNotes = $text
           }
-          $submission.TargetPublishMode = 'Immediate'
+          $submission.TargetPublishMode = $env:MODE
           $file = Join-Path $env:RUNNER_TEMP 'submission.json'
           $submission | ConvertTo-Json -Depth 100 -Compress | Out-File -Encoding utf8 $file
           msstore submission update $env:PRODUCT_ID (Get-Content -Raw $file)
           if ($LASTEXITCODE) { throw 'Partner Center did not take the update' }
           $mode = (msstore submission get $env:PRODUCT_ID | ConvertFrom-Json).TargetPublishMode
-          if ($mode -ne 'Immediate') { throw "The submission would wait for Publish now (TargetPublishMode is '$mode')" }
+          Write-Host "TargetPublishMode: $mode"
+          if ($mode -ne $env:MODE) { throw "TargetPublishMode is '$mode', not '$env:MODE'" }
 
       - name: Send for certification
         shell: pwsh
