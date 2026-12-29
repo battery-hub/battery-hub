@@ -69,7 +69,7 @@ Download `Battery-Hub-Installer-x.y.z.exe` from the [latest release](https://git
 <summary><strong>Verifying a download</strong></summary>
 <br>
 
-Every release is built and published by [GitHub Actions](.github/workflows/release.yml) from a tagged commit, with no files uploaded by hand, and each one includes a `SHA256SUMS.txt`. In the folder you downloaded the installer to, run:
+Each release includes a `SHA256SUMS.txt`. The 2.x releases are built and published by [GitHub Actions](.github/workflows/release.yml) from a tagged commit; 3.0.0 was built on the developer's PC from the source at the `v3.0.0` tag and uploaded from there. In the folder you downloaded the installer to, run:
 
 ```powershell
 Get-FileHash .\Battery-Hub-Installer-*.exe -Algorithm SHA256
@@ -228,7 +228,7 @@ If a device misbehaves, please [report it](https://github.com/battery-hub/batter
 - **A device isn't recognised.** After two scans that find nothing, or three failed reads in a row, a **Send device report** button appears. It opens a filled-in device request on GitHub for you to check and submit.
 - **Nothing is captured during a scan.** Run it again and turn the device off and on while it runs.
 - **"Can't read this device's battery."** Some devices block battery requests in their driver and can't be read.
-- **MCHOSE V9 Turbo+ says "needs Python + hid module".** This headset is read through Python. Install [Python](https://www.python.org/downloads/), then run `pip install hidapi`.
+- **MCHOSE V9 Turbo+ says "needs Python + hid module".** Only version 2 reads this headset through Python. Update to version 3, which doesn't need it.
 - **Logs** are written to `%APPDATA%\battery-hub\battery-hub.log`.
 
 ## Privacy

@@ -69,7 +69,7 @@ winget install DORON177.BatteryHub
 <summary><strong>验证下载</strong></summary>
 <br>
 
-每个版本都由 [GitHub Actions](.github/workflows/release.yml) 从带标签的提交自动构建和发布，不会手动上传任何文件，并附带 `SHA256SUMS.txt`。在下载安装程序的文件夹中运行：
+每个版本都附带 `SHA256SUMS.txt`。2.x 版本由 [GitHub Actions](.github/workflows/release.yml) 从带标签的提交自动构建和发布；3.0.0 由开发者在自己的电脑上从 `v3.0.0` 标签的源代码构建并上传。在下载安装程序的文件夹中运行：
 
 ```powershell
 Get-FileHash .\Battery-Hub-Installer-*.exe -Algorithm SHA256
@@ -111,7 +111,7 @@ Battery Hub 可直接读取罗技、雷蛇、赛睿、HyperX、海盗船、华�
 - **设备无法识别。** 两次扫描都没有结果，或连续三次读取失败后，会出现 **发送设备报告** 按钮。它会在 GitHub 上打开一份已填好的设备请求，供你检查后提交。
 - **扫描没有捕获到任何内容。** 重新扫描，并在扫描时将设备关闭再打开。
 - **"无法读取此设备的电量。"** 有些设备在驱动层面阻止电量查询，无法读取。
-- **MCHOSE V9 Turbo+ 显示 "needs Python + hid module"。** 这款耳机通过 Python 读取。请安装 [Python](https://www.python.org/downloads/)，然后运行 `pip install hidapi`。
+- **MCHOSE V9 Turbo+ 显示 "needs Python + hid module"。** 只有版本 2 通过 Python 读取这款耳机。请更新到版本 3，它不需要 Python。
 - **日志** 保存在 `%APPDATA%\battery-hub\battery-hub.log`。
 
 ## 隐私

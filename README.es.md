@@ -69,7 +69,7 @@ Descarga `Battery-Hub-Installer-x.y.z.exe` de la [última versión](https://gith
 <summary><strong>Verificar una descarga</strong></summary>
 <br>
 
-Cada versión la compila y publica [GitHub Actions](.github/workflows/release.yml) a partir de un commit etiquetado, sin archivos subidos a mano, y cada una incluye un `SHA256SUMS.txt`. En la carpeta donde descargaste el instalador, ejecuta:
+Cada versión incluye un `SHA256SUMS.txt`. Las versiones 2.x las compila y publica [GitHub Actions](.github/workflows/release.yml) a partir de un commit etiquetado; la 3.0.0 se compiló en el PC del desarrollador a partir del código de la etiqueta `v3.0.0` y se subió desde allí. En la carpeta donde descargaste el instalador, ejecuta:
 
 ```powershell
 Get-FileHash .\Battery-Hub-Installer-*.exe -Algorithm SHA256
@@ -111,7 +111,7 @@ Consulta la [lista completa de dispositivos](README.md#supported-devices) (en in
 - **Un dispositivo no se reconoce.** Tras dos escaneos sin resultados, o tres lecturas fallidas seguidas, aparece el botón **Enviar informe del dispositivo**. Abre en GitHub una solicitud ya rellenada para que la revises y la envíes.
 - **El escaneo no captura nada.** Vuelve a ejecutarlo y apaga y enciende el dispositivo mientras se escanea.
 - **"No se puede leer la batería de este dispositivo."** Algunos dispositivos bloquean las consultas de batería en su controlador y no se pueden leer.
-- **MCHOSE V9 Turbo+ muestra "needs Python + hid module".** Estos auriculares se leen mediante Python. Instala [Python](https://www.python.org/downloads/) y luego ejecuta `pip install hidapi`.
+- **MCHOSE V9 Turbo+ muestra "needs Python + hid module".** Solo la versión 2 lee estos auriculares mediante Python. Actualiza a la versión 3, que no lo necesita.
 - **Los registros** se guardan en `%APPDATA%\battery-hub\battery-hub.log`.
 
 ## Privacidad

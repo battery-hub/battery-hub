@@ -71,7 +71,7 @@ winget install DORON177.BatteryHub
 <summary><strong>אימות ההורדה</strong></summary>
 <br>
 
-‏כל גרסה נבנית ומתפרסמת על ידי [GitHub Actions](.github/workflows/release.yml) מתוך commit מתויג, בלי קבצים שהועלו ידנית, וכל אחת כוללת `SHA256SUMS.txt`. בתיקייה שאליה הורדתם את קובץ ההתקנה, הריצו:
+‏כל גרסה כוללת `SHA256SUMS.txt`. גרסאות 2.x נבנות ומתפרסמות על ידי [GitHub Actions](.github/workflows/release.yml) מתוך commit מתויג; גרסה 3.0.0 נבנתה במחשב של המפתח מהקוד שבתגית `v3.0.0` והועלתה משם. בתיקייה שאליה הורדתם את קובץ ההתקנה, הריצו:
 
 ```powershell
 Get-FileHash .\Battery-Hub-Installer-*.exe -Algorithm SHA256
@@ -113,7 +113,7 @@ Get-FileHash .\Battery-Hub-Installer-*.exe -Algorithm SHA256
 - ‏**מכשיר לא מזוהה.** אחרי שתי סריקות בלי תוצאה, או שלוש קריאות שנכשלו ברצף, מופיע הכפתור **שליחת דוח מכשיר**. הוא פותח ב-GitHub בקשה ממולאת לבדיקה ולשליחה שלכם.
 - ‏**הסריקה לא קלטה כלום.** הריצו אותה שוב, וכבו והדליקו את המכשיר בזמן הסריקה.
 - ‏**"לא ניתן לקרוא את הסוללה של המכשיר הזה."** חלק מהמכשירים חוסמים בקשות סוללה בדרייבר שלהם ואי אפשר לקרוא אותם.
-- ‏**MCHOSE V9 Turbo+ מציג "needs Python + hid module".** האוזניות האלה נקראות דרך Python. התקינו [Python](https://www.python.org/downloads/) והריצו `pip install hidapi`.
+- ‏**MCHOSE V9 Turbo+ מציג "needs Python + hid module".** רק גרסה 2 קוראת את האוזניות האלה דרך Python. עדכנו לגרסה 3, שלא צריכה אותו.
 - ‏**יומנים** נשמרים ב-`%APPDATA%\battery-hub\battery-hub.log`.
 
 ## ‏פרטיות

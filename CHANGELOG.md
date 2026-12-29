@@ -6,6 +6,10 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-30
+
+The app is rewritten in Rust. Its source is at the `v3.0.0` tag, in `rust/`.
+
 ### Added
 - About 1,200 new USB ids: hundreds of mice, keyboards, headsets, controllers and microphones, and many devices on their charging cable, so the card can show them charging. They come from the makers' own software and from other open projects. None of them is confirmed on hardware here yet, and the app says so; the full list is in the README.
   - Razer Wolverine V3 Pro, V4 Pro and Raiju V3 Pro Signature controllers. On the dongle they are asked only every 20 minutes, because each question would keep the controller awake.

@@ -31,6 +31,6 @@ Useful context when assessing a report:
 ## Note on code signing
 
 Release installers are **not code-signed**, so Windows SmartScreen will warn on download.
-Every release is built by GitHub Actions from a tagged commit and published with a
-`SHA256SUMS.txt` checksum — see
+Every release is published with a `SHA256SUMS.txt` checksum. The 2.x releases are built by
+GitHub Actions from a tagged commit; 3.0.0 was built on the developer's PC — see
 [Verifying a download](README.md#verifying-a-download).
