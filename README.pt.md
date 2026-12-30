@@ -13,6 +13,7 @@
 
 <p>
   <a href="https://github.com/battery-hub/battery-hub/releases/latest"><img src=".github/readme/download-pt.svg" height="44" alt="Baixar para Windows" /></a>
+  <a href="https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=readme"><img src=".github/readme/store.svg" height="44" alt="Microsoft Store" /></a>
   <a href="https://battery-hub.github.io/battery-hub/coffee.html?from=readme"><img src=".github/readme/coffee-pt.svg" height="44" alt="Pague um café" /></a>
 </p>
 
@@ -36,6 +37,8 @@ O Battery Hub lê o nível de bateria dos seus dispositivos sem fio direto dos r
   <a href="#privacidade">Privacidade</a>
 </p>
 
+<img src=".github/readme/tour-pt.png" width="100%" alt="O painel da bandeja com cada dispositivo e seu nível, e uma semana de histórico com o tempo restante, o consumo e a última recarga" />
+
 ## Recursos
 
 - **Todos os dispositivos em um só lugar**: mouses, teclados, headsets e controles, cada um com um anel de carga colorido.
@@ -49,21 +52,25 @@ O Battery Hub lê o nível de bateria dos seus dispositivos sem fio direto dos r
 
 ## Instalação
 
+**Microsoft Store**
+
+Baixe na [Microsoft Store](https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=readme). A loja instala sem o aviso do SmartScreen e mantém o app atualizado.
+
+**Instalador**
+
+Baixe `Battery-Hub-Installer-x.y.z.exe` da [versão mais recente](https://github.com/battery-hub/battery-hub/releases/latest) e execute. O Battery Hub é instalado para o usuário atual e não precisa de permissões de administrador.
+
 **Gerenciador de Pacotes do Windows**
 
 ```powershell
 winget install DORON177.BatteryHub
 ```
 
-**Instalador**
-
-Baixe `Battery-Hub-Installer-x.y.z.exe` da [versão mais recente](https://github.com/battery-hub/battery-hub/releases/latest) e execute. O Battery Hub é instalado para o usuário atual e não precisa de permissões de administrador.
-
 > [!NOTE]
 > O instalador não tem assinatura digital, então o Windows SmartScreen pode mostrar **"O Windows protegeu o computador"**. Selecione **Mais informações → Executar assim mesmo**. Certificados de assinatura têm um custo anual que este projeto gratuito não consegue pagar.
 
 > [!WARNING]
-> O Battery Hub só é publicado em [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub), [battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/) e no winget (`DORON177.BatteryHub`). Outros sites que usam o nome, como battery-hub.net, não são este projeto. Não baixe deles.
+> O Battery Hub só é publicado em [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub), [battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/), na [Microsoft Store](https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=readme) e no winget (`DORON177.BatteryHub`). Outros sites que usam o nome, como battery-hub.net, não são este projeto. Não baixe deles.
 
 <details>
 <summary><strong>Verificar um download</strong></summary>
@@ -92,7 +99,7 @@ Abra **Adicionar dispositivo**. Os dispositivos que o Battery Hub reconhece apar
 
 ### O painel
 
-Cada cartão mostra o nível com um anel verde, amarelo ou vermelho, se está carregando, um gráfico de histórico, o tempo restante e a idade da leitura. Clique em um cartão para ver o histórico completo. No menu ⋯ você pode renomear um dispositivo, trocar o ícone ou ocultá-lo, e pode arrastar os cartões para reorganizá-los. Dispositivos ocultos mantêm a configuração, deixam de ser consultados e podem ser restaurados a qualquer momento.
+Cada cartão mostra o nível com um anel verde, amarelo ou vermelho, se está carregando, o tempo restante e a idade da leitura. Clique em um cartão para ver o histórico completo. No menu ⋯ você pode renomear um dispositivo, trocar o ícone ou ocultá-lo, e pode arrastar os cartões para reorganizá-los. Dispositivos ocultos mantêm a configuração, deixam de ser consultados e podem ser restaurados a qualquer momento.
 
 ### Configurações
 
@@ -112,11 +119,11 @@ Veja a [lista completa de dispositivos](README.md#supported-devices) (em inglês
 - **A busca não captura nada.** Execute de novo e desligue e ligue o dispositivo durante a busca.
 - **"Não é possível ler a bateria deste dispositivo."** Alguns dispositivos bloqueiam as consultas de bateria no driver e não podem ser lidos.
 - **O MCHOSE V9 Turbo+ mostra "needs Python + hid module".** Só a versão 2 lê este headset via Python. Atualize para a versão 3, que não precisa dele.
-- **Os logs** são gravados em `%APPDATA%\battery-hub\battery-hub.log`.
+- **Os logs** são gravados em `%APPDATA%\battery-hub-rust\battery-hub.log`.
 
 ## Privacidade
 
-O Battery Hub roda inteiramente no seu PC e não coleta nada. Ele só se conecta ao GitHub: para procurar e baixar atualizações, e para a verificação de versão em **Configurações → Ajuda**. Relatórios de dispositivos e pedidos de suporte abrem no navegador um formulário do GitHub já preenchido, e nada é enviado até que você mesmo envie. O histórico de bateria e as configurações ficam em `%APPDATA%\battery-hub`.
+O Battery Hub roda inteiramente no seu PC e não coleta nada. Ele só se conecta ao GitHub: para procurar e baixar atualizações, e para a verificação de versão em **Configurações → Ajuda**. Relatórios de dispositivos e pedidos de suporte abrem no navegador um formulário do GitHub já preenchido, e nada é enviado até que você mesmo envie. O histórico de bateria e as configurações ficam em `%APPDATA%\battery-hub-rust`.
 
 ## Como contribuir
 

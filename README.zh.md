@@ -13,6 +13,7 @@
 
 <p>
   <a href="https://github.com/battery-hub/battery-hub/releases/latest"><img src=".github/readme/download-zh.svg" height="44" alt="下载 Windows 版" /></a>
+  <a href="https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=readme"><img src=".github/readme/store.svg" height="44" alt="Microsoft Store" /></a>
   <a href="https://battery-hub.github.io/battery-hub/coffee.html?from=readme"><img src=".github/readme/coffee-zh.svg" height="44" alt="请我喝杯咖啡" /></a>
 </p>
 
@@ -36,6 +37,8 @@ Battery Hub 直接从接收器、数据线和蓝牙读取无线设备的电量�
   <a href="#隐私">隐私</a>
 </p>
 
+<img src=".github/readme/tour-zh.png" width="100%" alt="托盘面板显示每个设备及其电量，以及一周的电量历史、剩余时间、耗电速度和上次充电时间" />
+
 ## 功能
 
 - **所有设备一目了然**: 鼠标、键盘、耳机和手柄，每个都有按颜色区分的电量环。
@@ -49,21 +52,25 @@ Battery Hub 直接从接收器、数据线和蓝牙读取无线设备的电量�
 
 ## 安装
 
+**Microsoft Store**
+
+从 [Microsoft Store](https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=readme) 获取。通过商店安装不会出现 SmartScreen 警告，并会自动保持更新。
+
+**安装程序**
+
+从[最新版本](https://github.com/battery-hub/battery-hub/releases/latest)下载 `Battery-Hub-Installer-x.y.z.exe` 并运行。Battery Hub 为当前用户安装，无需管理员权限。
+
 **Windows 程序包管理器**
 
 ```powershell
 winget install DORON177.BatteryHub
 ```
 
-**安装程序**
-
-从[最新版本](https://github.com/battery-hub/battery-hub/releases/latest)下载 `Battery-Hub-Installer-x.y.z.exe` 并运行。Battery Hub 为当前用户安装，无需管理员权限。
-
 > [!NOTE]
 > 安装程序没有代码签名，因此 Windows SmartScreen 可能会显示 **"Windows 已保护你的电脑"**。请选择 **更多信息 → 仍要运行**。签名证书需要每年付费，而这个免费项目无力承担。
 
 > [!WARNING]
-> Battery Hub 只在 [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub)、[battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/) 和 winget（`DORON177.BatteryHub`）发布。其他使用这个名字的网站（例如 battery-hub.net）都不是本项目，请不要从那里下载。
+> Battery Hub 只在 [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub)、[battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/)、[Microsoft Store](https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=readme) 和 winget（`DORON177.BatteryHub`）发布。其他使用这个名字的网站（例如 battery-hub.net）都不是本项目，请不要从那里下载。
 
 <details>
 <summary><strong>验证下载</strong></summary>
@@ -92,7 +99,7 @@ Get-FileHash .\Battery-Hub-Installer-*.exe -Algorithm SHA256
 
 ### 仪表板
 
-每张卡片显示电量和绿色、黄色或红色的电量环、是否正在充电、历史曲线、剩余时间以及读数的新旧。点击卡片可查看完整历史。在 ⋯ 菜单中可以重命名设备、更换图标或隐藏设备，也可以拖动卡片调整顺序。隐藏的设备会保留设置、停止轮询，并可随时恢复。
+每张卡片显示电量和绿色、黄色或红色的电量环、是否正在充电、剩余时间以及读数的新旧。点击卡片可查看完整历史。在 ⋯ 菜单中可以重命名设备、更换图标或隐藏设备，也可以拖动卡片调整顺序。隐藏的设备会保留设置、停止轮询，并可随时恢复。
 
 ### 设置
 
@@ -112,11 +119,11 @@ Battery Hub 可直接读取罗技、雷蛇、赛睿、HyperX、海盗船、华�
 - **扫描没有捕获到任何内容。** 重新扫描，并在扫描时将设备关闭再打开。
 - **"无法读取此设备的电量。"** 有些设备在驱动层面阻止电量查询，无法读取。
 - **MCHOSE V9 Turbo+ 显示 "needs Python + hid module"。** 只有版本 2 通过 Python 读取这款耳机。请更新到版本 3，它不需要 Python。
-- **日志** 保存在 `%APPDATA%\battery-hub\battery-hub.log`。
+- **日志** 保存在 `%APPDATA%\battery-hub-rust\battery-hub.log`。
 
 ## 隐私
 
-Battery Hub 完全在你的电脑上运行，不收集任何数据。它只连接 GitHub：检查和下载更新，以及 **设置 → 帮助** 中的版本检查。设备报告和支持请求会在浏览器中打开一份已填好的 GitHub 表单，在你亲自提交之前不会发送任何内容。电量历史和设置保存在 `%APPDATA%\battery-hub`。
+Battery Hub 完全在你的电脑上运行，不收集任何数据。它只连接 GitHub：检查和下载更新，以及 **设置 → 帮助** 中的版本检查。设备报告和支持请求会在浏览器中打开一份已填好的 GitHub 表单，在你亲自提交之前不会发送任何内容。电量历史和设置保存在 `%APPDATA%\battery-hub-rust`。
 
 ## 参与贡献
 
