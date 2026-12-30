@@ -1,0 +1,3 @@
+Schibsted Grotesk (schib.woff2, Latin subset)
+Licensed under the SIL Open Font License, Version 1.1: https://openfontlicense.org
+Source: https://github.com/schibsted/schibsted-grotesk
