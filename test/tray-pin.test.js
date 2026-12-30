@@ -38,6 +38,7 @@ Module._load = function (request, ...rest) {
 };
 delete require.cache[require.resolve('../src/main/tray')];
 const tray = require('../src/main/tray');
+tray.setGraceMs(0); // these tests look at the icons without the grace time
 Module._load = load;
 
 const G = [0, 1, 2, 3].map((n) => tray.guidFor(n));

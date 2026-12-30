@@ -175,4 +175,10 @@ async function readBattery(logicalDevice) {
   throw error || new Error('no command channel');
 }
 
-module.exports = { id: 'razer', matches, readBattery, buildRequest, parseReply, ask, dockedModel, modelName };
+// The device type for the picture: Razer's list holds mice and a few keyboards.
+function kindOf(productId) {
+  const name = modelName ? String(modelName(productId) || '') : '';
+  return /blackwidow|deathstalker|joro|huntsman|ornata|cynosa/i.test(name) ? 'keyboard' : 'mouse';
+}
+
+module.exports = { id: 'razer', kindOf, matches, readBattery, buildRequest, parseReply, ask, dockedModel, modelName };

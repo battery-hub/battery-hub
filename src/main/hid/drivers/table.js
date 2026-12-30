@@ -1278,6 +1278,16 @@ const DEVICES = [
     steps: [{ request: pad([0x00, 0x12, 0x01], 65), parse: (f) => asusKeyboard(f, 5) }],
   },
   {
+    // ASUS ROG Azoth 96 HE on its charging cable (0b05:1c10), seen on hardware: with the keyboard's switch
+    // on "off" the cable is the only identity Windows sees; its SPEEDNOVA 8K receiver (1ad0, rog-omni.js)
+    // shows nothing then. The same 12 01 on interface 1 (FF00/0001) answers 12 01 .. .. .. 47 .. .. 01 =
+    // 71 % and charging. It pairs with the receiver's card through the receiver's family (cable.js).
+    name: 'ASUS ROG Azoth 96 HE (cable)', family: 'ASUS ROG Harpe II Ace', kind: 'keyboard', wired: true,
+    vendorId: 0x0b05, productIds: [0x1c10],
+    channel: { usagePage: 0xff00, usage: 0x01 },
+    steps: [{ request: pad([0x00, 0x12, 0x01], 65), parse: (f) => asusKeyboard(f, 5) }],
+  },
+  {
     // The Falchion family puts the level at byte 10 (byte 5 is a 0-10 gauge there): Falchion 193c / its
     // dongle 193e, Falchion RX LP 1b04 (HaloBattery checked it on hardware).
     name: 'ASUS ROG Falchion', kind: 'keyboard', vendorId: 0x0b05, productIds: [0x193c, 0x193e, 0x1b04],

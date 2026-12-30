@@ -561,10 +561,20 @@ async function pollAllDevices(onUpdate, only = null) {
       }
       // A card the table reader reads gets the type its entry knows (issue #499: a keyboard on a "2.4G"
       // dongle showed the plug icon); a type already set, or an icon picked by hand, still wins.
-      if (attempt.status === 'ok' && route.driverId === 'tabled' && !cfg.deviceType) {
+      if (attempt.status === 'ok' && ['tabled', 'razer'].includes(route.driverId) && !cfg.deviceType) {
         const liveDevice = live.find((d) => d.id === route.id);
-        const kind = liveDevice && require('./hid/drivers/table').iconKind(liveDevice);
+        const kind = liveDevice && (route.driverId === 'razer' ? require('./hid/drivers/razer').kindOf(liveDevice.productId) : require('./hid/drivers/table').iconKind(liveDevice));
         if (kind) { store.upsertDevice(id, { deviceType: kind }); cfg.deviceType = kind; }
+      }
+      // A keyboard read on a ROG receiver: the card is that keyboard, not "ROG Speednova 8K Receiver".
+      if (attempt.status === 'ok' && ['rog-omni', 'tabled'].includes(route.driverId)) {
+        const named = require('./hid/drivers/rog-omni').onReceiver(live.find((d) => d.id === route.id));
+        if (named) {
+          const patch = {};
+          if (!cfg.deviceType) patch.deviceType = named.deviceType;
+          if (named.product && /receiver/i.test(cfg.product || '')) patch.product = named.product;
+          if (Object.keys(patch).length) { store.upsertDevice(id, patch); Object.assign(cfg, patch); }
+        }
       }
       if (attempt.status === 'ok') { result = attempt; break; }
       // "Found it but it didn't answer" says more than "isn't there".

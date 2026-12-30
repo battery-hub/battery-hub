@@ -21,6 +21,16 @@ test('ASUS ROG keyboards: 12 01, level at 5 (Falchion family at 10), FF AA aslee
   assert.equal(entry(0x0b05, 0x1a64), null); // Falchion Ace: no battery
 });
 
+test('ASUS ROG Azoth 96 HE on its cable (1c10): the 12 01 answer of the hardware, paired with the SPEEDNOVA receiver', () => {
+  const e = entry(0x0b05, 0x1c10);
+  assert.equal(e.name, 'ASUS ROG Azoth 96 HE (cable)');
+  assert.equal(e.kind, 'keyboard');
+  const reply = frame([0x12, 0x01, 0x00, 0x00, 0x00, 0x47, 0x02, 0x01, 0x01, 0x14, 0x47, 0xf9, 0x0f]);
+  assert.deepEqual(e.steps[0].parse(reply), { capacity: 71, charging: true });
+  assert.equal(require('../src/main/hid/cable').familyOf({ vendorId: 0x0b05, productId: 0x1c10 }, 'tabled').key,
+    require('../src/main/hid/cable').familyOf({ vendorId: 0x0b05, productId: 0x1ad0 }, 'rog-omni').key);
+});
+
 test('Lofree on its Compx receiver: the keyboard flag, and only by name', () => {
   const lofree = entry(0x3554, 0xfa0a, '2.4G Wireless Receiver');
   const [status, battery] = lofree.steps;

@@ -182,6 +182,17 @@ test('ROG SPEEDNOVA receiver 1ad0: a keyboard on it is read, a card saved by the
   const asleep = receiver('asleep', [0x03, 0xff, 0xaa], [0x02, 0xff, 0xaa]);
   await assert.rejects(detectDriver(asleep).readBattery(asleep), /device is off/);
   assert.equal(familyOf({ vendorId: 0x0b05, productId: 0x1ad0 }, 'rog-omni').key, 'family:ASUS ROG Harpe II Ace');
+  // the card is named after what answered: a keyboard on SPEEDNOVA is the Azoth 96 HE, a mouse stays as it is
+  const omni = require('../src/main/hid/drivers/rog-omni');
+  const seen = (d, id) => ({ ...d, id, vendorId: 0x0b05 });
+  const keyboard = seen(azoth, 'kb-card');
+  await detectDriver(keyboard).readBattery(keyboard);
+  assert.deepEqual(omni.onReceiver(keyboard), { deviceType: 'keyboard', product: 'ROG AZOTH 96 HE' });
+  const mouse = seen(harpe, 'mouse-card');
+  await detectDriver(mouse).readBattery(mouse);
+  assert.deepEqual(omni.onReceiver(mouse), { deviceType: 'mouse', product: null });
+  const razer = require('../src/main/hid/drivers/razer');
+  assert.equal(razer.kindOf(0x00ab), 'mouse'); // Basilisk V3 Pro
 });
 
 test('LAMZU level 0 is the mouse away, Glorious level 0 is an empty battery', () => {
