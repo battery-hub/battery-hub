@@ -7,6 +7,7 @@
 //
 // A level of 0 over the receiver means the mouse is off.
 const { exchange, pad } = require('./exchange');
+const rainy75 = require('./rainy75');
 
 // Eight bytes: hidapi pads a write to the report's real length, and one longer than it fails.
 const REQUEST = pad([0x04, 0x00, 0x00, 0x1a, 0x06], 8);
@@ -38,6 +39,8 @@ const channelOf = (d) => d.channels.find((c) => c.usagePage === 0xff1c && c.usag
 // ~150 ms apart (covers one 1.2 s period), and if all miss, waits out the silent stretch and tries one
 // more burst (two bursts cover a whole cycle). It stops at the first answer. Only the plain request
 // (the summed variant isn't needed), and its silence says "keyboard", not "mouse".
+// A keyboard sends no keys while it answers, so a Rainy75 whose dongle also has VIA's 0xFF60 channel is asked
+// there, and far less often (rainy75.js, issue #363).
 const BURST = 12;
 const BURST_STEP_MS = 150;
 const timing = { gapMs: 2600 };
@@ -117,6 +120,7 @@ async function mouseRead(channel, d) {
 }
 
 async function readBattery(logicalDevice) {
+  if (rainy75.is(logicalDevice)) return rainy75.readBattery(logicalDevice);
   const channel = channelOf(logicalDevice);
   if (!channel) throw new Error('no command channel');
   const kind = isKeyboard(logicalDevice) ? 'keyboard' : 'mouse';
