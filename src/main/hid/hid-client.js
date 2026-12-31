@@ -32,7 +32,9 @@ const THREAD_POOL = '16';
 function spawn() {
   const proc = utilityProcess.fork(WORKER, [], { stdio: 'ignore', env: { ...process.env, UV_THREADPOOL_SIZE: THREAD_POOL } });
   child = proc;
+  setReceiver(receiver, proc);
   proc.on('message', (msg) => {
+    if (msg.controller) return noteController(proc, msg.controller);
     const p = pending.get(msg.id);
     if (!p) return;
     if (msg.progress) {
@@ -52,6 +54,7 @@ function spawn() {
   proc.on('exit', () => {
     if (child === proc) child = null;
     rejectAll(WORKER_EXITED, proc);
+    letGoFor(proc);
   });
 }
 
@@ -60,7 +63,42 @@ function spawn() {
 function recycle() {
   const proc = child;
   child = null;
-  if (proc) { try { proc.kill(); } catch (_) {} }
+  if (proc) { try { proc.kill(); } catch (_) {} letGoFor(proc); }
+}
+
+// The worker follows the receiver of an 8BitDo Ultimate by itself and tells what happens to the controller
+// (drivers/ultimate-24g.js). While the controller is off it holds the receiver now and then, to catch the level when
+// it comes on, and a held receiver keeps the controller from Windows. A worker that ends in between can't let go
+// any more, so the next one does. `receiver` is the path the receiver has while the controller is off, which a
+// worker that starts while it is on can't find out.
+const LET_GO_MS = 1500;
+const watching = new Map(); // worker -> path of the receiver it may be holding
+let receiver = null;
+let onController = () => {};
+
+function noteController(proc, event) {
+  if (event.watching) watching.set(proc, event.watching);
+  if (event.watching === null) watching.delete(proc);
+  if (event.receiver) receiver = event.receiver;
+  onController(event);
+}
+
+function setReceiver(path, proc = child) {
+  receiver = path;
+  if (path && proc) proc.postMessage({ cmd: 'receiver', args: [path] });
+}
+
+function letGoFor(proc) {
+  const path = watching.get(proc);
+  watching.delete(proc);
+  if (path) call('letGo', [path], LET_GO_MS).catch(() => {});
+}
+
+// The worker says that it is over before it answers. If it does neither, there is nothing left to wait for.
+const isWatching = () => watching.has(child);
+async function letGo() {
+  const proc = child;
+  if (isWatching()) await call('letGo', [], LET_GO_MS).catch(() => watching.delete(proc));
 }
 
 // A call that never comes back inside Windows keeps its device's place in the worker's queue
@@ -152,5 +190,12 @@ module.exports = {
   },
   // Ends a running scan early; capture() then resolves with what it had seen. No worker, no scan.
   cancelCapture: () => (child ? call('cancelCapture', [], 4000) : Promise.resolve(false)),
-  stop: () => { if (child) { try { child.kill(); } catch (_) {} child = null; } rejectAll('hid client stopped'); },
+  isWatching,
+  letGo,
+  setReceiver: (path) => setReceiver(path),
+  onController: (fn) => { onController = fn; },
+  stop: () => {
+    const end = () => { if (child) { try { child.kill(); } catch (_) {} child = null; } rejectAll('hid client stopped'); };
+    if (isWatching()) letGo().then(end); else end();
+  },
 };

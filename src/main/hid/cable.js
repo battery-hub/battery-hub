@@ -35,6 +35,11 @@ const EXPLICIT = new Map([
   // CHERRY MX 3.0S Wireless (akko.js): dongle 00ea, cable 00e3
   ['046a:00ea', { key: 'family:CHERRY MX 3.0S Wireless', cable: false }],
   ['046a:00e3', { key: 'family:CHERRY MX 3.0S Wireless', cable: true }],
+  // The 8BitDo Ultimate 2.4G's receiver, which has another id in X mode, in D mode and with the controller off
+  // (ultimate-24g.js). Its driver takes whichever of them is there, so one card covers them all.
+  ['2dc8:3106', { key: 'family:8BitDo Ultimate 2.4G', cable: false, companion: true }],
+  ['2dc8:3013', { key: 'family:8BitDo Ultimate 2.4G', cable: false, companion: true }],
+  ['2dc8:3109', { key: 'family:8BitDo Ultimate 2.4G', cable: false, companion: true }],
   // CHERRY XTRFY 1K mouse receiver and the M64 Wireless on its cable (kysona.js)
   ['046a:0330', { key: 'family:CHERRY XTRFY mice', cable: false }],
   ['046a:0332', { key: 'family:CHERRY XTRFY mice', cable: true }],

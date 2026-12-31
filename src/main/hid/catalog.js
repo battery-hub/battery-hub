@@ -1,5 +1,6 @@
 const HID = require('node-hid');
 const RAZER_DEVICES = require('./drivers/razer-devices');
+const ultimate24g = require('./drivers/ultimate-24g');
 
 // Some devices give Windows no product name (Razer's Mouse Dock Pro and DeathAdder V3 Pro dongle, #336
 // #259). For Razer ids the name comes from the list the Razer driver reads them by.
@@ -76,7 +77,7 @@ function keyOf(info, containerOf, withSerial = new Set()) {
 async function listLogicalDevices() {
   const raw = await HID.devicesAsync();
   const known = await containersOf(raw.filter((info) => !info.serialNumber).map((info) => info.path));
-  return groupDevices(raw, (path) => known.get(path) || null);
+  return ultimate24g.describe(groupDevices(raw, (path) => known.get(path) || null));
 }
 
 function groupDevices(raw, containerOf) {
