@@ -91,6 +91,7 @@ if (settingsState.kept) logLine('ERROR', `settings file was damaged (${settingsS
 const store = require('./store');
 const poller = require('./poller');
 const usbWatch = require('./usb-watch');
+const receiverWatch = require('./receiver-watch');
 const tray = require('./tray');
 const flyout = require('./flyout');
 const system = require('./system-batteries');
@@ -231,6 +232,7 @@ function checkStaleReadings() {
 }
 
 function restartPoller() {
+  hidClient.letGo(); // the card it was for may be gone
   poller.restart(broadcast);
 }
 
@@ -393,6 +395,8 @@ app.whenReady().then(() => {
   }, SETTINGS_BACKUP_EVERY_MS);
   // Windows says when a HID device comes or goes: a device on its charging cable shows in seconds.
   usbWatch.start(() => poller.onUsbChange());
+  // The receiver of an 8BitDo Ultimate 2.4G is followed by the reader itself: it says when the controller comes or goes.
+  receiverWatch.start(broadcast, logLine);
   // A device with no reading sends no updates, so its old reading alert is checked on a clock.
   checkStaleReadings();
   setInterval(checkStaleReadings, STALE_CHECK_MS);
@@ -683,7 +687,8 @@ ipcMain.handle('app:check-updates', async () => {
 ipcMain.handle('app:install-update', () => {
   if (IS_STORE) return;
   isQuitting = true;
-  setImmediate(() => autoUpdater.quitAndInstall());
+  // The installer stops the app the hard way.
+  hidClient.letGo().then(() => setImmediate(() => autoUpdater.quitAndInstall()));
 });
 
 ipcMain.handle('app:open-external', (evt, url) => {

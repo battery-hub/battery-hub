@@ -6,6 +6,9 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- 8BitDo Ultimate 2.4G controller, first generation, on its own receiver (2dc8:3106, 3013 and 3109). In X mode it is an Xbox controller to Windows and can't be asked, so its level comes when it is switched on and when it is switched off. For the first of these it connects about half a second later than before. In D mode it is read every five minutes. It only tells its battery's voltage, so the level moves in steps: 100, 97, 89, 75, 55, 27, 8, 3 and 1 %. Confirmed on hardware in X mode.
+
 ## [3.0.0] - 2026-12-30
 
 The app is rewritten in Rust. Its source is at the `v3.0.0` tag, in `rust/`.
