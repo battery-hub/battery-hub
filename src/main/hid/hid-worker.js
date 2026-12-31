@@ -6,6 +6,7 @@
 // the main app detects the exit and respawns it, losing at most one poll cycle.
 const { listLogicalDevices } = require('./catalog');
 const { driverById } = require('./drivers');
+const rainy75 = require('./drivers/rainy75');
 const { expandReceivers } = require('./drivers/lightspeed');
 const { capture } = require('./inspector');
 const { serialize } = require('./session');
@@ -25,6 +26,7 @@ async function handle(id, cmd, args) {
     const [driverId, device, profile] = args;
     return serialize(device && device.id, () => driverById(driverId).readBattery(device, profile));
   }
+  if (cmd === 'askKeyboard') return rainy75.ask(); // when quiet-keyboard.js says so
   if (cmd === 'identify') return serialize(args[1] && args[1].id, () => driverById(args[0]).identify(args[1]));
   if (cmd === 'capture') {
     const scan = new AbortController();

@@ -90,6 +90,7 @@ if (settingsState.kept) logLine('ERROR', `settings file was damaged (${settingsS
 
 const store = require('./store');
 const poller = require('./poller');
+const quietKeyboard = require('./quiet-keyboard');
 const usbWatch = require('./usb-watch');
 const tray = require('./tray');
 const flyout = require('./flyout');
@@ -387,6 +388,7 @@ app.whenReady().then(() => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('devices-changed');
   });
   poller.start(broadcast);
+  quietKeyboard.start(broadcast, logLine);
   tellSettingsState();
   setInterval(() => {
     try { settingsFile.backup(SETTINGS_FILE); } catch (e) { logLine('ERROR', `settings copy failed: ${e && e.message}`); }
@@ -534,6 +536,7 @@ ipcMain.handle('devices:cancel-capture', () => {
 });
 
 ipcMain.handle('devices:poll-now', async () => {
+  quietKeyboard.refresh();
   const results = [];
   await poller.pollOnce((deviceState) => {
     results.push(deviceState);

@@ -6,6 +6,9 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Fixed
+- WOBKEY Rainy75, and other keyboards on the same 2.4 GHz dongle (320f:5088): with Battery Hub running, keys could come late, repeat after they were let go or not come at all, and some keyboards typed a few letters by themselves ([#363](https://github.com/battery-hub/battery-hub/issues/363)). The keyboard sends no keys while it answers a battery question, and it was asked up to 24 times a minute. It is now asked only while nobody is typing: after two minutes without a touch, or after a Refresh once the hands are off keyboard and mouse. In between the card keeps the last level with its age. Confirmed on hardware. A dongle without VIA's channel is read as before.
+
 ## [3.0.0] - 2026-12-30
 
 The app is rewritten in Rust. Its source is at the `v3.0.0` tag, in `rust/`.
