@@ -26,14 +26,32 @@ on:
       sha256:
         description: 'With draft: the SHA-256 the .msix must have'
         default: ''
+      pictures:
+        description: 'Only replace the screenshots on the Store page (packaging/store/screenshots); sends no app'
+        type: boolean
+        default: false
 
 # write: only a token that may write sees draft releases. Nothing here writes to the repository.
 permissions:
   contents: write
 
 jobs:
+  pictures:
+    if: ${{ inputs.pictures }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Replace the screenshots and send the page
+        shell: pwsh
+        env:
+          TENANT: ${{ secrets.AZURE_AD_TENANT_ID }}
+          CLIENT: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          PRODUCT_ID: 9NNT29WSSV7S
+        run: ./.github/scripts/store-pictures.ps1
+
   store:
-    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.release.prerelease }}
+    if: ${{ !inputs.pictures && (github.event_name == 'workflow_dispatch' || !github.event.release.prerelease) }}
     runs-on: windows-latest
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
