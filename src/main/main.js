@@ -92,6 +92,7 @@ const store = require('./store');
 const poller = require('./poller');
 const usbWatch = require('./usb-watch');
 const tray = require('./tray');
+const taskbar = require('./taskbar');
 const flyout = require('./flyout');
 const system = require('./system-batteries');
 const diagnostics = require('./diagnostics');
@@ -324,6 +325,7 @@ function quitApp() {
   flyout.destroy();
   system.stopWatching();
   tray.hideAll();
+  taskbar.stop();
   poller.stop();
   usbWatch.stop();
   hidClient.stop();
@@ -360,6 +362,10 @@ app.whenReady().then(() => {
   else syncLoginItem();
   // Opening the app (tray double-click or menu) closes the tray panel, which the first click opened.
   tray.setHandlers(() => { flyout.hide(); showWindow(); }, quitApp, (bounds) => flyout.toggle(bounds, tray.list()));
+  taskbar.setHandlers({ open: () => { flyout.hide(); showWindow(); }, quit: quitApp, log: logLine },
+    () => store.getSetting('notifyThreshold'));
+  tray.setChangeListener(taskbar.update);
+  taskbar.setEnabled(store.getSetting('trayEnabled') && store.getSetting('trayTaskbar'));
   tray.setShowType(store.getSetting('trayShowType'));
   tray.setSortMode(store.getSetting('sortMode'));
   tray.setMode(store.getSetting('trayMode'));
@@ -557,6 +563,10 @@ ipcMain.handle('settings:set', async (evt, patch) => {
   if ('trayEnabled' in patch && !patch.trayEnabled) tray.hideAll();
   if ('trayEnabled' in patch && patch.trayEnabled) { tray.start(); restartPoller(); }
   if ('trayShowType' in patch) tray.setShowType(patch.trayShowType);
+  if ('trayEnabled' in patch || 'trayTaskbar' in patch) {
+    taskbar.setEnabled(store.getSetting('trayEnabled') && store.getSetting('trayTaskbar'));
+  }
+  if ('notifyThreshold' in patch || 'language' in patch) taskbar.refresh();
   if ('sortMode' in patch) {
     tray.setSortMode(patch.sortMode);
     flyout.update(tray.list());

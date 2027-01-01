@@ -43,6 +43,12 @@ const devices = new Map();     // id -> info { name, capacity, charging, offline
 const slots = [];
 const imageCache = new Map();  // file -> nativeImage
 
+let changed = () => {};
+// Told the device list whenever the icons are drawn again, and an empty one when the tray goes off.
+function setChangeListener(listener) {
+  changed = listener;
+}
+
 function setHandlers(open, quit, flyout) {
   handlers = { open, quit, flyout };
 }
@@ -134,6 +140,7 @@ const isShown = (info) => !info.offline && info.capacity != null;
 
 function render() {
   if (!active) return;
+  changed(list());
   if (mode === 'list') renderList();
   else renderPerDevice();
 }
@@ -394,12 +401,13 @@ function start() {
 // taskbar change draws nothing meanwhile.
 function hideAll() {
   active = false;
+  changed([]);
   clearTimeout(settleTimer);
   settleTimer = null;
   for (const slot of slots) show(slot, false);
 }
 
 // Every device, in the cards' order (the flyout lists them all, connected or not).
-const list = () => ordered().map(([, info]) => info);
+const list = () => ordered().map(([id, info]) => ({ ...info, id }));
 
-module.exports = { setHandlers, setMode, setShowType, setSortMode, setOrders, setDeviceIcon, updateDevice, removeDevice, sync, start, hideAll, list, watchTaskbarTheme, parseLightTaskbar, imageFile, guidFor };
+module.exports = { setHandlers, setChangeListener, setMode, setShowType, setSortMode, setOrders, setDeviceIcon, updateDevice, removeDevice, sync, start, hideAll, list, watchTaskbarTheme, parseLightTaskbar, imageFile, guidFor };
