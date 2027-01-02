@@ -13,11 +13,12 @@ const LOGITECH = 0x046d;
 // nibble> <wpid lo> <wpid hi> <serial ..>, and the name at 0x60+slot, asked with 01: <sub> 01 <length>
 // <ASCII...>. Bolt is not confirmed on hardware yet.
 const BOLT = 0xc548;
-const RECEIVER_PIDS = [0xc547, BOLT]; // receivers split into one card per paired device
+// c54d (PRO X SUPERLIGHT 2, 2 DEX, 2c) and c545 (G915 TKL) hold two devices each (Solaar's receiver dumps).
+const RECEIVER_PIDS = [0xc547, 0xc54d, 0xc545, BOLT]; // receivers split into one card per paired device
 // Lightspeed receivers that hold one device (Linux's hid-logitech-dj lists c539 and c53f as its
 // gaming receivers). They aren't split: the receiver's card is that one device, so it can ask the
 // device which unit it is (see hidpp.identify), and its cable card joins it (issue #243, G903).
-const SINGLE_RECEIVER_PIDS = [0xc539, 0xc53f, 0xc543]; // c543: the G PRO 2 LIGHTSPEED's receiver (Linux hid-logitech-dj, #489)
+const SINGLE_RECEIVER_PIDS = [0xc539, 0xc53f, 0xc543, 0xc541, 0xc53d]; // c543: the G PRO 2 LIGHTSPEED's receiver (Linux hid-logitech-dj, #489); c541 G915, c53d G613 (Solaar)
 const isSingleReceiver = (device) => device.vendorId === LOGITECH && SINGLE_RECEIVER_PIDS.includes(device.productId);
 const KINDS = { 1: 'Logitech keyboard', 2: 'Logitech mouse' };
 const DEVICE_TYPES = { 1: 'keyboard', 2: 'mouse' }; // for the icon: a short name like "G913 TKL" can't tell

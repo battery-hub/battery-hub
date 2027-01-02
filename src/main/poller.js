@@ -107,7 +107,7 @@ async function readOnCable(card, members) {
       // Not readable on its cable: the card's own connection may still answer.
     }
   }
-  return { pluggedIn: members.some((m) => m.family.cable === true) };
+  return { pluggedIn: members.some((m) => m.family.cable === true && !m.family.manyModels) };
 }
 
 // Cards that came back online without a level yet: their next reading still has the time they were off
@@ -612,6 +612,8 @@ async function pollAllDevices(onUpdate, only = null) {
     } else if (stillAway(store.getDevices()[id], result.error.message)) {
       onUpdate({ ...store.getDevices()[id] });
     } else {
+      // A "charging" saved before the app started: the cable may be long gone, and only a reading can tell.
+      if (!readThisRun.has(id)) clearGuessedCharging(id);
       const saved = store.getDevices()[id];
       const expected = isExpectedFailure(result.error.message, Boolean(saved.lastReadingAt));
       const patch = { lastError: result.error.message, online: true, failedReads: expected ? 0 : (saved.failedReads || 0) + 1 };

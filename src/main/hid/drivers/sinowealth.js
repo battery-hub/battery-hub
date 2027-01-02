@@ -40,7 +40,9 @@ const hasLayout = (d) => d.channels.some((c) => c.usagePage === 0xffa0) && d.cha
 // same exchange: HaloBattery checked a Beast X Max (00 a1 00 02 02 00 83 01 60 = 96 %, charging) and an
 // R5 Ultra (91 %); WLmouse's web hub reads all its mice this way, LAMZU's byte for byte.
 const FFFF_ONLY_VENDORS = new Set([0x36a7]);
-const FFFF_ONLY_PRODUCTS = new Set(['373e:0047']);
+// The R5 Ultra's cable, and the R6, R8 and M5 Ultra receivers and cables: the same exchange in Attack Shark's own web
+// driver (getBatPer) with its id list; not confirmed on hardware.
+const FFFF_ONLY_PRODUCTS = new Set(['373e:0047', '373e:0046', '373e:0022', '373e:0021', '373e:003b', '373e:003a', '373e:0050', '373e:0051']);
 const ffffOnly = (d) => FFFF_ONLY_VENDORS.has(d.vendorId)
   || FFFF_ONLY_PRODUCTS.has(`${(d.vendorId || 0).toString(16)}:${(d.productId || 0).toString(16).padStart(4, '0')}`);
 // The 64-byte feature report lives on a 0xFFFF collection (mxw opens interface 2).

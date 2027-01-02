@@ -5,6 +5,8 @@
 //   via: 'feature'        sends the request (if any) as a feature report, then reads feature report
 //                         `reportId` (`length` bytes) up to `tries` times, `wait` ms apart
 //   via: 'feature-input'  sends the request as a feature report, then reads input reports
+//   via: 'listen'         asks nothing: the newest report the device sent by itself since the last read, else
+//                         one that comes within `timeoutMs`
 //   noReply: true         writes the request and waits `wait` ms: a setup frame with nothing to read
 //   request               may be a function, for a frame that changes every time (a sequence number);
 //                         it may return null to skip the step (an earlier step already has the level)
@@ -12,15 +14,19 @@
 //                         refuses the write ("Cannot write"): for a vendor whose own app takes the id
 //                         from the collection's report descriptor, which the scans don't show. The id
 //                         Windows took is tried first next time.
-//   optional: true        the step may stay unanswered or be refused: what the other steps read still counts
+//   optional: true        the step may stay unanswered or be refused: what the other steps read still counts,
+//                         and an "off" it answers after the level is known doesn't undo that level
+//   againMs               asks again that often while it waits for the answer
+//   silentIsOff: true     no answer means the device is off, so no other collection is asked for it
 // An entry's fallbackSteps run when its steps got no answer at all: a second framing for a device
 // whose sources disagree. With fallbackOnRefusal they also run when Windows refuses the request
-// ("Cannot write"), e.g. a report id the collection doesn't have.
+// ("Cannot write", or "could not send feature report"), e.g. a report id the collection doesn't have.
 const { exchange } = require('./exchange');
 const session = require('../session');
 const table = require('./table');
 
 const READ_SLICE_MS = 100;
+const REFUSED = /cannot write|could not (send|get) feature report/i; // node-hid's words
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The collections a table entry names, in the order named (a list is tried rule by rule); with
@@ -108,10 +114,24 @@ async function exchangeTryingIds(channel, step, request, accept) {
   throw new Error('Cannot write: no report id was taken');
 }
 
+const WAITING = 'waiting for the device to send its level'; // not a failure: it sends one now and then
+async function listen(channel, step, accept) {
+  const dev = await session.acquire(channel.path);
+  const queued = (await session.readQueued(channel.path, dev)).map(accept).filter(Boolean);
+  if (queued.length) return queued[queued.length - 1];
+  const deadline = Date.now() + (step.timeoutMs || 1500);
+  while (Date.now() < deadline) {
+    const result = accept(await session.read(channel.path, dev, READ_SLICE_MS));
+    if (result) return result;
+  }
+  throw new Error(WAITING);
+}
+
 async function runStep(channel, step, productId, reading) {
   const request = typeof step.request === 'function' ? step.request(reading) : step.request;
   if (request === null) return {}; // a step the earlier ones made needless
   const accept = (frame) => step.parse(frame, productId, reading);
+  if (step.via === 'listen') return listen(channel, step, accept);
   if (step.via === 'feature') return featureRead(channel, step, request, accept);
   if (step.via === 'feature-input') return featureThenInput(channel, step, request, accept);
   if (step.reportIds) return exchangeTryingIds(channel, step, request, accept);
@@ -121,7 +141,7 @@ async function runStep(channel, step, productId, reading) {
     await sleep(step.wait ?? 50);
     return {};
   }
-  return exchange(channel, request, accept, step.timeoutMs);
+  return exchange(channel, request, accept, step.timeoutMs, step.againMs);
 }
 
 async function runSteps(channel, entry, steps, productId) {
@@ -131,10 +151,10 @@ async function runSteps(channel, entry, steps, productId) {
     try {
       part = await runStep(channel, step, productId, reading);
     } catch (e) {
+      if (step.silentIsOff && /^timeout/.test(e.message)) throw new Error(`${entry.kind} is off`);
       if (!step.optional) throw e;
       part = {};
     }
-    // an "off" from an optional question doesn't undo a level already read
     if (part.offline && step.optional && typeof reading.capacity === 'number') continue;
     if (part.offline) throw new Error(`${entry.kind} is off`);
     Object.assign(reading, part);
@@ -146,10 +166,12 @@ async function runSteps(channel, entry, steps, productId) {
 }
 
 async function readChannel(channel, entry, productId) {
+  const own = entry.stepsOn && entry.stepsOn[channel.usagePage]; // a collection the maker reads another way
+  if (own) return runSteps(channel, entry, own, productId);
   try {
     return await runSteps(channel, entry, entry.steps, productId);
   } catch (e) {
-    const refused = entry.fallbackOnRefusal && /cannot write/i.test(e.message);
+    const refused = entry.fallbackOnRefusal && REFUSED.test(e.message);
     if (!entry.fallbackSteps || !(refused || /^timeout/.test(e.message))) throw e;
     return runSteps(channel, entry, entry.fallbackSteps, productId);
   }

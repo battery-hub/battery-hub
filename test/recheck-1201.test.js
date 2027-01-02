@@ -72,7 +72,8 @@ test('Keychron Nape Pro: the receiver slot holds the pid little-endian (0440), c
   const nape = entry(0x3434, 0xd027);
   const linked = frame([0xb2, 0, 0x34, 0x34, 0x40, 0x04, 0x01]);
   assert.deepEqual(nape.steps[0].parse(linked, 0xd027), {});
-  assert.equal(nape.steps[0].parse(frame([0xb2, 0, 0x34, 0x34, 0x40, 0x04, 0x00]), 0xd027), null, 'slot not connected');
+  assert.deepEqual(nape.steps[0].parse(frame([0xb2, 0, 0x34, 0x34, 0x40, 0x04, 0x00]), 0xd027), { offline: true }, 'slot not connected');
+  assert.equal(nape.steps[0].parse(frame([0xb2, 0, 0x34, 0x34, 0x60, 0x08, 0x01]), 0xd027), null, 'another mouse');
   assert.deepEqual(nape.steps[1].parse(frame([0xa7, 0x31, 66, 1])), { capacity: 66, charging: true });
   assert.equal(nape.steps[1].parse(frame([0xa7, 0x31, 66, 2])).charging, false);
 });

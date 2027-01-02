@@ -36,6 +36,15 @@ const SONIX_INFO_STEPS = [
   // the second packet, as AJAZZ's driver asks for it too; nothing in it is needed
   { request: ajazzInfoRequest(24, true), parse: (f) => (f[0] === 0x55 && f[1] === 0x10 && f[3] === 24 ? {} : null) },
 ];
+// The makers' sites ask in one 48-byte packet where the reports are 64 bytes long; Windows refuses it on 32-byte ones.
+const SONIX_LONG_STEPS = [
+  { ...SONIX_INFO_STEPS[0], request: pad([0x00, 0xaa, 0x10, 0x30, 0, 0, 0, 0x01], 65), optional: true, timeoutMs: 500 },
+  ...SONIX_INFO_STEPS.map((step) => ({ ...step, request: (reading = {}) => (reading.capacity ? null : step.request) })),
+];
+const era75 = (frame) => ({
+  request: pad([0x00, ...frame], 33), timeoutMs: 1000,
+  parse: (f) => (f.length < 10 || f[0] !== frame[0] || f[1] !== 0x16 || f[2] !== 0 || f[5] < 1 ? null : levelIn(f[8], f[9] === 1 || f[9] === 2)),
+});
 const clampPercent = (v) => Math.min(100, Math.max(0, v));
 
 // MCHOSE's "MC" headset protocol (V9 Pro 2, R9), as its M HUB web driver (buildMCFrame,
@@ -190,6 +199,18 @@ function hyperxCloud3Steps() {
   ];
 }
 
+// Cloud III S, Stinger 3, MIX 2: 0c 02 03 01 00 <question> on collection 0x01C0, the answer at byte 6.
+const hyperx01c0Level = {
+  // a level of 0 with nothing behind it is our own question handed back
+  request: pad([0x0c, 0x02, 0x03, 0x01, 0x00, 0x06], 52),
+  parse: (f) => (f.length < 7 || f[0] !== 0x0c || f[5] !== 0x06 || (!f[6] && !f[7] && !f[8]) ? null
+    : f[6] > 100 ? OFFLINE : { capacity: f[6] }),
+};
+const hyperx01c0Charging = {
+  request: pad([0x0c, 0x02, 0x03, 0x01, 0x00, 0x48], 52), optional: true, timeoutMs: 400,
+  parse: (f) => (f.length < 7 || f[0] !== 0x0c || f[5] !== 0x48 ? null : hyperxCharging(f[6])),
+};
+
 // The Cloud II's level answer has the cell's millivolts at bytes 5-6; all zero is no reading.
 const cloud2Level = (f) => ((!f[5] && !f[6] && !f[7]) || f[7] > 100 ? null : { capacity: f[7] });
 function cloud2Step(command, parse, length = 52) {
@@ -258,6 +279,14 @@ function alphaStep(command, parse) {
     },
   };
 }
+
+const hyperxAlphaSteps = () => [
+  alphaStep(0x03, (f) => (f[3] === 0x01 ? OFFLINE : {})),
+  alphaStep(0x0c, (f) => ({ charging: f[3] === 0x01 })),
+  // A level of 0 is not a reading: a headset that flat can't answer. HeadsetControl skips the
+  // level while charging; with the headset off the dongle answers 0 too.
+  alphaStep(0x0b, (f, sofar) => (f[3] > 0 ? { capacity: clampPercent(f[3]) } : sofar.charging ? {} : OFFLINE)),
+];
 
 // byte 1: charging flag on top, level in 5% steps from 1. rivalcfg reads a level outside 0-100
 // (a raw 0 from the dongle) as the mouse being off.
@@ -367,8 +396,8 @@ function smxBonobo(f) {
 // Finalmouse XPANEL's cell curve (is(): 3.00-4.38 V -> 0.2-100 %, linear between points).
 const FINALMOUSE_CURVE = curve([4380, 4170, 3880, 3740, 3660, 3620, 3000], [100, 75, 50, 25, 10, 5, 0]);
 // An input report 5 from the Finalmouse ULX dongle: 05 <2+len> <cmd> <len> <payload>.
-function finalmouseBattery(f, productId, reading) {
-  if (f.length < 5 || f[0] !== 0x05 || f[1] !== f[3] + 2) return null;
+function finalmouseBattery(f, productId, reading, report = 0x05) {
+  if (f.length < 5 || f[0] !== report || f[1] !== f[3] + 2) return null;
   const cmd = f[2] & 0x7f, len = f[3];
   const charging = reading && typeof reading._charging === 'boolean' ? reading._charging : null;
   const fromMv = (mv) => (mv < 2500 || mv > 4600 ? null : { capacity: fromVoltage(mv, FINALMOUSE_CURVE), charging, voltageMv: mv });
@@ -393,6 +422,35 @@ function melgeekBattery(f) {
   return { capacity: level, charging: f[o + 9] === 8 || (current > 0 && current < 0x8000) };
 }
 const LOGITECH_CENTURION = { usagePage: 0xffa0, usage: 0x01, interface: 3 };
+// Report 50 of Logitech's newer headsets: 50 23 <length> 00 <payload>. The headset is asked where its battery
+// feature 0x0104 is, then for <level> <the level in tens, as G HUB shows it> <state>: 1 and 2 charging, 3 full.
+// Behind a receiver the payload goes through its bridge at index 3 (centurionSteps); the bridge event
+// 03 00 00 00 and the refusal FF 03 1A mean the headset isn't there. On its own cable there is no bridge
+// (centurionCableSteps). Software id 0x0a, so G HUB's own answers (0x0b, 0x0f) are skipped.
+const isCenturion = (f, length) => f.length >= length && f[0] === 0x50 && f[1] === 0x23;
+const centurionOff = (f) => (f[4] === 0x03 && !f[5] && !f[6] && !f[7]) || (f[4] === 0xff && f[5] === 0x03 && f[6] === 0x1a);
+const centurionLevel = (level, state) => (level < 1 || level > 100 ? null : { capacity: level, charging: state === 1 || state === 2 });
+function centurionSteps(levelAt = 11) {
+  return [{
+    request: pad([0x50, 0x23, 0x0a, 0x00, 0x03, 0x1a, 0x00, 0x05, 0x00, 0x00, 0x0a, 0x01, 0x04], 64),
+    parse: (f) => (!isCenturion(f, 12) ? null : centurionOff(f) ? OFFLINE
+      : f[4] !== 0x03 || f[5] !== 0x10 || f[9] !== 0x00 || f[10] !== 0x0a || f[11] === 0 ? null : { _battery: f[11] }),
+  }, {
+    request: (reading) => (reading._battery ? pad([0x50, 0x23, 0x08, 0x00, 0x03, 0x1a, 0x00, 0x03, 0x00, reading._battery, 0x0a], 64) : null),
+    parse: (f, productId, reading) => (!isCenturion(f, 14) ? null : centurionOff(f) ? OFFLINE
+      : f[4] !== 0x03 || f[5] !== 0x10 || f[9] !== reading._battery || f[10] !== 0x0a ? null : centurionLevel(f[levelAt], f[13])),
+  }];
+}
+function centurionCableSteps() {
+  return [{
+    request: pad([0x50, 0x23, 0x05, 0x00, 0x00, 0x0a, 0x01, 0x04], 64),
+    // a length of 5 is our own question handed back
+    parse: (f) => (!isCenturion(f, 7) || f[2] === 0x05 || f[4] !== 0x00 || f[5] !== 0x0a || f[6] === 0 ? null : { _battery: f[6] }),
+  }, {
+    request: (reading) => (reading._battery ? pad([0x50, 0x23, 0x03, 0x00, reading._battery, 0x0a], 64) : null),
+    parse: (f, productId, reading) => (!isCenturion(f, 9) || f[4] !== reading._battery || f[5] !== 0x0a ? null : centurionLevel(f[6], f[8])),
+  }];
+}
 
 // EPOS "Capricorn" datagrams (hiyufan/eposctl, MIT: decompiled from EPOS Gaming Suite, checked on an
 // H3PRO dongle): report 1 on FFFF/0001, 01 EB FE 01 00 <kind> <node> <body length> <CRC-8 of the body,
@@ -449,15 +507,33 @@ function dareuTgBattery(f) {
   return { capacity: g[7], charging };
 }
 
+const dareuTg = (reportId, target) => ({
+  via: 'feature', request: pad([reportId, target, 0x04, 0x07, 0x80], 65), reportId, length: 65, wait: 50, tries: 6, parse: dareuTgBattery,
+});
+
 // Akko's 2.4G keyboard receiver (the Akko entry): feature report 0 comes back with the report-id byte first;
 // Akko's own byte numbers start after it.
 const akkoData = (f) => (f.length > 0 && f[0] === 0 ? f.slice(1) : f);
 const akkoMode = (f) => { const g = akkoData(f); return g.length >= 2 && g[0] === 0xaa && g[1] === 0x55 ? {} : null; };
 function akkoBattery(f) {
   const g = akkoData(f);
-  if (g.length < 3 || g[0] !== 1) return null;
-  if (g[2] !== 0) return OFFLINE;
-  return g[1] >= 1 && g[1] <= 100 ? { capacity: g[1], charging: false } : null;
+  if (g.length < 4 || g[0] > 1 || g[1] < 1 || g[1] > 100 || g[2] > 1 || g[3] > 1) return null;
+  return g[0] === 1 && g[2] === 0 ? { capacity: g[1], charging: false } : OFFLINE;
+}
+// ROYALAXE's answer to the same FB: 01 <level> <charging> 01 00 01, or 00 <last level> 00 00 00 00 when it's off.
+function royalaxeBattery(f) {
+  const g = akkoData(f);
+  if (g.length < 6 || g[1] < 1 || g[1] > 100 || g[2] > 1) return null;
+  if (g[0] === 0) return OFFLINE;
+  return g[0] === 1 && g[3] === 1 && g[4] === 0 && g[5] === 1 ? { capacity: g[1], charging: g[2] === 1 } : null;
+}
+
+// Shinetek's status answer (the keyboards on 1a2c:8fff): AA 55 CC 33 0E <level> <link: 0 none, 1 2.4G, 3 cable> <1 charging>.
+function shinetekBattery(f, wired) {
+  if (f.length < 8 || f[0] !== 0xaa || f[1] !== 0x55 || f[2] !== 0xcc || f[3] !== 0x33 || f[4] !== 0x0e) return null;
+  if (f[6] === 0) return wired ? null : OFFLINE;
+  if (f[6] > 3 || f[5] < 1 || f[5] > 100) return null; // FF: a moment without a level, as the cable goes in or out
+  return f[7] === 1 ? { capacity: f[5], charging: true } : { capacity: f[5] };
 }
 
 // ASUS Gear Link's earbud battery reply (the Cetra Open entry): CC 12 12 00 00 <left> <right> <case>.
@@ -499,17 +575,58 @@ const PMO_STEPS = [
 const nuphyRefused = (f, cmd, productId) => productId === 0x2620 && f.length >= 3 && f[0] === 0xaa && f[1] === cmd && f[2] === 0xff;
 const NUPHY_NO_LEVEL = 'keyboard gives no battery level over its 2.4 GHz dongle';
 
+// The battery question of BY Tech's keyboard SDK in its plain form (see the VGN V98Pro V4 entry).
+const BYTECH_KEYBOARD = {
+  request: (() => { const r = pad([0x09, 0x87, 0x00, 0x00, 0x01, 0x00, 0x00], 64); r[63] = 0xff - (r.slice(0, 63).reduce((a, b) => a + b, 0) % 256); return r; })(),
+  parse(f) {
+    const o = f[0] === 0x09 ? 1 : 0;
+    if (f.length < o + 8 || f[o] !== 0x87 || f[o + 1] !== 0 || f[o + 3] !== 0x01 || f[o + 4] !== 0) return null;
+    if (f[o + 5] < 2 || f[o + 5] > 56 || f[o + 6] < 1 || f[o + 6] > 100) return null;
+    return { capacity: f[o + 6], charging: (f[o + 7] & 0xf0) !== 0 };
+  },
+};
+// Keychron's B3 06 (see the Ultra-Link 8K entry).
+const keychronMouse = {
+  request: pad([0xb3, 0x06], 64),
+  // Keychron Launcher also takes the receiver's pushed status, b6 e2 <mode> <linked> <charging> <level>
+  // (its "monitor-base" frame; #164's scan: b6 e2 01 01 00 55 = 85 %, the owner's level)
+  parse: (f) => (f.length >= 6 && f[0] === 0xb6 && f[1] === 0xe2
+    ? (f[3] !== 1 ? null : f[5] >= 1 && f[5] <= 100 ? { capacity: f[5], charging: f[4] !== 0 } : null)
+    : f.length < 21 || f[0] !== 0xb4 || f[1] !== 0x06 ? null
+    : (f[20] & 0x7f) === 0 || (f[20] & 0x7f) > 100 ? OFFLINE : { capacity: f[20] & 0x7f, charging: f[20] >= 0x80 }),
+};
+// Keychron's 1K mouse question (see the Keychron Link entry), at the report's real length and at the short one.
+const keychron1k = (length, extra) => ({
+  via: 'feature', request: pad([0x51, 0x06], 21), reportId: 0x51, length, wait: 200, tries: 4, ...extra,
+  parse: (f) => (f.length < 13 || f[0] !== 0x51 || f[1] !== 0x06 || f[11] < 1 || f[11] > 100 ? null
+    : { capacity: f[11], charging: (f[12] & 3) !== 0 }),
+});
+const KEYCHRON_1K = [keychron1k(1001, { optional: true }), keychron1k(21, { request: (reading = {}) => (reading.capacity ? null : pad([0x51, 0x06], 21)) })];
+// NuPhy's sum, over the bytes as sent.
+const nuphySum = (f) => (f.slice(4).reduce((a, b) => a + b, 0) & 0xff) === f[3];
 // NuPhy IO's GetFunc 05 reply for the battery byte at offset off (see the NuPhy entry):
-// AA 05 00 <sum> 01 <off lo> <off hi> 00 <value>.
+// AA 05 <key> <sum> 01 <off lo> <off hi> 00 <value XOR key>. The key is 0 on a cable; dongles may use one (MyFinder).
 function nuphyBattery(f, off = 0x20, productId) {
   if (nuphyRefused(f, 0x05, productId)) throw new Error(NUPHY_NO_LEVEL);
-  if (f.length < 9 || f[0] !== 0xaa || f[1] !== 0x05 || f[2] !== 0 || f[4] !== 1 || f[5] !== (off & 0xff) || f[6] !== (off >> 8) || f[7] !== 0) return null;
-  let sum = 0;
-  for (let i = 4; i < f.length; i++) sum += f[i];
-  if ((sum & 0xff) !== f[3]) return null;
-  const level = f[8] & 0x7f;
-  return level >= 1 && level <= 100 ? { capacity: level, charging: (f[8] & 0x80) !== 0 } : null;
+  if (f.length < 9 || f[0] !== 0xaa || f[1] !== 0x05 || f[4] !== 1 || f[5] !== (off & 0xff) || f[6] !== (off >> 8) || f[7] !== 0) return null;
+  if (!nuphySum(f)) return null;
+  const value = f[8] ^ f[2];
+  const level = value & 0x7f;
+  return level >= 1 && level <= 100 ? { capacity: level, charging: (value & 0x80) !== 0 } : null;
 }
+// GetBase (the current mode), then GetFunc for that mode's battery byte.
+const NUPHY_STEPS = [
+  {
+    request: [0x00, 0x55, 0x04, 0x00, 0x10, 0x10, 0x00, 0x00, 0x00],
+    parse(f, p) {
+      if (nuphyRefused(f, 0x04, p)) throw new Error(NUPHY_NO_LEVEL);
+      if (f.length < 9 || f[0] !== 0xaa || f[1] !== 0x04 || f[5] !== 0 || f[6] !== 0) return null;
+      const mode = f[8] ^ f[2];
+      return { _nuphyMode: mode <= 7 ? mode : 0 };
+    },
+  },
+  { request: (reading) => nuphyFuncRequest(nuphyOffset(reading)), parse: (f, p, reading) => nuphyBattery(f, nuphyOffset(reading), p) },
+];
 
 // MCHOSE QHW battery request (see the K87 V3 entry), with a running sequence byte.
 let qhwSeq = 0;
@@ -523,9 +640,11 @@ function qhwRequest() {
 // the receiver (D0) <linked> 1 is the headset on the air and anything else is the headset off; on the
 // cable (E0) it is always there. The level is <level> % 101; charging only when <charge> % 3 == 1 (2 is
 // full). A length of 1 is the request read back.
-function hecateBattery(f, report) {
+// The G3 MAX dock says 0 there with the headset on (D0 35 BB 0A 00 00 49 00 = 73 %, EdifierGuard's capture), so for
+// the G3 MAX only a 0 without a level is off.
+function hecateBattery(f, report, linkAlwaysSaid = true) {
   if (f.length < 8 || f[0] !== report || f[1] !== 0x35 || f[2] !== 0xbb || f[3] < 3 || f[4] !== 0) return null;
-  if (report === 0xd0 && f[5] !== 1) return OFFLINE;
+  if (report === 0xd0 && f[5] !== 1 && (linkAlwaysSaid || f[6] === 0)) return OFFLINE;
   const level = f[6] % 101;
   if (level < 1) return null;
   return f[3] >= 4 ? { capacity: level, charging: f[7] % 3 === 1 } : { capacity: level };
@@ -538,17 +657,20 @@ function hecate(name, productIds, report, query, wake, extra = {}) {
     // one family, so the headset on its cable joins its receiver's or base's card
     name, family: 'HECATE G5 Max', kind: 'headset', vendorId: 0x35bb, productIds, ...extra,
     channel: [{ path: query }, { usagePage: 0xff02, usage: 0x02 }],
-    steps: [{ request: [report, 0x35, 0xbb, 0x01, 0x00], parse: (f) => hecateBattery(f, report) }],
+    steps: [{ request: [report, 0x35, 0xbb, 0x01, 0x00], parse: (f) => hecateBattery(f, report, extra.family !== 'HECATE G3 Max') }],
     wake: { channel: { path: wake }, request: [0xed, 0x01], waitMs: 200 },
   };
 }
 
-// The Keychron Link-KM's answer to B2: {} when a Nape Pro (pid 4004) is linked in one of its slots.
+// The Keychron Link-KM's answer to B2: {} when a Nape Pro is linked in one of its slots, OFFLINE when it has a
+// slot but isn't linked, null when it has none.
 function napeLinked(f) {
   if (f.length < 17 || f[0] !== 0xb2) return null;
   // each slot: vid lo hi, pid lo hi, status (Keychron Launcher: getVpid([re[3],re[2]],[re[5],re[4]])); the
   // Nape Pro is 3434:0440 in Keychron's product list
-  return [2, 7, 12].some((o) => ((f[o + 3] << 8) | f[o + 2]) === 0x0440 && f[o + 4] === 1) ? {} : null;
+  const slot = [2, 7, 12].find((o) => ((f[o + 3] << 8) | f[o + 2]) === 0x0440);
+  // Paired but not linked: it is off. Another mouse on the same receiver must not lend it its level.
+  return slot === undefined ? null : f[slot + 4] === 1 ? {} : OFFLINE;
 }
 
 // MCHOSE's 55 65 status, as its M HUB reads it: 2 on battery, 3 charging, 4 full, 26 asleep. A 55 0A
@@ -561,12 +683,17 @@ function hyperxCoreLink() {
     f.length < 13 || f[0] !== 0xff || f[1] !== 0x0c || f[2] !== 0x05 ? null : f[11] === 1 ? {} : f[11] === 3 ? OFFLINE : null
   ), { wait: 20, tries: 10 }), optional: true };
 }
-function hyperxCoreStep() {
+// NGENUITY's own curves for the Cloud Stinger Core, in 10 % steps.
+const TENS = [100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 0];
+const STINGER_CORE_CURVE = curve([4121, 4042, 3954, 3905, 3838, 3785, 3763, 3738, 3700, 3651, 3517], TENS);
+const STINGER_CORE_CHARGING_CURVE = curve([4130, 4090, 4050, 4000, 3967, 3946, 3930, 3916, 3871, 3831, 3400], TENS);
+function hyperxCoreStep(points = CLOUD_FLIGHT_CURVE, chargingPoints = points) {
   return avneraStep([0xff, 0x07, 0x00, 0xfd, 0x04, 0x0c, 0xf1, 0x02, 0x01, 0x04, 0xf0, 0x0c], (f) => {
     if (f.length < 13 || f[0] !== 0xff || f[1] !== 0x12 || f[3] !== 0xfe) return null;
     const mv = f[11] | (f[12] << 8);
     if (mv < MV_MIN || mv > MV_MAX) return mv === 0 ? OFFLINE : null;
-    return { capacity: fromVoltage(mv, CLOUD_FLIGHT_CURVE), charging: f[9] === 0x05, voltageMv: mv };
+    if (f[9] === 0x06 && points !== CLOUD_FLIGHT_CURVE) return { capacity: 100, charging: false, voltageMv: mv }; // full
+    return { capacity: fromVoltage(mv, f[9] === 0x05 ? chargingPoints : points), charging: f[9] === 0x05, voltageMv: mv };
   }, { wait: 20, tries: 8 });
 }
 
@@ -634,6 +761,72 @@ function slipstreamV2(endpoint, parse = bragiBattery) {
   };
 }
 
+// On its cable it can't be off: an error answer means the other session byte is the right one.
+const vanguardCable = (sessionByte) => {
+  const step = (property, parse, extra) => ({
+    request: pad([0x00, 0x00, 0x01, sessionByte, 0x02, property], 65), ...extra,
+    parse: (f) => (f.length < 7 || f[0] !== 0x00 || f[2] > 0x01 || f[3] !== 0x02 || f[4] !== 0x00 ? null : parse(f[5] | (f[6] << 8))),
+  });
+  return [step(0x0f, bragiBattery), step(0x10, bragiCharge, { optional: true, timeoutMs: 600 })];
+};
+
+// LeadJoy's answers: A5 <length> CC <MessagePack> <sum of the bytes before it>. Only what they use is read: small
+// maps, short strings and small integers. Returns undefined for anything else.
+function readMsgPack(bytes) {
+  let i = 0;
+  const value = () => {
+    const b = bytes[i++];
+    if (b === undefined) throw new Error('short');
+    if (b <= 0x7f) return b;
+    if (b >= 0xe0) return b - 256;
+    if ((b & 0xf0) === 0x80) {
+      const map = {};
+      for (let n = b & 0x0f; n > 0; n--) { const k = value(); map[k] = value(); }
+      return map;
+    }
+    if ((b & 0xf0) === 0x90) return Array.from({ length: b & 0x0f }, value);
+    if ((b & 0xe0) === 0xa0) { const n = b & 0x1f; i += n; return String.fromCharCode(...bytes.slice(i - n, i)); }
+    if (b === 0xc0) return null;
+    if (b === 0xc2 || b === 0xc3) return b === 0xc3;
+    if (b === 0xcc || b === 0xd0) return bytes[i++];
+    if (b === 0xcd || b === 0xd1) { i += 2; return (bytes[i - 2] << 8) | bytes[i - 1]; }
+    throw new Error('unknown type');
+  };
+  try { return value(); } catch (_) { return undefined; }
+}
+const mojhonStep = {
+  request: pad([0x00, 0xa5, 0x04, 0x04, 0xad], 65),
+  parse: (f) => (f.length < 6 || f[0] !== 0xa5 || f[1] !== 0x06 || f[2] !== 0x04
+    || f[5] !== ((f[0] + f[1] + f[2] + f[3] + f[4]) & 0xff) ? null : levelIn(f[3], f[4] === 1)),
+};
+function leadjoyBattery(f) {
+  if (f.length < 6 || f[0] !== 0xa5 || f[2] !== 0xcc) return null;
+  const message = readMsgPack(Array.from(f.slice(3)));
+  if (!message || message.c !== 14 || message.e || !message.r || !(message.r.mb >= 1 && message.r.mb <= 100)) return null;
+  return { capacity: message.r.mb, charging: message.r.cs === 1 };
+}
+
+// BEITONG's plain frame: 02 15 <percent> .. <1 = charging in the low nibble>. On newer receivers every byte after
+// the report id is scrambled: enc(x) = S[high nibble] and the low nibble ^ 8 (krisgfx9 beitong.cpp, confirmed
+// on 5128 and 5146); padding stays plain. Both forms are taken, as the ids' lists disagree.
+const BEITONG_S = [0x0, 0xa, 0x6, 0xf, 0x1, 0xc, 0x2, 0x9, 0xe, 0x3, 0x7, 0xd, 0x4, 0xb, 0x5, 0x8];
+const beitongDecode = (b) => (BEITONG_S.indexOf(b >> 4) << 4) | ((b & 0x0f) ^ 0x08);
+function beitongBattery(f) {
+  if (f.length < 5 || f[0] !== 0x02 || (f[1] !== 0x15 && f[1] !== 0xad)) return null;
+  const [level, state] = f[1] === 0xad ? [beitongDecode(f[2]), beitongDecode(f[4])] : [f[2], f[4]];
+  return level < 1 || level > 100 ? null : { capacity: level, charging: (state & 0x0f) === 1 };
+}
+// The 5146 answers about one question in five while awake.
+const beitongStep = (command) => ({ request: pad([0x02, command], 64), timeoutMs: 3000, againMs: 400, parse: beitongBattery });
+
+// Alienware's mice answer C0 0A <length> ..; 03 there means the mouse is asleep.
+const alienwareMouse = (parse, asleep = true) => ({
+  request: pad([0x00, 0xc0, 0x0a], 65),
+  parse: (f) => (f.length < 12 || f[0] !== 0xc0 || f[1] !== 0x0a ? null : f[2] === 0x03 ? (asleep ? OFFLINE : null) : parse(f)),
+});
+const msiProBattery = (f) => (f.length < 10 || f[6] !== 0x05 || f[8] < 1 || f[8] > 100 ? null : { capacity: f[8], charging: f[9] === 0x01 });
+const levelIn = (level, charging) => (level >= 1 && level <= 100 ? { capacity: level, charging } : null);
+
 function blackSharkV3x(command, parse) {
   const request = pad([0x07, 0x00, 0x03, 0x00, 0x00, 0x00, 0x02, 0x07, command], 64);
   request[62] = request.slice(3, 61).reduce((x, b) => x ^ b, 0);
@@ -644,6 +837,38 @@ function blackSharkV3x(command, parse) {
       if (f[62] !== f.slice(3, 61).reduce((x, b) => x ^ b, 0)) return null;
       return parse(f[10]);
     },
+  };
+}
+
+const blackSharkV3xSteps = () => [
+  blackSharkV3x(0x80, (v) => (v >= 1 && v <= 100 ? { capacity: v } : OFFLINE)), blackSharkV3x(0x84, (v) => ({ charging: v === 1 })),
+];
+
+function razerAirohaSteps() {
+  const ask = (size, command, id, parse, extra) => {
+    const request = pad([0x02, id, 0x60, 0x00, 0x00, 0x00, size, ...command], 64);
+    request[62] = request.slice(3, 62).reduce((x, b) => x ^ b, 0);
+    return {
+      request, ...extra,
+      parse: (f) => (f.length < 11 || f[0] !== 0x02 || f[1] !== 0x02 || f[2] !== 0x60 || f[7] !== command[0] || f[8] !== command[1] ? null : parse(f)),
+    };
+  };
+  return [
+    ask(0, [0x00, 0x87], 0x00, () => ({}), { optional: true, timeoutMs: 600 }),
+    ask(0, [0x07, 0x80], 0x00, (f) => (f[10] === 0 ? OFFLINE : { capacity: clampPercent(f[10]) })),
+    ask(2, [0x07, 0x84], 0x00, (f) => (f[10] > 5 ? null : { charging: [1, 4, 5].includes(f[10]) }), { optional: true, timeoutMs: 600 }),
+  ];
+}
+
+// Razer's protocol 40 over feature report 2: 02 <status> <transaction id> 00 00 00 <size> <class> <command>
+// <data>, XOR of bytes 3-61 at 62. command = [size, class, command, ...data].
+function razerFeature40(command, parse, id) {
+  const request = pad([0x02, 0x00, id, 0x00, 0x00, 0x00, ...command], 64);
+  request[62] = request.slice(3, 62).reduce((x, b) => x ^ b, 0);
+  return {
+    via: 'feature', request, reportId: 0x02, length: 64, wait: 110, tries: 4,
+    parse: (f, productId, reading) => (f.length < 11 || f[0] !== 0x02 || f[1] !== 0x02 || f[2] !== id
+      || f[7] !== command[1] || f[8] !== command[2] ? null : parse(f, productId, reading)),
   };
 }
 
@@ -670,6 +895,13 @@ function hyperxAlpha2Steps() {
     { request: pad([0x50, 0x02], 64), parse: (f) => (f.length < 4 || f[0] !== 0x51 || f[1] !== 0x02 || f[2] < 1 || f[2] > 100 ? null : { capacity: f[2], charging: f[3] === 1 }) },
   ];
 }
+
+// Pulsefire Dart and Haste Wireless: 51 00 02 EC 05 comes while the dongle has no level: not 5 %.
+const hyperxHeartbeat = (kind) => ({
+  request: pad([0x00, 0x51], 65),
+  parse: (f) => (f.length < 6 || f[0] !== 0x51 || f[1] !== 0 || f[2] !== 0 || f[3] !== kind || f[4] < 1 || f[4] > 100 ? null
+    : { capacity: f[4], charging: f[5] === 1 }),
+});
 
 // ROG keyboards' 12 01 reply (G-Helper AsusKeyboard.cs ParseBattery): 12 01 .. .. .. <level> .. ..
 // <charging>, FF AA when asleep, at the start or where the level goes.
@@ -701,7 +933,10 @@ function nordicRequest(type, last) {
 function nordicBattery(f) {
   if (f.length < 64 || (f[0] & 0x3f) !== 0x01 || (f[3] !== 0x01 && f[3] !== 0x03)) return null;
   const level = f[6] === 0x15 && f[7] === 0x19 ? f[11] : f[6];
-  return level >= 1 && level <= 100 ? { capacity: level } : null;
+  if (level < 1 || level > 100) return null;
+  // 1 and 3 charging, 2 full (darmoshark.cc, Keychron Launcher); anything else isn't a charge state
+  const state = level === f[11] && f[6] === 0x15 && f[7] === 0x19 ? f[10] : f[5];
+  return state <= 3 ? { capacity: level, charging: state === 1 || state === 3 } : { capacity: level };
 }
 
 function aerox3Gen2(opcode) {
@@ -752,18 +987,27 @@ function deluxRequest() {
 // mouse is linked, 10 = level with bit 7 for charging, 11 = the chip. MarcoVilera/peripheral-battery reads the
 // WG9RD the same way; wushuai0802/myfinder-device-battery checked 40c1 on hardware (75 %).
 let yxtSeq = 0;
-function yxtRequest() {
+function yxtRequest(selector = 0x00) {
   yxtSeq = (yxtSeq % 255) + 1;
-  return pad([0x06, 0x00, 0x00, 0x81, yxtSeq, 0x00, 0x00, 0x00, 0x03], 41);
+  return pad([0x06, 0x00, selector, 0x81, yxtSeq, 0x00, 0x00, 0x00, 0x03], 41);
 }
-function yxtBattery(f) {
+// On the cable byte 9 is 0 and says nothing: a GB-WM18W on b6a4:4000 sent 06 00 00 81 01 00 00 00 03 00 E4 03 while it
+// charged, and its maker's app ignores the byte there (krisgfx9/Wireless-Device-Battery-Monitor, gamebooster.cpp, #4261).
+function yxtBattery(f, onCable = false) {
   if (f.length < 12 || f[0] !== 0x06 || f[3] !== 0x81 || f[5] !== 0x00 || f[8] === 0x00) return null;
   if (!f[9] && !f[10] && !f[11]) return null; // our own request read back, no answer yet
-  if (!f[9]) return OFFLINE;
+  if (!f[9] && !onCable) return OFFLINE;
   const capacity = f[10] & 0x7f;
   return capacity < 1 || capacity > 100 ? null : { capacity, charging: (f[10] & 0x80) !== 0 };
 }
-const YXT_STEPS = [{ via: 'feature', request: yxtRequest, reportId: 0x06, length: 41, wait: 120, tries: 5, parse: yxtBattery }];
+const yxtSteps = (onCable) => [{ via: 'feature', request: () => yxtRequest(), reportId: 0x06, length: 41, wait: 120, tries: 5, parse: (f) => yxtBattery(f, onCable) }];
+// The CY receiver b832:0011 (issue #640) answers the same question with 10 at byte 2: an owner's USB capture of
+// FURYCUBE's own app on a G11 (krisgfx9/Wireless-Device-Battery-Monitor issue #4588, gamebooster.cpp) has
+// 06 00 10 81 01 00 00 00 03 -> 06 00 10 81 01 00 00 00 03 01 1F 08 (linked, 31 %), read about 310 ms later.
+const CY_STEPS = [{
+  via: 'feature', request: () => yxtRequest(0x10), reportId: 0x06, length: 41, wait: 310, tries: 3,
+  parse: (f) => (f[2] === 0x10 ? yxtBattery(f) : null),
+}];
 // [cable, receiver]: the mice in that driver's list. Its keyboards (4100/4101) are left out.
 const YXT_MICE = [[0x40a0, 0x40a1, 'Fantech KANATA WIRELESS WG9RD'], [0x4000, 0x4001, 'YXT M100'], [0x4002, 0x4003, 'YXT M120'],
   [0x4080, 0x4081, 'YXT M200'], [0x4090, 0x4091, 'YXT M210'], [0x40a2, 0x40a3, 'YXT M320'], [0x40b0, 0x40b1, 'YXT M400'],
@@ -794,6 +1038,26 @@ const ASUS_MICE = [
   [0x1a8d, null, 'TX Gaming Mouse', 0],
   [0x1af5, 0x1af3, 'TX Gaming Mouse Mini', 0],
   [0x1c57, 0x1c56, 'TUF Gaming Mini Miku Edition', 0],
+  // These count in quarters (G-Helper KerisWireless.cs, PugioII.cs, GladiusIIWireless.cs; three more projects).
+  [0x1960, 0x195e, 'ROG Keris Wireless', 0, false, true],
+  [0x1a59, 0x1a57, 'ROG Keris Wireless EVA Edition', 0, false, true],
+  [0x1908, 0x1906, 'ROG Pugio II', 0, false, true],
+  [0x18a0, null, 'ROG Gladius II Wireless', 2, false, true],
+];
+// Newer mice from ASUS's own web driver (Gear Link, read 2026-12-22), which has their ids and this layout but not
+// the report id a receiver takes: 0, or 3 as on the shared receivers. Not confirmed on hardware.
+const ASUS_NEW_MICE = [
+  [0x1dbf, 0x1db0, 'ROG Gladius IV Ace'], [0x1e4f, 0x1e4e, 'ROG Gladius IV Ace Max'], [0x1e32, 0x1e2f, 'ROG Harpe II Ace Mini'],
+  [0x1e52, 0x1e51, 'ROG Harpe II Ace Mini Demon1 Edition'], [0x1de0, 0x1dde, 'ROG Spatha X 65K'], [0x1e4b, 0x1e4a, 'ROG Harpe II Ace PBZ Edition'],
+  [0x1dc2, 0x1dc0, 'ROG Chakram II'], [null, 0x1d7a, 'ROG Harpe II Extreme Edition 20'],
+];
+// The same for keyboards: 0, or 2 as on the shared receivers. Those marked 'omni' are read through ASUS's shared
+// receivers (rog-omni.js), so only their cable is here.
+const ASUS_NEW_KEYBOARDS = [
+  [[0x1df1, 0x1e3d], [0x1def, 0x1e3b], 'ROG Falchion Ace HE'], [[0x1e05, 0x1e41], [0x1e03, 0x1e3f], 'ROG Falchion Ace TKL HE'],
+  [[], [0x1c2f], 'ROG Falcata', 'omni'], [[], [0x1ce8, 0x1e0a, 0x1e5b], 'ROG Strix Morph 96', 'omni'],
+  [[0x1da0], [0x1d9e], 'ROG Azoth II'], [[], [0x1da2], 'ROG Azoth Extreme Edition 20', 'omni'], // the Azoth 96 HE (1c10) has its own entry below, read on hardware
+  [[0x1d6a], [0x1d68], 'TX75 Analog'], [[], [0x1d45], 'ProArt Keyboard KD300', 'omni'],
 ];
 function asusMice() {
   const entries = [];
@@ -806,6 +1070,26 @@ function asusMice() {
     const family = wireless || name === 'ROG Gladius III AimPoint' ? undefined : name === 'ROG Harpe II Ace' ? 'ASUS ROG Harpe II Ace' : 'ASUS ROG OMNI receiver';
     if (cable) entries.push({ name: `ASUS ${name} (cable)`, family, kind: 'mouse', wired: true, vendorId: 0x0b05, productIds: [cable], channel, steps: [{ request: pad([0x00, 0x12, 0x07], short ? 64 : 65), parse }] });
   }
+  for (const [wireless, cable, name] of ASUS_NEW_MICE) {
+    const base = { kind: 'mouse', vendorId: 0x0b05, channel: { usagePage: 0xff01 } };
+    if (wireless) entries.push({ ...base, name: `ASUS ${name}`, productIds: [wireless], steps: [{ request: pad([0x00, 0x12, 0x07], 64), reportIds: [0x00, 0x03], parse: asusMouse }] });
+    entries.push({ ...base, name: `ASUS ${name} (cable)`, ...(wireless ? {} : { family: 'ASUS ROG Harpe II Ace' }), wired: true, productIds: [cable], steps: [{ request: pad([0x00, 0x12, 0x07], 64), parse: asusMouse }] });
+  }
+  const shifted = (f) => asusKeyboard(f[0] === 0x02 ? f.slice(1) : f, 5);
+  for (const [wireless, cables, name, omni] of ASUS_NEW_KEYBOARDS) {
+    const base = { kind: 'keyboard', vendorId: 0x0b05, channel: { usagePage: 0xff00, usage: 0x01 } };
+    if (wireless.length) entries.push({ ...base, name: `ASUS ${name}`, productIds: wireless, steps: [{ request: pad([0x00, 0x12, 0x01], 64), reportIds: [0x00, 0x02], parse: shifted }] });
+    const family = !omni ? undefined : cables.includes(0x1d45) ? 'ASUS ProArt Keyboard KD300' : cables.includes(0x1c2f) ? 'ASUS ROG Harpe II Ace' : 'ASUS ROG OMNI receiver';
+    entries.push({ ...base, name: `ASUS ${name} (cable)`, family, wired: true, productIds: cables, steps: [{ request: pad([0x00, 0x12, 0x01], 64), parse: shifted }] });
+  }
+  // ROG Strix Carry (AA cells): level in quarters at byte 6 on interface 1, no charging (G-Helper StrixCarry.cs).
+  entries.push({
+    name: 'ASUS ROG Strix Carry', kind: 'mouse', vendorId: 0x0b05, productIds: [0x18b4], channel: { interface: 1 },
+    steps: [{
+      request: pad([0x00, 0x12, 0x07], 65),
+      parse: (f) => (f[0] === 0xff && f[1] === 0xaa ? OFFLINE : f.length < 7 || f[0] !== 0x12 || f[1] !== 0x07 || f[6] < 1 || f[6] > 4 ? null : { capacity: f[6] * 25 }),
+    }],
+  });
   // The Harpe II Ace's SPEEDNOVA 8K receiver takes it as report 3, like the OMNI receiver (HaloBattery:
   // 03 12 07 00 00 35 02 14 fd 0e = 53 %).
   // The ROG Strix Impact II Wireless (0x1949, issue #343) answers the same 12 07 with its level in
@@ -820,9 +1104,10 @@ function asusMice() {
   // report B0 with 04, on FF03/0001: B0 12 04 00 00 <level> .. <charging at 10>. HaloBattery's Raikiri build
   // (its issue #269) read 65 % on a real dongle while Armoury Crate showed 65 %; the owner's scan here has
   // B0 12 04 00 00 60 .. (96 %, near the 99 % they saw) and B0 FF AA, ROG's "nothing answered". The
-  // charging byte is ASUS GearLink's label, not seen changing on hardware. Not confirmed here yet.
+  // charging byte is ASUS GearLink's label, seen changing with the cable in HaloBattery's #269. Not confirmed here yet. 1c91 is the pad on
+  // its cable, in the same Gear Link table.
   entries.push({
-    name: 'ASUS ROG Raikiri II', kind: 'controller', vendorId: 0x0b05, productIds: [0x1c92],
+    name: 'ASUS ROG Raikiri II', kind: 'controller', vendorId: 0x0b05, productIds: [0x1c92, 0x1c91],
     channel: { usagePage: 0xff03, usage: 0x01 },
     steps: [{
       request: pad([0xb0, 0x12, 0x04], 64),
@@ -869,6 +1154,27 @@ function pulsarFusion2(register, parse) {
     parse: (f) => (f.length < 8 || f[2] !== 0x08 || f[3] !== register ? null : f[1] === 0x05 ? OFFLINE : f[1] !== 0x01 ? null : parse(f[7])),
   };
 }
+
+const gwolvesOld = (link) => ({
+  via: 'feature', request: pad([0x00, 0x00, 0x02, 0x8f, link], 65), reportId: 0x00, length: 65, wait: 50, tries: 4,
+  parse: (f) => {
+    const i = [0, 1, 2].find((o) => f[o] === 0xa1 && f[o + 1] === 0x02 && f[o + 2] === 0x8f);
+    if (i === undefined) return [0, 1, 2].some((o) => f[o] === 0xa0 && f[o + 1] === 0x02 && f[o + 2] === 0x8f) ? OFFLINE : null; // A0: asleep
+    if (f.length < i + 6) return null;
+    const level = f[i + 5];
+    return level >= 1 && level <= 100 ? { capacity: level, charging: f[i + 4] === 1 } : null;
+  },
+});
+const gwolvesNew = {
+  via: 'feature', request: pad([0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x83], 65), reportId: 0x00, length: 65, wait: 100, tries: 4,
+  parse: (f) => {
+    const i = [0, 1].find((o) => (f[o] === 0xa1 || f[o] === 0xa2) && f[o + 3] === 0x02 && f[o + 5] === 0x83); // the driver takes both
+    if (i === undefined || f.length < i + 8) return null;
+    const level = f[i + 7];
+    return level >= 1 && level <= 100 ? { capacity: level, charging: f[i + 6] === 1 } : null;
+  },
+};
+const PULSAR_FUSION2_STEPS = [pulsarFusion2(0x81, (v) => (v === 0xff ? OFFLINE : v >= 1 && v <= 100 ? { capacity: v } : null)), { ...pulsarFusion2(0x83, (v) => ({ charging: v === 1 })), optional: true }];
 
 const DEVICES = [
   // Headsets
@@ -919,8 +1225,33 @@ const DEVICES = [
   },
   {
     name: 'SteelSeries Arctis Nova 7', kind: 'headset', vendorId: STEELSERIES,
-    productIds: [0x2202, 0x2206, 0x223a, 0x2258, 0x227a, 0x227e, 0x229e, 0x22a1, 0x22a4, 0x22a5, 0x22a9, 0x22ad, 0x220a, 0x22a7, 0x2298],
+    // 22ab: the WoW edition after its update, in percent (GG's own spec, through Arctis-Sound-Manager)
+    productIds: [0x22ab, 0x2202, 0x2206, 0x223a, 0x2258, 0x227a, 0x227e, 0x229e, 0x22a1, 0x22a4, 0x22a5, 0x22a9, 0x22ad, 0x220a, 0x22a7, 0x2298],
     channel: NOVA_CHANNEL, steps: [{ request: STATUS_REQUEST, parse: nova7 }],
+  },
+  {
+    // Arctis Nova 4 and 4X: GG's own spec for the dongle, as Arctis-Sound-Manager writes it down: B0 <link: 3 on>
+    // <level 0-4> <1 charging, 2 plugged in, 3 on battery>. Owners' scans of 12f2 show the collection. Not
+    // confirmed on hardware.
+    name: 'SteelSeries Arctis Nova 4', kind: 'headset', vendorId: STEELSERIES, productIds: [0x12f2, 0x12f6],
+    channel: NOVA_CHANNEL,
+    steps: [{
+      request: STATUS_REQUEST,
+      parse: (f) => (f.length < 4 || f[0] !== 0xb0 ? null : f[1] !== 0x03 ? OFFLINE : f[2] > 4 ? null
+        : { capacity: scale(f[2], 0, 4), charging: f[3] === 0x01 }),
+    }],
+  },
+  {
+    // Arctis Pro Wireless, its base station's command collection (Linux hid-steelseries; an owner's Windows log:
+    // 00 41 -> 04 02, 00 40 -> 02 00 = 50 %). The answers don't repeat the question: byte 1 is 02 for the link
+    // (04 linked, 02 off) and 00 for the level (0-4). The level is stale while the headset is off, so the link is
+    // asked first. No charging flag. Not confirmed on hardware here.
+    name: 'SteelSeries Arctis Pro Wireless', kind: 'headset', vendorId: STEELSERIES, productIds: [0x1290],
+    channel: { usagePage: 0xff00, usage: 0x01, interface: 0 },
+    steps: [
+      { request: pad([0x00, 0x41, 0xaa], 33), parse: (f) => (f.length < 2 || f[1] !== 0x02 ? null : f[0] === 0x04 ? {} : f[0] === 0x02 ? OFFLINE : null) },
+      { request: pad([0x00, 0x40, 0xaa], 33), parse: (f) => (f.length < 2 || f[1] !== 0x00 || f[0] > 4 ? null : { capacity: f[0] * 25 }) },
+    ],
   },
   {
     // Issue #313: "Cannot write". On interface 4 the base station has two vendor collections: 0xFFC0/0x0001
@@ -938,13 +1269,13 @@ const DEVICES = [
   },
   {
     name: 'HyperX Cloud Alpha Wireless', kind: 'headset', vendorId: HP, productIds: [0x098d],
-    steps: [
-      alphaStep(0x03, (f) => (f[3] === 0x01 ? OFFLINE : {})),
-      alphaStep(0x0c, (f) => ({ charging: f[3] === 0x01 })),
-      // A level of 0 is not a reading: a headset that flat can't answer. HeadsetControl skips the
-      // level while charging; with the headset off the dongle answers 0 too.
-      alphaStep(0x0b, (f, sofar) => (f[3] > 0 ? { capacity: clampPercent(f[3]) } : sofar.charging ? {} : OFFLINE)),
-    ],
+    steps: hyperxAlphaSteps(),
+  },
+  {
+    // The same headset on its Kingston-era dongles (HeadsetControl and two more projects list both ids with the
+    // same frames). Not confirmed on hardware.
+    name: 'HyperX Cloud Alpha Wireless (Kingston)', kind: 'headset', vendorId: KINGSTON, productIds: [0x1743, 0x1765],
+    steps: hyperxAlphaSteps(),
   },
   {
     // 1749 is the Cloud Flight for PlayStation (franco314/hyperx-battery, on Windows; HyperHeadset #30).
@@ -1008,18 +1339,22 @@ const DEVICES = [
     // (issue #33).
     name: 'HyperX Cloud III S Wireless', kind: 'headset', vendorId: HP, productIds: [0x06be, 0x02cc], // 02cc: HaloBattery #106, 89 % = NGENUITY
     channel: { usagePage: 0x01c0, usage: 0x01 },
-    steps: [
-      {
-        // a level of 0 with nothing behind it is our own question handed back
-        request: pad([0x0c, 0x02, 0x03, 0x01, 0x00, 0x06], 52),
-        parse: (f) => (f.length < 7 || f[0] !== 0x0c || f[5] !== 0x06 || (!f[6] && !f[7] && !f[8]) ? null
-          : f[6] > 100 ? OFFLINE : { capacity: f[6] }),
-      },
-      {
-        request: pad([0x0c, 0x02, 0x03, 0x01, 0x00, 0x48], 52), optional: true, timeoutMs: 400,
-        parse: (f) => (f.length < 7 || f[0] !== 0x0c || f[5] !== 0x48 ? null : hyperxCharging(f[6])),
-      },
-    ],
+    steps: [hyperx01c0Level, hyperx01c0Charging],
+  },
+  {
+    // Cloud Stinger 3 and CloudX Stinger 3 Wireless, the Cloud III S's exchange: PC receiver 01c6, PlayStation 03c6
+    // (an owner confirmed the level), Xbox 0dc5 (HyperBatteryMonitor). Charging only comes as an event, so
+    // it stays unknown. Not confirmed on hardware here.
+    name: 'HyperX Cloud Stinger 3 Wireless', kind: 'headset', vendorId: HP, productIds: [0x01c6, 0x03c6, 0x0dc5],
+    channel: { usagePage: 0x01c0, usage: 0x01 },
+    steps: [hyperx01c0Level],
+  },
+  {
+    // Cloud MIX 2: the same level question (HyperBatteryMonitor, HyperHeadset; an owner's log). No charging
+    // source. Not confirmed on hardware.
+    name: 'HyperX Cloud MIX 2', kind: 'headset', vendorId: HP, productIds: [0x0fae],
+    channel: { usagePage: 0x01c0, usage: 0x01 },
+    steps: [hyperx01c0Level],
   },
   {
     name: 'HyperX Cloud II Wireless', kind: 'headset', vendorId: HP, productIds: [0x0696],
@@ -1081,13 +1416,16 @@ const DEVICES = [
     // (the kernel drops the 00), so it is framed like the Virtuoso SE (issue #99, on hardware).
     name: 'Corsair Void Wireless v2, HS80 MAX, Virtuoso MAX', family: 'Corsair Void Wireless v2', kind: 'headset', vendorId: 0x1b1c,
     // 2a03, 2a0f, 2a0c, 2a05, 2a12: Xbox and second ids of the same family in OpenLinkHub's devices.go.
-    productIds: [0x2a08, 0x0a97, 0x2a02, 0x2a03, 0x2a0f, 0x2a0c, 0x2a05, 0x2a12],
+    // 2a1a: the HS80 v2 MAX (HaloBattery #783, 84 % on hardware), where property 10 followed the cable.
+    productIds: [0x2a08, 0x0a97, 0x2a02, 0x2a03, 0x2a0f, 0x2a0c, 0x2a05, 0x2a12, 0x2a1a],
     channel: { usagePage: 0xff42, usage: 0x01 },
     steps: [
       bragiStep([], BRAGI_RECEIVER, 0x13, () => ({})),
       bragiStep([], BRAGI_RECEIVER, 0x12, () => ({})),
       bragiStep([], BRAGI_HEADSET, 0x12, () => ({})),
       bragiStep([], BRAGI_HEADSET, 0x0f, bragiBattery),
+      // the answer doesn't name its property, so anything but 0-3 is another one's
+      { ...bragiStep([], BRAGI_HEADSET, 0x10, bragiCharge), optional: true, timeoutMs: 600 },
     ],
   },
   {
@@ -1128,11 +1466,34 @@ const DEVICES = [
     steps: [{ request: pad([0x00, 0x00, 0x01, 0x01, 0x02, 0x0f], 65), parse: slipstreamV2(0x00) }],
   },
   {
+    // Slipstream v2 receiver 2b1b (VANGUARD 96, VANGUARD AIR 99, NIGHTSWORD v2), read on hardware by HaloBattery
+    // (#729: 01 00 01 02 00 b4 00 = 18 %). 2b3c is a second one in Corsair's own web hub. It goes silent
+    // while the device is on its cable. Not confirmed on hardware here.
+    name: 'Corsair Slipstream v2 receiver', family: 'Corsair VANGUARD', kind: 'keyboard', vendorId: 0x1b1c, productIds: [0x2b1b, 0x2b3c],
+    channel: { usagePage: 0xff42, usage: 0x01 },
+    steps: [{ request: pad([0x00, 0x01, 0x01, 0x01, 0x02, 0x0f], 65), parse: slipstreamV2(0x01) },
+      { request: pad([0x00, 0x01, 0x01, 0x01, 0x02, 0x10], 65), parse: slipstreamV2(0x01, bragiCharge), optional: true, timeoutMs: 600 }],
+  },
+  {
+    // VANGUARD 96 on its cable: 00 00 01 00 02 0F, answered with 00 where the receiver has 01 (HaloBattery #729:
+    // 00 00 00 02 00 e8 03 = 100 %). The AIR 99 (2b21) is asked with session 1 in OpenLinkHub, the fallback.
+    // Its reports are longer than 65 bytes; hidapi pads the write.
+    name: 'Corsair VANGUARD (cable)', kind: 'keyboard', wired: true, vendorId: 0x1b1c, productIds: [0x2b0f, 0x2b21],
+    channel: { usagePage: 0xff42, usage: 0x01 },
+    steps: vanguardCable(0x00), fallbackSteps: vanguardCable(0x01),
+  },
+  {
+    // K57 RGB Wireless on its receiver (BatteryTray's captured frames: 01 02 00 e8 03 = 100 %, property 10 = 03
+    // full); the keyboard on its cable is 1b6e, in the entry below.
+    name: 'Corsair K57 RGB Wireless', family: 'Corsair wireless keyboards', kind: 'keyboard', vendorId: 0x1b1c, productIds: [0x1b62],
+    channel: { usagePage: 0xff42 },
+    steps: [olhStep(BRAGI_HEADSET, 0x0f, bragiBattery), { ...olhStep(BRAGI_HEADSET, 0x10, bragiCharge), optional: true, timeoutMs: 600 }],
+  },
+  {
     // Corsair wireless keyboards on their cable (OpenLinkHub k70coretklWU, k100airWU, k70pmWU and
-    // the K65 PLUS and MAKR 75 packages): target 0x08. The VANGUARD 96 and 99 AIR speak Slipstream V2
-    // with a reply layout OpenLinkHub doesn't spell out, so they wait for a capture.
+    // the K65 PLUS and MAKR 75 packages): target 0x08.
     name: 'Corsair wireless keyboards (cable)', family: 'Corsair wireless keyboards', kind: 'keyboard', wired: true, vendorId: 0x1b1c,
-    productIds: [0x2b02, 0x2b10, 0x2b11, 0x2b23, 0x1bab, 0x1bb6, 0x2b04],
+    productIds: [0x2b02, 0x2b10, 0x2b11, 0x2b23, 0x1bab, 0x1bb6, 0x2b04, 0x1b6e, 0x1bd3], // 1b6e K57, 1bd3 K70 PRO MINI's second id
     channel: { usagePage: 0xff42, usage: 0x01 },
     steps: [olhStep(BRAGI_RECEIVER, 0x0f, bragiBattery)],
     fallbackSteps: [bragiStep([0x00], BRAGI_RECEIVER, 0x0f, bragiBattery)],
@@ -1144,7 +1505,9 @@ const DEVICES = [
     // 0a6b: the HS80 RGB Wireless receiver (HaloBattery, from ST1CKEL/HS80_Control); 0a3f: the Virtuoso
     // SE on its USB cable (OpenLinkHub virtuosoSEWU), which, like 0a3d, answers on 0x09
     // (HeadsetControl corsair_virtuoso_xt resolveTarget).
-    productIds: [0x0a3e, 0x0a3d, 0x0a40, 0x0a64, 0x0a6b, 0x0a3f],
+    // 0a42, 0a44: the first Virtuoso RGB Wireless; 0a73: the HS80 RGB's second receiver (OpenLinkHub,
+    // BatteryTray). Not confirmed on hardware.
+    productIds: [0x0a3e, 0x0a3d, 0x0a40, 0x0a64, 0x0a6b, 0x0a3f, 0x0a42, 0x0a44, 0x0a73],
     channel: { usagePage: 0xff42, usage: 0x01 },
     steps: [bragiStep([], BRAGI_HEADSET, 0x0f, bragiBattery)],
   },
@@ -1228,7 +1591,8 @@ const DEVICES = [
     // off, so the link (0x54, bit 1) is asked first. Battery 0x7c: bit 7 charging, the rest percent.
     // The replies don't say which request they answer, and a late link reply (02 02 01 02) read as the
     // battery showed 2 % now and then (issue #266), so a battery of 3 % or less isn't taken.
-    name: 'Astro A50 Gen 4', kind: 'headset', vendorId: 0x9886, productIds: [0x002c],
+    // 002d and 002a are the Xbox edition's ids (WDBM astro.cpp, the same code), not confirmed on hardware.
+    name: 'Astro A50 Gen 4', kind: 'headset', vendorId: 0x9886, productIds: [0x002c, 0x002d, 0x002a],
     channel: { usagePage: 0xff32, usage: 0x74 },
     steps: [
       { request: pad([0x02, 0x54, 0x00], 64), parse: (f) => (f.length < 4 || f[0] !== 0x02 || f[1] !== 0x02 ? null : f[3] & 0x02 ? {} : OFFLINE) },
@@ -1238,7 +1602,8 @@ const DEVICES = [
   {
     // HeadsetControl logitech_astro_a50 (Gen 5 base, issue #53): 02 0c LEN 00 CMD HANDLE ...;
     // battery is CMD 0x06, reply byte 6 = percent, byte 8 = docked/charging. Matched on CMD.
-    name: 'Astro A50 Gen 5', kind: 'headset', vendorId: LOGITECH, productIds: [0x0b1c],
+    // 0b0b is the A50 X: an owner read 95 % on Windows, as G HUB, and charging on the dock (HaloBattery #793).
+    name: 'Astro A50 Gen 5, A50 X', kind: 'headset', vendorId: LOGITECH, productIds: [0x0b1c, 0x0b0b],
     channel: { usagePage: 0xff32 },
     steps: [{
       request: pad([0x02, 0x0c, 0x03, 0x00, 0x06, 0x0c], 64),
@@ -1387,20 +1752,84 @@ const DEVICES = [
     }],
   },
   {
+    // MSI Clutch GM31 Lightweight Wireless, receiver and cable: the same question on FF00 (krisgfx9 msi.cpp, on
+    // hardware: 0F 20 00 00 23 05 7A 91 00 00 00 00 05 80 56 = 86 %, as MSI Center). Not confirmed here.
+    name: 'MSI Clutch GM31 Lightweight Wireless', kind: 'mouse', vendorId: 0x0db0, productIds: [0x0d3c, 0x0d3b],
+    channel: { usagePage: 0xff00, usage: 0x01 },
+    steps: [{
+      request: pad([0x00, 0x0f, 0x20], 65),
+      parse: (f) => (f.length < 15 || f[0] !== 0x0f || f[1] !== 0x20 || (f[14] & 0x7f) > 100 ? null
+        : f[14] === 0 ? OFFLINE : { capacity: f[14] & 0x7f, charging: !!(f[14] & 0x80) }),
+    }],
+  },
+  {
+    // MSI FORGE GK600 TKL WIRELESS and FORGE TKL WIRELESS Frieren: the SONiX question 20 01 with its sum in the
+    // last byte (krisgfx9 sonix.cpp, untested there too). No charging state.
+    name: 'MSI FORGE GK600 TKL Wireless', kind: 'keyboard', vendorId: 0x0db0, productIds: [0x8a8f, 0x0ca0],
+    channel: { usagePage: 0xff60, usage: 0x61 },
+    steps: [{
+      request: [...pad([0x00, 0x20, 0x01], 32), 0x21],
+      parse: (f) => (f.length < 4 || f[0] !== 0x20 || f[1] !== 0x01 || f[2] !== 0x00 || f[3] > 100 ? null : f[3] === 0 ? OFFLINE : { capacity: f[3] }),
+    }],
+  },
+  {
+    // Alienware AW620M, AW720M and AW610M: C0 0A on FF00/0001, each with its own offsets. AW620M (gokceonur/
+    // aw620m-macos): C0 0A 09 00 00 46 .. 46 00 = 70 % at byte 10, 11 the charge state. AW720M (USER-TOURNE/
+    // Tourne-Style): 5 and 4. AW610M (ferloom #1069, checked against AWCC): 10 and 6. All read on hardware there,
+    // not confirmed here.
+    name: 'Alienware AW620M', kind: 'mouse', vendorId: 0x413c, productIds: [0x302d, 0x302e],
+    channel: { usagePage: 0xff00, usage: 0x01 },
+    steps: [alienwareMouse((f) => levelIn(f[10], f[11] >= 1 && f[11] <= 3))],
+  },
+  {
+    name: 'Alienware AW720M', kind: 'mouse', vendorId: 0x413c, productIds: [0x3029],
+    channel: { usagePage: 0xff00, usage: 0x01 },
+    steps: [alienwareMouse((f) => (f[2] < 4 ? null : levelIn(f[5], f[4] === 2)))],
+  },
+  {
+    name: 'Alienware AW610M', kind: 'mouse', vendorId: 0x0461, productIds: [0x4ec0, 0x4e9d],
+    channel: { usagePage: 0xff00, usage: 0x01 },
+    steps: [alienwareMouse((f) => levelIn(f[10], f[6] === 1), false)],
+    fallbackSteps: [alienwareMouse((f) => levelIn(f[10], f[6] === 1), false)], // "try again" while it wakes
+  },
+  {
+    // Gigabyte AORUS M10 INFINITY and ICE, receivers and cables, as Gigabyte's own web app reads them (gimateweb.
+    // gigabyte.com, read 2026-12-22): feature report 0 with command 30, answered 30 <percent> <1 = on battery>
+    // <1 = full>. Not confirmed on hardware.
+    name: 'Gigabyte AORUS M10', kind: 'mouse', vendorId: 0x0414, productIds: [0x7a68, 0x7a75, 0x7a67, 0x7a73],
+    channel: [{ usagePage: 0xff90 }, { usagePage: 0xffa0 }],
+    steps: [{
+      via: 'feature', request: pad([0x00, 0x30], 65), reportId: 0x00, length: 65, wait: 30, tries: 5,
+      parse(f) {
+        const o = f[0] === 0x30 ? 0 : f[1] === 0x30 ? 1 : -1;
+        if (o < 0 || f.length < o + 4 || f[o + 1] < 1 || f[o + 1] > 100) return null;
+        return { capacity: f[o + 1], charging: f[o + 2] !== 1 && f[o + 3] !== 1 };
+      },
+    }],
+  },
+  {
     // Waizowl OGM 8K receiver (issue #169): the Nordic framing of Darmoshark's N5, whose frames all sum
     // to 0xA1; the frame the scan caught, 1f 00 81 01, does too. 41 00 81 01 asks for the base info;
     // the level is at byte 6, or at 11 when bytes 6-7 are 15 19.
+    // 1915:0727 is the 1K receiver (Waizowl's own hub).
+    name: 'Waizowl OGM 8K', kind: 'mouse', vendorId: 0x1915, productIds: [0x0728, 0x0727],
+    channel: { usagePage: 0xff0a, usage: 0x01 },
+    steps: [{ request: nordicRequest(0x41, 0xde), parse: nordicBattery }],
+  },
+  {
+    // The cable gives the level as 100 while the mouse charges, so only the charging is taken (as cable.js does).
+    name: 'Waizowl OGM (cable)', family: 'Waizowl OGM 8K', kind: 'mouse', wired: true, vendorId: 0x1915, productIds: [0x0726, 0x07a0, 0x07a2, 0x072c, 0x07a1, 0x07a3],
+    channel: { usagePage: 0xff0a, usage: 0x01 },
+    steps: [{ request: nordicRequest(0x01, 0x1e), parse: (f) => { const r = nordicBattery(f); return r && (r.capacity < 100 ? r : { charging: true }); } }],
+  },
+  {
     // 1915:0723 is the Darmoshark N5 receiver, the same frames (HaloBattery #430, 63 %).
     // 0725 is the Darmoshark M5 Pro's "MOJI 8K NRF Dongle" (issue #483): Darmoshark's own web driver (darmoshark.cc,
     // read 2026-12-13) lists it and reads it with this same getPower frame.
-    name: 'Waizowl OGM 8K', kind: 'mouse', vendorId: 0x1915, productIds: [0x0728, 0x0723, 0x0725],
+    // 0734 is its 8K NRF receiver, in the same list.
+    name: 'Darmoshark receiver', family: 'Darmoshark', kind: 'mouse', vendorId: 0x1915, productIds: [0x0723, 0x0725, 0x0734],
     channel: { usagePage: 0xff0a, usage: 0x01 },
-    steps: [{
-      request: [0,65,0,129,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,222],
-      parse(f) {
-        return nordicBattery(f);
-      },
-    }],
+    steps: [{ request: nordicRequest(0x41, 0xde), parse: nordicBattery }],
   },
   {
     // Corsair Void Wireless v2 on its cable (1b1c:2a09, issue #106): wired Bragi devices answer as
@@ -1470,8 +1899,10 @@ const DEVICES = [
     // AULA's own web hub (aula.driveall.cn, re-checked 2026-12-01) reads the fefe dongles it lists (its HE
     // boards) with GET_DEVICE_INFO instead: AA 10 18 on this collection, the level at byte 25 of the
     // 55 10 reply; that is tried when 20 01 gets no answer (same parse as the GANSS GS3075T entry).
-    name: 'AULA, EWEADN keyboards (SONiX 2.4G receiver)', kind: 'keyboard', vendorId: 0x0c45, productIds: [0xfefe],
-    channel: { usagePage: 0xff60, usage: 0x61 },
+    // The F108 Pro V2, F87 Pro V2D and V2Z dongles have FF68/61 instead, asked only with GET_DEVICE_INFO (hub.aulacn.com).
+    name: 'AULA, EWEADN keyboards (SONiX 2.4G receiver)', family: 'AULA keyboards (SONiX)', kind: 'keyboard', vendorId: 0x0c45, productIds: [0xfefe],
+    channel: [{ usagePage: 0xff60, usage: 0x61 }, { usagePage: 0xff68, usage: 0x61 }],
+    stepsOn: { 0xff68: SONIX_LONG_STEPS },
     steps: [{
       request: [0,32,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,33],
       parse: (f) => (f.length >= 4 && f[0] === 0x20 && f[1] === 0x01 && f[2] === 0x00 && f[3] >= 1 && f[3] <= 100 ? { capacity: f[3] } : null),
@@ -1527,15 +1958,7 @@ const DEVICES = [
     // some dongles may want the SDK's 8K framing (0x66 packets) instead. Not confirmed on hardware.
     name: 'VGN V98Pro V4 (2.4G dongle)', kind: 'keyboard', vendorId: 0x391d, productIds: [0x2a03, 0x2a04, 0x2a0a],
     channel: { usagePage: 0xff60, usage: 0x61 },
-    steps: [{
-      request: (() => { const r = pad([0x09, 0x87, 0x00, 0x00, 0x01, 0x00, 0x00], 64); r[63] = 0xff - (r.slice(0, 63).reduce((a, b) => a + b, 0) % 256); return r; })(),
-      parse(f) {
-        const o = f[0] === 0x09 ? 1 : 0;
-        if (f.length < o + 8 || f[o] !== 0x87 || f[o + 1] !== 0 || f[o + 3] !== 0x01 || f[o + 4] !== 0) return null;
-        if (f[o + 5] < 2 || f[o + 5] > 56 || f[o + 6] < 1 || f[o + 6] > 100) return null;
-        return { capacity: f[o + 6], charging: (f[o + 7] & 0xf0) !== 0 };
-      },
-    }],
+    steps: [BYTECH_KEYBOARD],
   },
   {
     // AJAZZ AF82 on its 2.4G dongle (05ac:024f, product "2.4G", maker DaKai; issue #81): as AJAZZ's own
@@ -1572,8 +1995,10 @@ const DEVICES = [
     // protocol on that collection: the dongle's 55 FC 04 "2.4G disconnected" notice. HaloBattery and
     // Wireless-Device-Battery-Monitor read the same byte but sent 00 for the length. Not yet confirmed on
     // hardware.
-    name: 'AJAZZ AK820 MAX, AULA F87 Pro (SONiX 2.4G receiver)', kind: 'keyboard', vendorId: 0x0c45, productIds: [0xfefc],
-    channel: { usagePage: 0xff80, usage: 0x01 },
+    // AULA's hub opens the NOVA87, NOVA75 Pro, F75 V2, F87 Pro V2C and F108 Pro V2C dongles on FF68/61 (never FF67)
+    // and the NOVA98's on FF80/71; fefd is AJAZZ's AK820 MAX on FF60/61 (AULA's and EWEADN's driveall lists).
+    name: 'AJAZZ AK820 MAX, AULA F87 Pro (SONiX 2.4G receiver)', family: 'AULA keyboards (SONiX)', kind: 'keyboard', vendorId: 0x0c45, productIds: [0xfefc, 0xfefd],
+    channel: [{ usagePage: 0xff80, usage: 0x01 }, { usagePage: 0xff68, usage: 0x61 }, { usagePage: 0xff80, usage: 0x71 }, { usagePage: 0xff60, usage: 0x61 }],
     steps: SONIX_INFO_STEPS,
   },
   {
@@ -1585,6 +2010,36 @@ const DEVICES = [
     name: 'Weikav NUT75, NUT65 V2, MOX65 (SONiX 2.4G receiver)', kind: 'keyboard', vendorId: 0x0c45, productIds: [0xfef9],
     channel: [{ usagePage: 0xff80, usage: 0x01 }, { usagePage: 0xff60 }],
     steps: SONIX_INFO_STEPS,
+  },
+  {
+    // The receiver 0c45:fefa (AJAZZ AK820 / AK980 / SK98, Epomaker EK65 and TH65, GANSS GS3108T, AULA NOVA87, Langtu
+    // T87) in AJAZZ's, Epomaker's and GANSS's driveall drivers: the same read, on the first of these pages. Not
+    // confirmed on hardware.
+    name: 'AJAZZ, Epomaker, GANSS keyboards (SONiX 2.4G receiver)', family: 'AULA keyboards (SONiX)', kind: 'keyboard', vendorId: 0x0c45, productIds: [0xfefa],
+    channel: [{ usagePage: 0xff68, usage: 0x61 }, { usagePage: 0xff80, usage: 0x01 }, { usagePage: 0xff60 }, { usagePage: 0xff00 }, { usagePage: 0xff01 }],
+    steps: SONIX_LONG_STEPS,
+  },
+  {
+    // AULA's keyboards on their cable (hub.aulacn.com): F87 Pro V2, F108 Pro V2, F75 V2, F75 Master, NOVA75 Pro, NOVA87,
+    // NOVA98, F87S 8K, MG75, F75 HE. The hub always shows the cable as charging. Not confirmed on hardware.
+    name: 'AULA keyboards (cable)', manyModels: true, family: 'AULA keyboards (SONiX)', kind: 'keyboard', wired: true, vendorId: 0x38a6,
+    productIds: [0x2710, 0x2711, 0x2712, 0x2736, 0x2737, 0x2738, 0x2746, 0x2747, 0x2748, 0x271a, 0x2739, 0x273a, 0x2749, 0x273f, 0x2768, 0x2758,
+      0x275c, 0x275a, 0x275e, 0x273b, 0x275d, 0x2908, 0x276d, 0x2729, 0x2742],
+    channel: { usagePage: 0xff68, usage: 0x61 },
+    steps: [{
+      request: pad([0x00, 0xaa, 0x10, 0x30, 0x00, 0x00, 0x00, 0x01, 0x00], 65),
+      parse: (f) => (f.length > 26 && f[0] === 0x55 && f[1] === 0x10 && f[3] === 0 && f[4] === 0 ? levelIn(f[25], f[25] < 100) : null),
+    }],
+  },
+  {
+    // AULA Era75 (hub.aulacn.com, doReadBattery): fixed frames with their CRC; level at 8, 9 = 1 or 2 charging. Not
+    // confirmed on hardware.
+    name: 'AULA Era75 (dongle)', family: 'AULA Era75', kind: 'keyboard', vendorId: 0x6d66, productIds: [0x0784],
+    channel: { usagePage: 0xff60, usage: 0x61 }, steps: [era75([0x51, 0x16, 0, 0, 0, 0, 0xb5, 0x38])], fallbackSteps: [era75([0x11, 0x16, 0, 0, 0, 0, 0xc2, 0x1b])],
+  },
+  {
+    name: 'AULA Era75 (cable)', family: 'AULA Era75', kind: 'keyboard', wired: true, vendorId: 0x6d67, productIds: [0x0784],
+    channel: { usagePage: 0xff60, usage: 0x61 }, steps: [era75([0x51, 0x16, 0, 0, 0, 0, 0xb5, 0x38])], fallbackSteps: [era75([0x11, 0x16, 0, 0, 0, 0, 0xc2, 0x1b])],
   },
   {
     // NuPhy keyboards as NuPhy IO reads them (its web app, drive.nuphy.io, re-checked 2026-12-01), on the
@@ -1601,21 +2056,30 @@ const DEVICES = [
     // The Node 75 and Node 100 on their cables (1030-103c, every layout NuPhy IO lists, read 2026-12-04;
     // issue #291) are keyboards to NuPhy IO, read the same way. Not yet confirmed.
     name: 'NuPhy keyboards (NuPhy IO)', kind: 'keyboard', vendorId: 0x19f5,
-    productIds: [0xa011, 0x8f01, 0x2620, 0x1030, 0x1031, 0x1032, 0x1033, 0x1034, 0x1035, 0x1036, 0x1037, 0x1038, 0x103a, 0x103b, 0x103c],
+    productIds: [0xa011, 0x2620, 0x1030, 0x1031, 0x1032, 0x1033, 0x1034, 0x1035, 0x1036, 0x1037, 0x1038, 0x103a, 0x103b, 0x103c],
     channel: { usagePage: 0x01, usage: null },
-    steps: [
-      {
-        request: [0x00, 0x55, 0x04, 0x00, 0x10, 0x10, 0x00, 0x00, 0x00],
-        parse(f, p) {
-          if (nuphyRefused(f, 0x04, p)) throw new Error(NUPHY_NO_LEVEL);
-          return f.length < 9 || f[0] !== 0xaa || f[1] !== 0x04 || f[5] !== 0 || f[6] !== 0 ? null
-            : { _nuphyMode: f[8] <= 7 ? f[8] : 0 };
-        },
-      },
-      { request: (reading) => nuphyFuncRequest(nuphyOffset(reading)), parse: (f, p, reading) => nuphyBattery(f, nuphyOffset(reading), p) },
-    ],
+    steps: NUPHY_STEPS,
     // The runner calls parse(frame, productId, reading): the offset is fixed here, not taken from it (PR #450).
     fallbackSteps: [{ request: nuphyFuncRequest(0x20), parse: (f, p) => nuphyBattery(f, 0x20, p) }],
+  },
+  {
+    // The WH80's dongle: when GetBase gets no answer, the block an owner measured (krisgfx9 docs/nuphy.md): 36 bytes
+    // from offset 40, the level at byte 40 of the answer. It says 100 while the cable is in, with no charging flag.
+    name: 'NuPhy WH80 (2.4G dongle)', kind: 'keyboard', vendorId: 0x19f5, productIds: [0x8f01],
+    channel: { usagePage: 0x01, usage: null },
+    steps: NUPHY_STEPS,
+    fallbackSteps: [{
+      request: [0x00, 0x55, 0x05, 0x00, 0x76, 0x36, 0x40, 0x00, 0x00],
+      parse: (f) => (f.length < 64 || f[0] !== 0xaa || f[1] !== 0x05 || f[4] !== 0x36 || f[5] !== 0x40 || f[6] !== 0 || !nuphySum(f) ? null : levelIn((f[40] ^ f[2]) & 0x7f, null)),
+    }],
+  },
+  {
+    // Royal Kludge keyboards (K99, R87 Pro V2, R98 Pro GT, R99, T87, T98) on their 19f5 dongles: Royal Kludge's web
+    // driver (drive.rkgaming.com) lists them on this same collection, and MyFinder reads the 8f0b (an RK T98) with
+    // NuPhy's frames, the data XORed with byte 2. Not confirmed on hardware here.
+    name: 'Royal Kludge keyboard (2.4G dongle)', kind: 'keyboard', vendorId: 0x19f5, productIds: [0x8f0b, 0x8f1f, 0x8f21, 0x8f22],
+    channel: { usagePage: 0x01, usage: null },
+    steps: NUPHY_STEPS,
   },
   {
     // AJAZZ AJ200 / AJ200P "NL AI" mice on their receivers (vendor 0x363c, issue #293), from OpenMouse
@@ -1666,10 +2130,12 @@ const DEVICES = [
     // A7 31, passed to the trackball, answers A7 31 <level> <charging>. A7 31 is only sent once a Nape Pro
     // is linked. d027 (issue #292) is a keyboard-and-mouse receiver like the Link-KM, so it is asked too.
     name: 'Keychron Nape Pro', kind: 'mouse', vendorId: 0x3434, productIds: [0xd026, 0xd027, 0x0440],
-    channel: { usagePage: 0xff60, usage: 0x61 },
+    channel: [{ usagePage: 0xff60, usage: 0x61 }, { usagePage: 0xffc1, usage: 0x01 }],
+    // With no Nape Pro linked, a mouse on the same receiver (krisgfx9 read an M6 and a BM25 on d026).
+    stepsOn: { 0xffc1: [keychronMouse] },
     steps: [
       { request: [0x00, 0xb2], parse: (f, productId) => (productId === 0x0440 ? {} : napeLinked(f)) },
-      { request: [0x00, 0xa7, 0x31], parse: (f) => (f.length < 4 || f[0] !== 0xa7 || f[1] !== 0x31 || f[2] < 1 || f[2] > 100 ? null : { capacity: f[2], charging: f[3] === 1 }) },
+      { request: [0x00, 0xa7, 0x31], silentIsOff: true, parse: (f) => (f.length < 4 || f[0] !== 0xa7 || f[1] !== 0x31 || f[2] < 1 || f[2] > 100 ? null : { capacity: f[2], charging: f[3] === 1 }) },
     ],
   },
   {
@@ -1688,6 +2154,45 @@ const DEVICES = [
     }],
   },
   {
+    // GameSir Nova Vision (receiver 10bd, an owner's capture: byte 18 5E = 94 %; cable 1141) and T3XS (cable 105a,
+    // receiver 10be): the same question. Byte 18 has the charging flag on top (GameSir's own app); FF, as on the
+    // Nova 2 Lite, is charging without a level (the owner's note). Not confirmed on hardware here.
+    name: 'GameSir Nova Vision, T3XS', kind: 'controller', vendorId: 0x3537, productIds: [0x10bd, 0x1141, 0x105a, 0x10be],
+    channel: { usagePage: 0xff7a },
+    steps: [{
+      request: [0x00, 0x01, 0x01],
+      parse: (f) => (f.length < 19 || f[0] === 0xf4 ? null : f[18] === 0xff ? { charging: true } : levelIn(f[18] & 0x7f, !!(f[18] & 0x80))),
+    }],
+  },
+  {
+    // GameSir Cyclone 3 and Nova 3 S, from GameSir's own app as krisgfx9's issue #2787 writes it down: 20 00 04 24,
+    // answered 20 00 23 .. with the percent at 21 and 1 at 22 on USB or the dock. Not confirmed on hardware.
+    name: 'GameSir Cyclone 3, Nova 3 S', kind: 'controller', vendorId: 0x3537, productIds: [0x10ed, 0x10ef, 0x10e8, 0x10e9],
+    channel: { usagePage: 0xff7a },
+    steps: [{
+      request: pad([0x00, 0x20, 0x00, 0x04, 0x24], 64),
+      parse: (f) => (f.length < 23 || f[0] !== 0x20 || f[1] !== 0x00 || f[2] !== 0x23 ? null : levelIn(f[21], f[22] === 1)),
+    }],
+  },
+  {
+    // BIGBIG WON Rainbow 2 Pro and Black Shark (413d:2104, 79 % on hardware) and MOJHON Gale 2 (e2b7:122c, as the
+    // maker's app): 00 A5 04 04 AD -> A5 06 04 <level> <1 charging> <sum> (ferloom bigbigwon.rs, padtune,
+    // vigil-watt). Not confirmed on hardware here.
+    name: 'BIGBIG WON Rainbow 2 Pro', kind: 'controller', vendorId: 0x413d, productIds: [0x2104],
+    channel: { usagePage: 0xff7a, usage: 0x01 }, steps: [mojhonStep],
+  },
+  {
+    name: 'MOJHON Gale 2', kind: 'controller', vendorId: 0xe2b7, productIds: [0x122c],
+    channel: { usagePage: 0xffab, usage: 0x01 }, steps: [mojhonStep],
+  },
+  {
+    // LeadJoy Saber Plus and its siblings on 4131:3519 (HaloBattery #728, 26 % and charging on hardware): A5 framing
+    // around MessagePack, {c:14} asks. The pad's own number jumps up while it charges. Not confirmed here.
+    name: 'LeadJoy controller', kind: 'controller', vendorId: 0x4131, productIds: [0x3519],
+    channel: { usagePage: 0xff80, usage: 0x01 },
+    steps: [{ request: pad([0x00, 0xa5, 0x08, 0xcc, 0x81, 0xa1, 0x63, 0x0e, 0x0c], 65), parse: leadjoyBattery }],
+  },
+  {
     // GameSir Super Nova on its receiver 3537:103E ("Controller (GameSir-Dongle)", issue #430). Its vendor
     // collection 0xFFA0/0x0001 takes output report 07 (32 bytes) and answers on input report 06 (64 bytes):
     //   request 07 03 0A 01      reply 06 <len> 0A 01 .. byte 13 = percent, FF = charging (no level then)
@@ -1695,7 +2200,7 @@ const DEVICES = [
     // NovaPro there) and myfinder-device-battery gamesir.py (same bytes, 103E named "GameSir Super Nova").
     // GameSir Connect itself was only read for the Nova 2 Lite (T4N2). The report 06 frames that come by
     // themselves (the controller's state, as in the owner's scan) don't echo 0A 01 and are not taken.
-    name: 'GameSir Super Nova', kind: 'controller', vendorId: 0x3537, productIds: [0x103e],
+    name: 'GameSir Super Nova', kind: 'controller', vendorId: 0x3537, productIds: [0x103e, 0x1050, 0x100e], // 1050 Tarantula Pro, 100e NovaPro on its cable
     channel: { usagePage: 0xffa0, usage: 0x01 },
     steps: [{
       request: pad([0x07, 0x03, 0x0a, 0x01], 32),
@@ -1710,6 +2215,8 @@ const DEVICES = [
     // 1 = charging>. The owner's scan caught one by itself: 02 15 54 00 .. = 84 %, while Windows' coarse
     // Xbox reading said full. The bytes iControl's native module appends to the request weren't read, so
     // the dongle's own 02 15 reports are taken too. Not confirmed on hardware.
+    // The rest of the KP and C family has the same frame in the table in BEITONG's app (vigil-watt's reading of it;
+    // KP20D and KP20EB read on hardware elsewhere): the next entry.
     name: 'BEITONG BTP-KP70A', kind: 'controller', vendorId: 0x20bc, productIds: [0x5130],
     channel: { usagePage: 0x00ff, usage: 0x03 },
     steps: [{
@@ -1717,6 +2224,26 @@ const DEVICES = [
       parse: (f) => (f.length < 5 || f[0] !== 0x02 || f[1] !== 0x15 || f[2] < 1 || f[2] > 100 ? null
         : { capacity: f[2], charging: (f[4] & 0x0f) === 1 }),
     }],
+  },
+  {
+    // Cables and receivers: KP20D, KP20DL, KP20EB, KP40D, KP40 Wuthering Waves, KP40E, KP50B-E, KP70A-C, C1-C4.
+    name: 'BEITONG KP and C controllers', kind: 'controller', vendorId: 0x20bc,
+    productIds: [0x5158, 0x5159, 0x516f, 0x5170, 0x5190, 0x5191, 0x515b, 0x515c, 0x5163, 0x5164, 0x5165, 0x5166, 0x5194, 0x5195,
+      0x5133, 0x5134, 0x5149, 0x514a, 0x5150, 0x5151, 0x5152, 0x5153, 0x512f, 0x515f, 0x5160, 0x516d, 0x516e, 0x5173, 0x5174,
+      0x518a, 0x518b, 0x518c, 0x518d, 0x519b, 0x519c, 0x519d, 0x519e, 0x5350],
+    channel: { usagePage: 0x00ff, usage: 0x03 }, steps: [beitongStep(0x15)],
+  },
+  {
+    // The Pangu is on page FF80 on its receiver 5162.
+    name: 'BEITONG Pangu', kind: 'controller', vendorId: 0x20bc, productIds: [0x5161, 0x5162],
+    channel: [{ usagePage: 0x00ff }, { usagePage: 0xff80 }], steps: [beitongStep(0x15)],
+  },
+  {
+    // The scrambled frame: KP20A, KP40A/B, KP40F and one sold as KP40D (5128 and 5146 read on hardware elsewhere).
+    // 5125 and 5127 were made with both kinds. An awake pad answers only some of the questions.
+    name: 'BEITONG KP20A, KP40', kind: 'controller', vendorId: 0x20bc,
+    productIds: [0x5126, 0x5128, 0x5145, 0x5146, 0x5154, 0x5155, 0x515d, 0x515e, 0x5169, 0x516a, 0x5125, 0x5127],
+    channel: { usagePage: 0x00ff, usage: 0x03 }, steps: [beitongStep(0xad)], fallbackSteps: [beitongStep(0x15)],
   },
   {
     // MCHOSE K87 V3 / G87 V3 on the 2.4G receiver 3837:1015 (issue #305), as MCHOSE's own M HUB reads it
@@ -1832,10 +2359,20 @@ const DEVICES = [
       },
     }],
   })),
-  ...[[0x3434, 'Keychron Ultra-Link 8K', [0xd028]], [0x362d, 'SKN Ultra-Link 8K', [0xd028]],
+  ...[[0x3434, 'Keychron Ultra-Link 8K', [0xd028, 0xd029, 0xd05a, // d029: Link-KM Type C
+      // the 8K mice on their cable: M6, M5, M3, M3 Mini, M2, M4, M1, M2 Mini, M7 (krisgfx9 read d064 and d060)
+      0xd064, 0xd060, 0xd062, 0xd048, 0xd049, 0xd050, 0xd051, 0xd052, 0xd053, 0xd054, 0xd055, 0xd056, 0xd06d]], [0x362d, 'SKN Ultra-Link 8K', [0xd028]], [0x362d, 'Lemokey G1', [0xd033]], // d033: on its cable (csutcliff's keychron-battery-dkms)
     // Keychron's Wireless Link-KM 362d:d107 (Type A, issue #342) / d108 (Type C): the Launcher always uses this
     // 8K mouse protocol when 0xFFC1/0x0001 is there (read 2026-12-13). Not confirmed on hardware.
     [0x362d, 'Keychron Link-KM', [0xd107, 0xd108]],
+    // More mice of Keychron's Launcher (main.832c81200faf1239.js, read 2026-12-25): createByMouse takes this "8k"
+    // question for every mouse with 0xFFC1/0x0001 unless its own data (static/device/<id>/json/v3.json) names another
+    // protocol; these have none. G3, G5, M5 SE, M6 SE, M7, M8, M3 V2, LM7 and the HE mice; Lemokey G2, G4, LM7; SKN's
+    // YingLongL and ZHUQUE, JamesDonkey RSR7 Ultra+ (d047). Not confirmed on hardware. These are the mice on their cable,
+    // so one is never taken for another's; Keychron's join the card of Keychron's receiver, 362d's pairing isn't known.
+    [0x3434, 'Keychron 8K mouse', [0xd06e, 0xd06f, 0xd073, 0xd067, 0xd068, 0xd069, 0xd075, 0xd076, 0xd06b, 0xd06c, 0xd074, 0xd083,
+      0xd0a3, 0xd080, 0xd087, 0xd086, 0xd09d, 0xd094, 0xd092, 0xd08c, 0xd07a, 0xd08b, 0xd08d, 0xd091]],
+    [0x362d, 'Lemokey 8K mouse', [0xd034, 0xd035, 0xd036, 0xd037, 0xd044, 0xd043, 0xd03f, 0xd040, 0xd048, 0xd049, 0xd050]], [0x362d, 'SKN 8K mouse', [0xd02e, 0xd045, 0xd046, 0xd047]],
     // VGN's "vgn-kc2" mice read the same b3 06 (its web driver; vendor driver decoded): cables and receivers.
     [0x391d, 'VGN (Keychron platform)', [0x103c, 0x103d, 0x1045, 0x1023, 0x1024, 0x1042, 0x1043, 0x1025, 0x1026, 0x1a35, 0x1a36, 0x1a3e, 0x1a20, 0x1a21, 0x1a3b, 0x1a3c, 0x1a22, 0x1a23]],
   ].map(([vendorId, name, productIds]) => ({
@@ -1844,16 +2381,10 @@ const DEVICES = [
     // output report b3 06 on 0xFFC1, the reply b4 06 ... holds level | 0x80 (charging) at byte 20.
     // Windows refuses it as a feature report. Keyboards behind the receiver may not answer.
     name, kind: 'mouse', vendorId, productIds,
-    channel: { usagePage: 0xffc1, usage: 0x01 },
-    steps: [{
-      request: pad([0xb3, 0x06], 64),
-      // Keychron Launcher also takes the receiver's pushed status, b6 e2 <mode> <linked> <charging> <level>
-      // (its "monitor-base" frame; #164's scan: b6 e2 01 01 00 55 = 85 %, the owner's level)
-      parse: (f) => (f.length >= 6 && f[0] === 0xb6 && f[1] === 0xe2
-        ? (f[3] !== 1 ? null : f[5] >= 1 && f[5] <= 100 ? { capacity: f[5], charging: f[4] !== 0 } : null)
-        : f.length < 21 || f[0] !== 0xb4 || f[1] !== 0x06 ? null
-        : (f[20] & 0x7f) === 0 || (f[20] & 0x7f) > 100 ? OFFLINE : { capacity: f[20] & 0x7f, charging: f[20] >= 0x80 }),
-    }],
+    ...(/ 8K mouse$/.test(name) && { wired: true, ...(vendorId === 0x3434 && { family: 'Keychron Ultra-Link 8K' }) }),
+    // the JD Jingzao JZM5 behind d107 answers on 008C (JZM5-Battery, measured; issue #342)
+    channel: productIds.includes(0xd107) ? [{ usagePage: 0xffc1, usage: 0x01 }, { usagePage: 0x008c, usage: 0x01 }] : { usagePage: 0xffc1, usage: 0x01 },
+    steps: [keychronMouse],
   })),
   {
     // Razer BlackShark V3 and V3 Pro, cable and dongle (issue #21). openrazer PR 2794 (from Synapse
@@ -1863,7 +2394,10 @@ const DEVICES = [
     //   reply 02 02 60 00 00 00 05 00 00 80 21 01 01 <level> (01 = reply, 02 = the headset's own push)
     // 0xff means the radio link isn't up. Asking every ~2 s is reported to drop the link; our poll
     // is a minute by default and never under 10 s.
-    name: 'Razer BlackShark V3', kind: 'headset', vendorId: 0x1532, productIds: [0x0577, 0x057a],
+    // The Xbox editions (dongles 0a55 V3 Pro and 0a58 V3, cables 0a4e and 0a51) and the V3 Pro for PlayStation
+    // (101b, cable 101c) are the same class, AudioValkyrie on interface 5, in Razer's own bundles; nobody has
+    // confirmed those on hardware.
+    name: 'Razer BlackShark V3', kind: 'headset', vendorId: 0x1532, productIds: [0x0577, 0x057a, 0x0a55, 0x0a58, 0x101b],
     channel: { usagePage: 0xff14, usage: 0x01 },
     steps: [blackSharkV3Battery(), razerCharging()],
   },
@@ -1874,12 +2408,23 @@ const DEVICES = [
     fallbackSteps: [blackSharkV3Battery(0x00), razerCharging(0x00)],
   },
   {
+    // Razer's own frame builder puts 00 at byte 9 on a cable.
+    name: 'Razer BlackShark V3 for consoles (cable)', family: 'Razer BlackShark V3', kind: 'headset', wired: true, vendorId: 0x1532, productIds: [0x0a4e, 0x0a51, 0x101c],
+    channel: { usagePage: 0xff14, usage: 0x01 },
+    steps: [blackSharkV3Battery(0x00), razerCharging(0x00)],
+  },
+  {
+    name: 'Razer BlackShark V3 for PlayStation (cable)', kind: 'headset', wired: true, vendorId: 0x1532, productIds: [0x101f],
+    channel: { usagePage: 0xff14, usage: 0x01 },
+    steps: [blackSharkV3Battery(0x00), razerCharging(0x00)],
+  },
+  {
     // Razer BlackShark V3 for PlayStation, "BlackShark V3 PS HID" 1532:101E (issue #516). Synapse 4's own
     // module for 101E registers rzDeviceType AudioValkyrie, the BlackShark V3's class, with 101E as its own
     // dongle (OpenSynapse's audit of the Synapse bundles; RazerValkyrieHeadsetProtocol: 21 00 00 with
     // byte 9 = 0x80, reply 21 01 01 <level>). The owner's scan caught Synapse's own EQ read in the same
-    // framing on FF14 report 2 (02 02 60 .. 0f 00 00 80 15 01 0b .., XOR in byte 62). 101F (its cable) is
-    // left out: there byte 9 is 0x00. Not confirmed on hardware.
+    // framing on FF14 report 2 (02 02 60 .. 0f 00 00 80 15 01 0b .., XOR in byte 62). 101F is
+    // its cable (below). Not confirmed on hardware.
     name: 'Razer BlackShark V3 for PlayStation', kind: 'headset', vendorId: 0x1532, productIds: [0x101e],
     channel: { usagePage: 0xff14, usage: 0x01 },
     steps: [blackSharkV3Battery(), razerCharging()],
@@ -1946,7 +2491,7 @@ const DEVICES = [
   {
     // Corsair HS80 RGB Wireless (0a69) and Virtuoso RGB Wireless XT (0a62) on their cable answer for
     // themselves (target 0x08): HaloBattery for the HS80, HeadsetControl corsair_virtuoso_xt resolveTarget.
-    name: 'Corsair HS80 RGB, Virtuoso XT (cable)', family: 'Corsair HS80 RGB, Virtuoso XT', kind: 'headset', wired: true, vendorId: 0x1b1c, productIds: [0x0a69, 0x0a62],
+    name: 'Corsair HS80 RGB, Virtuoso XT (cable)', family: 'Corsair HS80 RGB, Virtuoso XT', kind: 'headset', wired: true, vendorId: 0x1b1c, productIds: [0x0a69, 0x0a62, 0x0a41, 0x0a43], // 0a41, 0a43: the first Virtuoso RGB
     channel: { usagePage: 0xff42, usage: 0x01 },
     steps: [bragiStep([], BRAGI_RECEIVER, 0x0f, bragiBattery)],
   },
@@ -1960,7 +2505,9 @@ const DEVICES = [
       { request: pad([0x00, 0x01, 0x01, 0x01, 0x02, 0x10], 513), parse: slipstreamV2(0x01, bragiCharge), optional: true, timeoutMs: 600 }],
   },
   {
-    name: 'Corsair SABRE v3 PRO (cable)', kind: 'mouse', wired: true, vendorId: 0x1b1c, productIds: [0x2b43],
+    name: 'Corsair SABRE v3 PRO (cable)', kind: 'mouse', wired: true,
+    // The others are the PureVector editions in Corsair's own web hub. Not confirmed on hardware.
+    vendorId: 0x1b1c, productIds: [0x2b43, 0x2b3f, 0x2b44, 0x2b40, 0x2b45, 0x2b41],
     channel: { usagePage: 0xff42, usage: 0x01 },
     steps: [{ request: pad([0x00, 0x00, 0x01, 0x01, 0x02, 0x0f], 65), parse: slipstreamV2(0x00) },
       { request: pad([0x00, 0x00, 0x01, 0x01, 0x02, 0x10], 65), parse: slipstreamV2(0x00, bragiCharge), optional: true, timeoutMs: 600 }],
@@ -2024,7 +2571,8 @@ const DEVICES = [
     // (in steps 100/80/50/30/10; TaskbarVitals and ferloom razer_nari.rs read it too), not the millivolts,
     // so that is the level here; millivolts are the fallback. Owner's scan has the Nari's collections.
     // Not confirmed on hardware.
-    name: 'Razer Nari Essential', kind: 'headset', vendorId: 0x1532, productIds: [0x051e],
+    // 051a is the Nari Ultimate, in the same Synapse class. Not confirmed on hardware either.
+    name: 'Razer Nari Essential, Nari Ultimate', kind: 'headset', vendorId: 0x1532, productIds: [0x051e, 0x051a],
     channel: { usagePage: 0xff00, usage: 0x01 },
     steps: [avneraStep([0xff, 0x0a, 0x00, 0xfd, 0x04, 0x12, 0xf1, 0x02, 0x05], (f) => {
       if (f.length < 15 || f[0] !== 0xff || f[1] !== 0x0f || f[3] !== 0xfe) return null;
@@ -2041,7 +2589,62 @@ const DEVICES = [
     // bytes 3-60 in byte 62. Command 0x80 is the level, 0x84 charging; byte 1 = 0x01 means busy.
     name: 'Razer BlackShark V3 X HyperSpeed', kind: 'headset', vendorId: 0x1532, productIds: [0x057d, 0x057c],
     channel: { usagePage: 0xff82, usage: 0x01 },
-    steps: [blackSharkV3x(0x80, (v) => (v >= 1 && v <= 100 ? { capacity: v } : OFFLINE)), blackSharkV3x(0x84, (v) => ({ charging: v === 1 }))],
+    steps: blackSharkV3xSteps(),
+  },
+  // The same class in Razer's own bundles (rzDevice25ValkyrieT3): the V3 X for Xbox (dongle 0a5b, cable 0a54)
+  // and for PlayStation (1021, 1022), and the Barracuda V2 X (05b2, 05b3). Not confirmed on hardware.
+  ...[['Razer BlackShark V3 X HyperSpeed for Xbox', 0x0a5b, 0x0a54], ['Razer BlackShark V3 X HyperSpeed for PlayStation', 0x1021, 0x1022],
+    ['Razer Barracuda V2 X', 0x05b2, 0x05b3]].flatMap(([name, dongle, cable]) => [
+    { name, kind: 'headset', vendorId: 0x1532, productIds: [dongle], channel: { usagePage: 0xff82, usage: 0x01 }, steps: blackSharkV3xSteps() },
+    { name: `${name} (cable)`, kind: 'headset', wired: true, vendorId: 0x1532, productIds: [cable], channel: { usagePage: 0xff82, usage: 0x01 }, steps: blackSharkV3xSteps() },
+  ]),
+  {
+    // Razer Barracuda V2 Pro, from Razer's class for it (rzDevice40HeadsetAiroha): output report 2 on interface
+    // 3, 02 00 60 00 00 <size hi lo> <class> <command> <data>, XOR of bytes 3-61 at 62, answered as input
+    // report 2 with 02 at byte 1. 00 87 wakes it (through the dongle with E0 as transaction id: 0 = no
+    // headset), 07 80 is the level, 07 84 charging (1, 4, 5). Not confirmed on hardware.
+    name: 'Razer Barracuda V2 Pro', kind: 'headset', vendorId: 0x1532, productIds: [0x0592],
+    channel: [{ interface: 3, usagePage: 0xff14 }, { interface: 3, usagePage: 0xff00 }, { interface: 3, usagePage: 0xff82 }],
+    steps: razerAirohaSteps(),
+  },
+  {
+    name: 'Razer Barracuda V2 Pro (cable)', kind: 'headset', wired: true, vendorId: 0x1532, productIds: [0x0593],
+    channel: [{ interface: 3, usagePage: 0xff14 }, { interface: 3, usagePage: 0xff00 }, { interface: 3, usagePage: 0xff82 }],
+    steps: razerAirohaSteps(),
+  },
+  {
+    // Razer Hammerhead V3 X HyperSpeed earbuds on their dongle (HaloBattery read 0a64 on hardware, 94/94 %):
+    // feature report 2, the link first (byte 10: bit 0 left, bit 1 right), then both levels, FF = none. The card
+    // shows the lower linked bud; there is no charging flag. The other ids are the same class (rzDevice40) in
+    // Razer's bundles: V3 HyperSpeed 0a61 (issue #361), for Xbox 0a68, PlayStation 0a6c, Kuromi 0a81.
+    name: 'Razer Hammerhead V3 HyperSpeed', kind: 'headset', vendorId: 0x1532, productIds: [0x0a64, 0x0a61, 0x0a68, 0x0a6c, 0x0a81],
+    channel: { usagePage: 0xff82, usage: 0x01 },
+    steps: [
+      razerFeature40([0x01, 0x18, 0x9a, 0x01], (f) => (f[9] !== 0x01 ? null : f[10] & 0x03 ? { _buds: f[10] & 0x03 } : OFFLINE), 0x02),
+      razerFeature40([0x00, 0x07, 0x80], (f, productId, reading) => {
+        const levels = [reading._buds & 1 ? f[9] : 0xff, reading._buds & 2 ? f[10] : 0xff].filter((v) => v >= 1 && v <= 100);
+        return levels.length ? { capacity: Math.min(...levels) } : null;
+      }, 0x03),
+    ],
+  },
+  {
+    // Kraken V4 Pro on its OLED hub: the Kraken V4's frame, on interface 4 and FF00 (an owner checked level and
+    // charging against Synapse, openrazer #2965). The hub also pushes link frames (20) every few seconds.
+    name: 'Razer Kraken V4 Pro (hub)', family: 'Razer BlackShark V2 HyperSpeed, Kraken V4', kind: 'headset', vendorId: 0x1532, productIds: [0x0568],
+    channel: { interface: 4, usagePage: 0xff00, usage: 0x01 },
+    steps: [razerMediaTek(0x80), razerCharging(0x80)],
+  },
+  {
+    // Kraken Kitty V3 Pro: the Kraken V4 family's class in Razer's bundles (AudioBastetT1, interface 5); openrazer
+    // PR #2882 sends the same frame. Not confirmed on hardware.
+    name: 'Razer Kraken Kitty V3 Pro', kind: 'headset', vendorId: 0x1532, productIds: [0x0588],
+    channel: { usagePage: 0xff14, usage: 0x01 },
+    steps: [razerMediaTek(0x80), razerCharging(0x80)],
+  },
+  {
+    name: 'Razer Kraken Kitty V3 Pro (cable)', kind: 'headset', wired: true, vendorId: 0x1532, productIds: [0x0587],
+    channel: { usagePage: 0xff14, usage: 0x01 },
+    steps: [razerMediaTek(0x00), razerCharging(0x00)],
   },
   {
     // ASUS ROG Strix Go 2.4 (HaloBattery asus.py, frames from its #190 reporter): the Avnera exchange,
@@ -2057,7 +2660,10 @@ const DEVICES = [
     // the headset is off; the receiver also sends events of its own, which are skipped. Measured the same
     // on a Delta II by two projects (erictsai168168/delta2-battery, measureer/ROGDeltaTray, both MIT).
     // Pelta and Cetra SpeedNova only from G-Helper.
-    name: 'ASUS ROG Delta II, Pelta', kind: 'headset', vendorId: 0x0b05, productIds: [0x1afa, 0x1d41, 0x1b84],
+    name: 'ASUS ROG Delta II, Pelta', kind: 'headset',
+    // 1e1b, 1e1d Pelta v2 and its cable, 1b82 the Pelta's cable, 1e6b Delta II PBZ: ASUS's own Gear Link tables. Not
+    // confirmed on hardware.
+    vendorId: 0x0b05, productIds: [0x1afa, 0x1d41, 0x1b84, 0x1e1b, 0x1e1d, 0x1b82, 0x1e6b],
     channel: { usagePage: 0xff00, usage: 0x01 },
     steps: [{
       request: pad([0xcc, 0x12, 0x07], 64),
@@ -2098,7 +2704,8 @@ const DEVICES = [
     // battery: left, right, case (above 100 = not there); key 0x11 the charging state: 1 left, 2 right, 3
     // both. FF AA is the firmware's error. The same framing Gear Link uses for the Delta II above (key 7).
     // The card shows the lower earbud. Not confirmed on hardware.
-    name: 'ASUS ROG Cetra Open Wireless', kind: 'headset', vendorId: 0x0b05, productIds: [0x1cac],
+    // 1d18 is the Cetra True Wireless II OLED, the same keys in its own Gear Link page.
+    name: 'ASUS ROG Cetra Open Wireless', kind: 'headset', vendorId: 0x0b05, productIds: [0x1cac, 0x1d18],
     channel: { usagePage: 0xff00, usage: 0x01 },
     steps: [{
       request: pad([0xcc, 0x12, 0x12, 0x00, 0x00], 64),
@@ -2106,6 +2713,20 @@ const DEVICES = [
     }, {
       request: pad([0xcc, 0x12, 0x11, 0x00, 0x00], 64),
       parse: (f) => (f.length < 6 || f[0] !== 0xcc || f[1] !== 0x12 || f[2] !== 0x11 ? null : { charging: (f[5] & 0x03) !== 0 }),
+    }],
+  },
+  {
+    // ROG Delta II X: not the Delta II's key 7 but the Cetra Open's 12 (level at 5) and 11 (Gear Link's table for
+    // it, view/7653). Not confirmed on hardware.
+    name: 'ASUS ROG Delta II X', kind: 'headset', vendorId: 0x0b05, productIds: [0x1de5],
+    channel: { usagePage: 0xff00, usage: 0x01 },
+    steps: [{
+      request: pad([0xcc, 0x12, 0x12, 0x00, 0x00], 64),
+      parse: (f) => (f.length < 6 || f[0] !== 0xcc ? null : f[1] === 0xff && f[2] === 0xaa ? OFFLINE
+        : f[1] !== 0x12 || f[2] !== 0x12 || f[5] < 1 || f[5] > 100 ? null : { capacity: f[5] }),
+    }, {
+      request: pad([0xcc, 0x12, 0x11, 0x00, 0x00], 64), optional: true, timeoutMs: 800,
+      parse: (f) => (f.length < 6 || f[0] !== 0xcc || f[1] !== 0x12 || f[2] !== 0x11 ? null : { charging: f[5] === 1 }),
     }],
   },
   {
@@ -2139,14 +2760,14 @@ const DEVICES = [
     // HyperBatteryMonitor reads it on the PC dongle 0951:170b, the PlayStation dongle 03f0:0a93 (its
     // PR #6, checked by an owner) and the DTS one 03f0:0a8e (PR #16). The newer dongles can hand back
     // an old answer first, so it is asked a few times. Not confirmed on hardware here.
-    name: 'HyperX Cloud Stinger Core Wireless', kind: 'headset', vendorId: KINGSTON, productIds: [0x170b],
+    name: 'HyperX Cloud Stinger Core Wireless', kind: 'headset', vendorId: KINGSTON, productIds: [0x170b, 0x1713], // 1713: PlayStation, not confirmed
     channel: { usagePage: 0xff00, usage: 0x01 },
-    steps: [hyperxCoreLink(), hyperxCoreStep()],
+    steps: [hyperxCoreLink(), hyperxCoreStep(STINGER_CORE_CURVE, STINGER_CORE_CHARGING_CURVE)],
   },
   {
-    name: 'HyperX Cloud Stinger Core Wireless (HP)', family: 'HyperX Cloud Stinger Core Wireless', kind: 'headset', vendorId: HP, productIds: [0x0a93, 0x0a8e],
+    name: 'HyperX Cloud Stinger Core Wireless (HP)', family: 'HyperX Cloud Stinger Core Wireless', kind: 'headset', vendorId: HP, productIds: [0x0a93, 0x0a8e, 0x0b93], // 0b93: PlayStation, not confirmed
     channel: { usagePage: 0xff00, usage: 0x01 },
-    steps: [hyperxCoreLink(), hyperxCoreStep()],
+    steps: [hyperxCoreLink(), hyperxCoreStep(STINGER_CORE_CURVE, STINGER_CORE_CHARGING_CURVE)],
   },
   {
     // HyperX Cloud Alpha 2 Wireless (HeadsetControl hyperx_cloud_alpha_2_wireless.hpp, PR #590 on
@@ -2160,7 +2781,9 @@ const DEVICES = [
     // SteelSeries Arctis Nova Pro Omni (HeadsetControl PR #584, Windows) and Nova Elite (HaloBattery
     // #138: 31 % = GG): 01 B0 as report 1; level at 6, status at 15 (01 off, 02 charging, 08 on).
     // The Elite reports 0 % when the headset is off.
-    name: 'SteelSeries Arctis Nova Pro Omni, Nova Elite', kind: 'headset', vendorId: STEELSERIES, productIds: [0x2290, 0x2244],
+    // 2270 is the Sage & Gold Elite, 2246 the Elite's station on its rear USB ports: owners run both on the
+    // Elite's profile (Arctis-Sound-Manager #101, #110); the level wasn't checked there.
+    name: 'SteelSeries Arctis Nova Pro Omni, Nova Elite', kind: 'headset', vendorId: STEELSERIES, productIds: [0x2290, 0x2244, 0x2270, 0x2246],
     channel: { usagePage: 0xffc0, usage: 0x01, interface: 3 },
     steps: [{
       request: pad([0x01, 0xb0], 64),
@@ -2175,7 +2798,8 @@ const DEVICES = [
     // confirmed by a USB capture): 00 B0 -> B0 .. .. <left state> <right state> <left %> <right %>,
     // state 2 docked, 3 out of the case. The card shows the lower bud out of the case (HeadsetControl
     // counts only those); both docked reads as off.
-    name: 'SteelSeries Arctis GameBuds', kind: 'headset', vendorId: STEELSERIES, productIds: [0x230a],
+    // 2317 is the GameBuds X for Xbox (Arctis-Sound-Manager #202, its owner: B0 01 01 03 03 0C 56 0A).
+    name: 'SteelSeries Arctis GameBuds', kind: 'headset', vendorId: STEELSERIES, productIds: [0x230a, 0x2317],
     channel: NOVA_CHANNEL,
     steps: [{
       request: STATUS_REQUEST,
@@ -2189,34 +2813,46 @@ const DEVICES = [
   {
     // Logitech G325 LIGHTSPEED (HeadsetControl #581, the owner's capture against G HUB; HaloBattery
     // #232): 50 23 0B 00 03 1A 00 03 00 07 0A, then 50 23 0B 00 03 10 00 06 00 07 0A <raw> <G HUB %> <state>.
+    // Newer firmware can keep the battery at another index than 7, so it is looked up first (HeadsetControl
+    // centurion.hpp); the fixed question is the fallback.
     name: 'Logitech G325', kind: 'headset', vendorId: LOGITECH, productIds: [0x0b21],
     channel: LOGITECH_CENTURION,
-    steps: [{
+    // Its level is the second byte, checked against G HUB.
+    steps: centurionSteps(12),
+    fallbackSteps: [{
       request: pad([0x50, 0x23, 0x0b, 0x00, 0x03, 0x1a, 0x00, 0x03, 0x00, 0x07, 0x0a], 64),
       parse: (f) => (f.length < 14 || f[0] !== 0x50 || f[1] !== 0x23 || f[2] !== 0x0b || f[5] !== 0x10 || f[9] !== 0x07 ? null
-        : f[12] >= 1 && f[12] <= 100 ? { capacity: f[12], charging: f[13] === 0x02 } : null),
+        : centurionLevel(f[12], f[13])),
     }],
   },
   {
-    // Logitech G522 LIGHTSPEED 046d:0b18 (issue #436), HeadsetControl's G522 and Centurion code (PR #501,
-    // tested on a G522 against G HUB captures; G HUB's own device files come from its update service and
-    // couldn't be read): 50 23 <length> 00 <payload>, the headset reached through the receiver's bridge
-    // at index 3 (as in the owner's scans). First the headset is asked where its battery feature 0x0104
-    // is (Root.getFeature, the answer's byte 11), then for the battery: <level> <next> <state>, state 1
-    // or 2 charging. Software id 0x0a, so G HUB's own answers (0x0b, 0x0f) are skipped. Not confirmed on
-    // hardware.
+    // Logitech G522 LIGHTSPEED 046d:0b18 (issue #436, confirmed there), HeadsetControl's G522 and Centurion
+    // code (PR #501, tested on a G522 against G HUB captures).
     name: 'Logitech G522', kind: 'headset', vendorId: LOGITECH, productIds: [0x0b18],
-    channel: LOGITECH_CENTURION,
-    steps: [{
-      request: pad([0x50, 0x23, 0x0a, 0x00, 0x03, 0x1a, 0x00, 0x05, 0x00, 0x00, 0x0a, 0x01, 0x04], 64),
-      parse: (f) => (f.length < 12 || f[0] !== 0x50 || f[1] !== 0x23 || f[4] !== 0x03 || f[5] !== 0x10
-        || f[9] !== 0x00 || f[10] !== 0x0a || f[11] === 0 ? null : { _battery: f[11] }),
-    }, {
-      request: (reading) => (reading._battery ? pad([0x50, 0x23, 0x08, 0x00, 0x03, 0x1a, 0x00, 0x03, 0x00, reading._battery, 0x0a], 64) : null),
-      parse: (f, productId, reading) => (f.length < 14 || f[0] !== 0x50 || f[1] !== 0x23 || f[4] !== 0x03 || f[5] !== 0x10
-        || f[9] !== reading._battery || f[10] !== 0x0a || f[11] < 1 || f[11] > 100 ? null
-        : { capacity: f[11], charging: f[13] === 1 || f[13] === 2 }),
-    }],
+    channel: LOGITECH_CENTURION, steps: centurionSteps(),
+  },
+  {
+    // On its cable: ferloom's test holds an owner's replies, 50 23 06 00 00 0B 05 00 03 (battery at 5) and
+    // 50 23 06 00 05 0B 43 46 02 = 67 %, charging. Not confirmed on hardware here.
+    name: 'Logitech G522 (cable)', family: 'Logitech G522', kind: 'headset', wired: true, vendorId: LOGITECH, productIds: [0x0b19],
+    channel: LOGITECH_CENTURION, steps: centurionCableSteps(),
+  },
+  {
+    // HeadsetControl logitech_gpro_x3_lightspeed.hpp (PR #618); a real reply, 50 23 0B 00 03 10 00 06 00 05 0A
+    // 5C 5A 00 = 92 %, is in HaloBattery PR #752. Not confirmed on hardware here.
+    name: 'Logitech G PRO X 3', kind: 'headset', vendorId: LOGITECH, productIds: [0x0b45],
+    channel: LOGITECH_CENTURION, steps: centurionSteps(),
+  },
+  {
+    // ASTRO A20 X: its transmitter 0b35 has the collection on interface 5 and the same bridge, the headset
+    // on its cable 0b2e on interface 3 (HeadsetControl PR #641, replies from a real headset on Windows:
+    // 78 % through the transmitter, 70 % charging on the cable). Not confirmed on hardware here.
+    name: 'Logitech ASTRO A20 X', kind: 'headset', vendorId: LOGITECH, productIds: [0x0b35],
+    channel: { usagePage: 0xffa0, usage: 0x01, interface: 5 }, steps: centurionSteps(),
+  },
+  {
+    name: 'Logitech ASTRO A20 X (cable)', family: 'Logitech ASTRO A20 X', kind: 'headset', wired: true, vendorId: LOGITECH, productIds: [0x0b2e],
+    channel: LOGITECH_CENTURION, steps: centurionCableSteps(),
   },
   {
     // Logitech G PRO X 2 LIGHTSPEED (issue #256). HeadsetControl (PRs #512, #538, #593) first asks the headset
@@ -2436,7 +3072,7 @@ const DEVICES = [
     ],
   },
   {
-    name: 'SteelSeries Apex Pro TKL Wireless (cable)', family: 'SteelSeries Apex Pro Wireless', kind: 'keyboard', wired: true, vendorId: STEELSERIES, productIds: [0x1646, 0x1632],
+    name: 'SteelSeries Apex Pro TKL Wireless (cable)', family: 'SteelSeries Apex Pro Wireless', kind: 'keyboard', wired: true, vendorId: STEELSERIES, productIds: [0x1646, 0x1632, 0x1626], // 1626: Apex Pro Mini, same base in GG's spec
     channel: { usagePage: 0xffc0, usage: 0x01, interface: 3 },
     steps: [{ request: pad([0x00, 0x92], 65), parse: (f) => (f.length < 2 || f[0] !== 0x92 ? null : aeroxBattery(f)) }],
   },
@@ -2471,30 +3107,67 @@ const DEVICES = [
     // report 0, 65 bytes, on the 0x000C/0x0001 collection: <target> 04 07 80, the target 0x10 for the first
     // slot. The app sends 04 as the length, the web driver 03; both read the same 4-byte answer. Not
     // confirmed on hardware.
-    name: 'DAREU 2.4G receiver (TG)', kind: 'keyboard', vendorId: 0x260d, productIds: [0x0042, 0x0037],
+    name: 'DAREU 2.4G receiver (TG)', kind: 'keyboard', vendorId: 0x260d, productIds: [0x0042, 0x0037, 0x0112], // 0112: its web driver's list
     channel: { usagePage: 0x000c, usage: 0x01 },
-    steps: [{ via: 'feature', request: pad([0x00, 0x10, 0x04, 0x07, 0x80], 65), reportId: 0x00, length: 65, wait: 50, tries: 6, parse: dareuTgBattery }],
+    steps: [dareuTg(0x00, 0x10)], fallbackSteps: [dareuTg(0x0a, 0x10)], fallbackOnRefusal: true, // 0A: krisgfx9, on an EK75 Pro
   },
   {
     // DAREU's TG mouse receiver 260D:1131 (A980 PRO, A980 PRO MAX, A950 AIR on TG firmware), read the same way
     // with report id 0x0A (ALL IN ONE get_ReportId and the web driver's FwType 1). Not confirmed on hardware.
     name: 'DAREU 2.4G mouse receiver (TG)', kind: 'mouse', vendorId: 0x260d, productIds: [0x1131],
     channel: { usagePage: 0x000c, usage: 0x01 },
-    steps: [{ via: 'feature', request: pad([0x0a, 0x10, 0x04, 0x07, 0x80], 65), reportId: 0x0a, length: 65, wait: 50, tries: 6, parse: dareuTgBattery }],
+    steps: [dareuTg(0x0a, 0x10)],
+  },
+  // The same frame from dr.dareu.com's list: the FLEX 87's receivers, and keyboards and mice on their cable, where the
+  // target is 00 (krisgfx9 read 0046). Not confirmed on hardware.
+  {
+    name: 'DAREU FLEX 87 (TG)', family: 'DAREU 2.4G receiver (TG)', kind: 'keyboard', vendorId: 0x260d, productIds: [0x0210, 0x0211],
+    channel: { usagePage: 0x000c, usage: 0x01 }, steps: [dareuTg(0x0a, 0x10)],
+  },
+  {
+    name: 'DAREU keyboards (cable)', manyModels: true, family: 'DAREU 2.4G receiver (TG)', kind: 'keyboard', wired: true, vendorId: 0x260d,
+    productIds: [0x0030, 0x0043, 0x0046, 0x0051, 0x0056, 0x0060, 0x0070, 0x0136, 0x0161, 0x0178, 0x0206],
+    channel: { usagePage: 0x000c, usage: 0x01 }, steps: [dareuTg(0x00, 0x00)], fallbackSteps: [dareuTg(0x0a, 0x00)], fallbackOnRefusal: true,
+  },
+  {
+    name: 'DAREU mice (cable)', family: 'DAREU 2.4G mouse receiver (TG)', kind: 'mouse', wired: true, vendorId: 0x260d,
+    productIds: [0x1130, 0x1148, 0x1166, 0x1129, 0x1150, 0x1151, 0x1147, 0x1169],
+    channel: { usagePage: 0x000c, usage: 0x01 }, steps: [dareuTg(0x0a, 0x00)],
   },
   {
     // Akko's "2.4G Wireless Keyboard" receiver 25A7:2420 (issue #456), as Akko's own web driver reads it
     // (web.akkogear.com, read 2026-12-10: filter {type "DeviceYZW", 9639/9248, usage page 1, usage 6}, class
     // ZF, feature report 0, 64 bytes). It sends FD and reads back AA 55 (a keyboard is on 2.4G), then every
     // 2 s sends FB and reads back <1 = can read> <level> <0 = online> <can write>. It has no charging flag,
-    // and while the keyboard is away it keeps the last level. Not confirmed on hardware.
+    // and while the keyboard is away it keeps the last level: krisgfx9 (Wireless-Device-Battery-Monitor,
+    // docs/akko_keyboard_receiver.md) measured 01 3A 00 01 awake, 01 3D 01 01 idle and 00 3D 01 00 asleep.
+    // ROYALAXE keyboards come with the same receiver (R108 / Y97, issue #642: no answer with FD first). An R87's
+    // owner recorded it with FB alone (s0ng1v/Octans issue #142): 01 5A 00 01 00 01 = 90 %, 01 5F 01 01 00 01 =
+    // 95 % on the charger, 00 55 00 00 00 00 switched off, so FB is asked by itself when FD gets no AA 55.
+    // Not confirmed on hardware here.
     name: 'Akko 2.4G receiver', kind: 'keyboard', vendorId: 0x25a7, productIds: [0x2420],
     channel: { usagePage: 0x0001, usage: 0x0006 },
     steps: [
       { via: 'feature', request: pad([0x00, 0xfd], 65), reportId: 0x00, length: 65, wait: 20, tries: 4, parse: akkoMode },
       { via: 'feature', request: pad([0x00, 0xfb], 65), reportId: 0x00, length: 65, wait: 20, tries: 4, parse: akkoBattery },
     ],
+    fallbackSteps: [
+      { via: 'feature', request: pad([0x00, 0xfb], 65), reportId: 0x00, length: 65, wait: 20, tries: 4, parse: royalaxeBattery },
+    ],
   },
+  // Keyboards on Shinetek's platform. AJAZZ's own web driver (ajazz.shinetek-ic.net, page-9c57e487fba44e27.js, read
+  // 2026-12-27) opens FF02/0002 of the shared receiver 8fff and of each cable and writes AA 55 CC 33 0E on report 0
+  // (getDeviceStatusAndBattery). Owners' frames agree: an AK820 Max Plus on the receiver 0E 42 01 00 = 66 % (BrimDeck
+  // #613), a LANGTU T98 0E 4E 01 = 78 %, FF as the cable goes in (vigil-watt's docs), an Attack Shark X98 on 8fff
+  // (krisgfx9's semico.cpp). Byte 7 stayed 0 on that T98 while it charged, so 0 there isn't taken as "not charging".
+  // Several makers' keyboards share the receiver. Its mice are asked another way that nobody has measured: left out, as
+  // are 9fff (issue #647) and 7fff (issue #374, answers nothing). Not confirmed on hardware here.
+  ...[['Shinetek keyboard receiver', [0x8fff], false], ['AJAZZ AK820 (cable)', [0xa128], true], ['AJAZZ AK108 V2 (cable)', [0xa143], true],
+    ['AJAZZ AK820 MAX (cable)', [0xa036, 0xa206, 0xa207, 0xa208], true], ['Attack Shark X98 (cable)', [0xa034], true]].map(([name, productIds, wired]) => ({
+    name, family: 'Shinetek keyboard', manyModels: true, kind: 'keyboard', vendorId: 0x1a2c, productIds, wired,
+    channel: { usagePage: 0xff02, usage: 0x0002 },
+    steps: [{ request: pad([0x00, 0xaa, 0x55, 0xcc, 0x33, 0x0e], 65), parse: (f) => shinetekBattery(f, wired) }],
+  })),
   {
     // ATK YOGO 75 PRO keyboard on its 2.4G dongle 373B:11FF (issue #444), as ATK's own ATK HUB reads it (v3.2.35,
     // read 2026-12-09: device table "0x11ff":"yogo_75pro", EVISION_V2 keyboard controller). On 0xFF60/0x61 it
@@ -2502,7 +3175,7 @@ const DEVICES = [
     // AA 10 (start), then AA 30 (power_info). A reply echoes the request code at bytes 5-6, byte 2 = FF is an
     // error, and its data starts at byte 8: the level (capped at 100), then 2 = charging. ATK HUB tries a
     // 64-byte frame when 32 gets no answer. Not confirmed on hardware.
-    name: 'ATK YOGO 75 PRO (dongle)', kind: 'keyboard', vendorId: 0x373b, productIds: [0x11ff],
+    name: 'ATK YOGO 75 PRO (dongle)', family: 'ATK YOGO 75', kind: 'keyboard', vendorId: 0x373b, productIds: [0x11ff, 0x1200],
     channel: { usagePage: 0xff60, usage: 0x61 },
     steps: [
       { request: pad([0x00, 0xaa, 0x10, 0, 0, 0, 0x01, 0x00], 33), parse: atkEvisionStart },
@@ -2538,13 +3211,15 @@ const DEVICES = [
     // protocol: feature report 0x51 06 (20 data bytes), 200 ms, then GetFeature 0x51: 06 <version 2> <vid 2>
     // <pid 2> .. <mode at 10> <level at 11> <state at 12, non-zero charging>. Keychron keyboards on the Link
     // have no battery command (Keychron's QMK firmware), so they give no reading. Not confirmed on hardware.
-    name: 'Keychron mouse (Keychron Link)', kind: 'mouse', vendorId: 0x3434, productIds: [0xd030],
+    // The report is 1001 bytes long there, so Windows refuses a shorter read (krisgfx9, on a real M3); the short one
+    // stays as the second try. The cables of the M3, M1, M3 Mini, M2, M2 Mini, M6 and M7 take the same command.
+    name: 'Keychron mouse (Keychron Link)', family: 'Keychron 1K mouse', kind: 'mouse', vendorId: 0x3434, productIds: [0xd030, 0xd031],
     channel: { usagePage: 0x008c, usage: 0x0001 },
-    steps: [{
-      via: 'feature', request: pad([0x51, 0x06], 21), reportId: 0x51, length: 21, wait: 200, tries: 4,
-      parse: (f) => (f.length < 13 || f[0] !== 0x51 || f[1] !== 0x06 || f[11] < 1 || f[11] > 100 ? null
-        : { capacity: f[11], charging: (f[12] & 3) !== 0 }),
-    }],
+    steps: KEYCHRON_1K,
+  },
+  {
+    name: 'Keychron 1K mouse (cable)', family: 'Keychron 1K mouse', kind: 'mouse', wired: true, vendorId: 0x3434,
+    productIds: [0xd033, 0xd035, 0xd036, 0xd03b, 0xd03d, 0xd03f, 0xd044], channel: { usagePage: 0x008c, usage: 0x0001 }, steps: KEYCHRON_1K,
   },
   {
     // ATK "Waizowl" mice (ATK's web hub, class Qr; vendor driver decoded, not hardware-confirmed): report
@@ -2564,7 +3239,8 @@ const DEVICES = [
     // hardware-confirmed): output report 4D 01 01 00 00 09 00 00 08 = read device info; the reply echoes
     // 00 09 at 4-5, byte 19 charge state, 20 the level (0 = not linked), FF at 8 = not ready yet.
     name: 'MCHOSE A5 V3, A7 V3, K7 V2, R7 Ultra, V7 Pro, G3 V3', kind: 'mouse', vendorId: 0x3837,
-    productIds: [0x1014, 0x1016, 0x1018, 0x101c, 0x101d, 0x4026, 0x4027, 0x4028, 0x4029, 0x402a, 0x4030, 0x4031, 0x4032, 0x4033, 0x4034, 0x4035, 0x4037, 0x4038, 0x403a, 0x403b, 0x403d, 0x403e, 0x4041],
+    productIds: [0x1014, 0x1016, 0x1018, 0x101c, 0x101d, 0x4026, 0x4027, 0x4028, 0x4029, 0x402a, 0x4030, 0x4031, 0x4032, 0x4033, 0x4034, 0x4035, 0x4037, 0x4038, 0x403a, 0x403b, 0x403d, 0x403e, 0x4041,
+      0x4036, 0x403c, 0x403f, 0x4040, 0x4043], // cables: R7 Ultra, K7 V2 Ultra, A7 Magnetic, K5 V2, A7 V4 Ultra+ (M HUB)
     channel: [{ usagePage: 0xff01 }, { usagePage: 0xff0b }],
     steps: [{
       request: pad([0x4d, 0x01, 0x01, 0x00, 0x00, 0x09, 0x00, 0x00, 0x08], 64),
@@ -2599,7 +3275,7 @@ const DEVICES = [
     // the report id), FF = the dongle has no mouse; register 83 gives charging.
     name: 'Pulsar Xlite V4, X3, Feinmann (Fusion2)', kind: 'mouse', vendorId: 0x3710, productIds: [0x5402, 0x5403, 0x5404, 0x3401, 0x3409, 0x3410],
     channel: { interface: 3 },
-    steps: [pulsarFusion2(0x81, (v) => (v === 0xff ? OFFLINE : v >= 1 && v <= 100 ? { capacity: v } : null)), { ...pulsarFusion2(0x83, (v) => ({ charging: v === 1 })), optional: true }],
+    steps: PULSAR_FUSION2_STEPS,
   },
   {
     // Zebronics' Compx receiver 3554:fc0a doesn't speak the VXE frame: it keeps the level in feature
@@ -2611,9 +3287,9 @@ const DEVICES = [
     steps: [{ via: 'feature', reportId: 0x06, length: 8, wait: 0, tries: 2, parse: (f) => (f.length < 6 || f[0] !== 0x06 || f[5] < 1 || f[5] > 100 ? null : { capacity: f[5] }) }],
   },
   {
-    // Darmoshark N5 on its cable (HaloBattery #430, 63 %): the receiver's 41 00 81 01 as 01 00 81 01,
+    // Darmoshark M3 XS Pro on its cable (HaloBattery #430, 63 %, which calls it the N5; Darmoshark's own list says M3 XS Pro): the receiver's 41 00 81 01 as 01 00 81 01,
     // so the last byte is 0x1E to keep the frame's sum at 0xA1 (the receiver 1915:0723 is on the OGM entry).
-    name: 'Darmoshark N5 (cable)', family: 'Darmoshark', kind: 'mouse', wired: true, vendorId: 0x1915, productIds: [0x073c],
+    name: 'Darmoshark M3 XS Pro (cable)', family: 'Darmoshark', kind: 'mouse', wired: true, vendorId: 0x1915, productIds: [0x073c],
     channel: { usagePage: 0xff0a, usage: 0x01 },
     steps: [{ request: nordicRequest(0x01, 0x1e), parse: nordicBattery }],
   },
@@ -2643,8 +3319,10 @@ const DEVICES = [
   },
   {
     // Rival Pro (rivalcfg PR #294, captured from GG and tested by its author): 92 00 <mouse %> ...
-    name: 'SteelSeries Rival Pro', kind: 'mouse', vendorId: STEELSERIES, productIds: [0x1880],
-    channel: { interface: 2 },
+    // GG's own spec for this base station covers the Sensei Pro, Sensei Pro Mini, Rival Pro and Rival Pro Mini, on
+    // 1880 and the travel dongle 1882 (OpenMouse; 1882 not seen on hardware).
+    name: 'SteelSeries Rival Pro, Sensei Pro', kind: 'mouse', vendorId: STEELSERIES, productIds: [0x1880, 0x1882],
+    channel: [{ usagePage: 0xffc0, usage: 0x01 }, { interface: 2 }],
     steps: [{ request: [0x00, 0x92], parse: (f) => (f.length < 3 || f[0] !== 0x92 || f[2] < 1 || f[2] > 100 ? null : { capacity: f[2] }) }],
   },
   ...asusMice(),
@@ -2652,7 +3330,7 @@ const DEVICES = [
     // HyperX Pulsefire Haste 2 Wireless and Haste 2 Core Wireless (NGENUITY's protocol; fuyue521's notes,
     // level = NGENUITY on 0ab5 and 0f98; HaloBattery hyperx_ngenuity.py): the Cloud Alpha 2's two steps
     // on 0xFF00/0x0001.
-    name: 'HyperX Pulsefire Haste 2 Wireless', kind: 'mouse', vendorId: HP, productIds: [0x0f98, 0x0ab5],
+    name: 'HyperX Pulsefire Haste 2 Wireless', kind: 'mouse', vendorId: HP, productIds: [0x0f98, 0x0ab5, 0x0299], // 0299: revision 2
     channel: { usagePage: 0xff00, usage: 0x01 },
     steps: hyperxAlpha2Steps(),
     fallbackSteps: hyperxAlpha2Steps(), // a waking mouse can leave the first question unanswered (krisgfx9 #376)
@@ -2660,21 +3338,39 @@ const DEVICES = [
   {
     // On its cable (0d97) 52 01 answers 0 although the mouse is there (OpenMouse hyperx-pulsefire-haste-2-s.md,
     // krisgfx9 #376), so only the battery is asked.
-    name: 'HyperX Pulsefire Haste 2 Wireless (cable)', kind: 'mouse', wired: true, vendorId: HP, productIds: [0x0d97],
+    name: 'HyperX Pulsefire Haste 2 Wireless (cable)', kind: 'mouse', wired: true, vendorId: HP, productIds: [0x0d97, 0x0f97], // 0f97: revision 2
     channel: { usagePage: 0xff00, usage: 0x01 },
     steps: hyperxAlpha2Steps().slice(1),
+  },
+  // The same two questions on the rest of the family: Haste 2 Mini, Saga Pro (tested on hardware, ferloom #553;
+  // its cable is on FF13) and Haste 2 S (its owner's reply 51 02 2F 00 1C 00 E8 0E = 47 %, ferloom #201; on
+  // FF90/FF00). None is confirmed on hardware here.
+  ...[['HyperX Pulsefire Haste 2 Mini Wireless', 0x0da0, 0x0ba0, [{ usagePage: 0xff00, usage: 0x01 }]],
+    ['HyperX Pulsefire Saga Pro Wireless', 0x06bf, 0x04bf, [{ usagePage: 0xff00, usage: 0x01 }, { usagePage: 0xff13 }]],
+    ['HyperX Pulsefire Haste 2 S Wireless', 0x0bb8, 0x0ab8, [{ usagePage: 0xff90, usage: 0xff00 }]],
+  ].flatMap(([name, dongle, cable, channel]) => [
+    { name, kind: 'mouse', vendorId: HP, productIds: [dongle], channel, steps: hyperxAlpha2Steps(), fallbackSteps: hyperxAlpha2Steps() },
+    { name: `${name} (cable)`, kind: 'mouse', wired: true, vendorId: HP, productIds: [cable], channel, steps: hyperxAlpha2Steps().slice(1) },
+  ]),
+  {
+    // The first Pulsefire Haste Wireless: the Dart's question, answered 51 00 00 09 <percent> <0, 1 charging, 2
+    // full> (an owner's replies in ferloom #1049). 51 .. 02 EC is an error, not a level. Not confirmed here.
+    name: 'HyperX Pulsefire Haste Wireless', kind: 'mouse', vendorId: HP, productIds: [0x028e, 0x048e],
+    channel: [{ usagePage: 0xff00 }, { usagePage: 0xff13 }],
+    steps: [hyperxHeartbeat(0x09)],
   },
   {
     // HyperX Pulsefire Dart (santeri3700's reverse engineering, from captures): the heartbeat 00 51,
     // answered 51 00 00 03 <percent> <charging 1 / full 2>. 16e1 is the dongle, 16e2 the cable.
     name: 'HyperX Pulsefire Dart', kind: 'mouse', vendorId: KINGSTON, productIds: [0x16e1, 0x16e2],
     channel: [{ usagePage: 0xff00 }, { usagePage: 0xff13 }],
-    steps: [{
-      request: pad([0x00, 0x51], 65),
-      // 51 00 02 EC 05 comes while the dongle has no level: not 5 %
-      parse: (f) => (f.length < 6 || f[0] !== 0x51 || f[1] !== 0 || f[2] !== 0 || f[3] !== 0x03 || f[4] < 1 || f[4] > 100 ? null
-        : { capacity: f[4], charging: f[5] === 1 }),
-    }],
+    steps: [hyperxHeartbeat(0x03)],
+  },
+  {
+    // The Dart under HP's vendor id, from NGENUITY's tables. Not confirmed on hardware.
+    name: 'HyperX Pulsefire Dart (HP)', kind: 'mouse', vendorId: HP, productIds: [0x068e, 0x088e],
+    channel: [{ usagePage: 0xff00 }, { usagePage: 0xff13 }],
+    steps: [hyperxHeartbeat(0x03)],
   },
   {
     // MSI VERSA PRO WIRELESS (HaloBattery msi.py parse_pro_reply, tested by its reporter): 00 0D B0 01 .. 05
@@ -2683,8 +3379,14 @@ const DEVICES = [
     channel: { usagePage: 0x00ff, usage: 0x01 },
     steps: [{
       request: pad([0x00, 0x0d, 0xb0, 0x01, 0x00, 0x00, 0x00, 0x05], 65),
-      parse: (f) => (f.length < 10 || f[6] !== 0x05 || f[8] < 1 || f[8] > 100 ? null : { capacity: f[8], charging: f[9] === 0x01 }),
+      parse: msiProBattery,
     }],
+  },
+  {
+    // MSI STRIKE PRO WIRELESS keyboard: the same frame (HaloBattery, on hardware). Not confirmed here.
+    name: 'MSI STRIKE PRO Wireless', kind: 'keyboard', vendorId: 0x0db0, productIds: [0x1620],
+    channel: { usagePage: 0x00ff, usage: 0x01 },
+    steps: [{ request: pad([0x00, 0x0d, 0xb0, 0x01, 0x00, 0x00, 0x00, 0x05], 65), parse: msiProBattery }],
   },
   {
     // NZXT Lift Elite Wireless (HaloBattery nzxt.py, a USBPcap of CAM, #148; both links confirmed):
@@ -2773,15 +3475,7 @@ const DEVICES = [
     ['G-Wolves HTX Mini', [0x2717], 1, false], ['G-Wolves HTX Mini', [0x2708], 0, true]].map(([family, productIds, link, wired]) => ({
     name: wired ? `${family} (cable)` : family, family, kind: 'mouse', vendorId: 0x33e4, productIds, wired,
     channel: { usagePage: 0xffff },
-    steps: [{
-      via: 'feature', request: pad([0x00, 0x00, 0x02, 0x8f, link], 65), reportId: 0x00, length: 65, wait: 50, tries: 4,
-      parse: (f) => {
-        const i = [0, 1, 2].find((o) => f[o] === 0xa1 && f[o + 1] === 0x02 && f[o + 2] === 0x8f);
-        if (i === undefined || f.length < i + 6) return null;
-        const level = f[i + 5];
-        return level >= 1 && level <= 100 ? { capacity: level, charging: f[i + 4] === 1 } : null;
-      },
-    }],
+    steps: [gwolvesOld(link)],
   })),
   // G-Wolves' "new protocol" mice (issue #546: Fenrir Pro on its 8K Receiver-N 33e4:3617). G-Wolves' web
   // driver (mouse.fit, 1.0.0.56, read 2026-12-19) lists them with XVI 1 and IsNewProtocol 1 and reads
@@ -2798,21 +3492,30 @@ const DEVICES = [
   ].map(([name, productIds, wired, family]) => ({
     name, ...(family ? { family } : {}), kind: 'mouse', vendorId: 0x33e4, productIds, wired,
     channel: { usagePage: 0xffff },
-    steps: [{
-      via: 'feature', request: pad([0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x83], 65), reportId: 0x00, length: 65, wait: 100, tries: 4,
-      parse: (f) => {
-        const i = [0, 1].find((o) => (f[o] === 0xa1 || f[o] === 0xa2) && f[o + 3] === 0x02 && f[o + 5] === 0x83); // the driver takes both
-        if (i === undefined || f.length < i + 8) return null;
-        const level = f[i + 7];
-        return level >= 1 && level <= 100 ? { capacity: level, charging: f[i + 6] === 1 } : null;
-      },
-    }],
+    steps: [gwolvesNew],
   })),
+  // Pwnage mice (issue #629: Trinity CF on its dongle 3662:2006). Pwnage's own web hub (pwnage.com/pages/drivers-hub,
+  // hub-3.5.5.min.js, read 2026-12-25) lists each mouse's cable and dongle id and reads all five with one question:
+  // feature report 0 of 64 bytes, answered A1 with bytes 4 and 5 repeated; A0 = busy or no mouse, asked again. The
+  // bytes are the G-Wolves ones: renanleonel (windows-taskbar-battery pwnage.rs) caught A1 00 02 02 00 83 00 58 on
+  // 2006 while the hub showed 88 %, .. 01 49 on the cable 2005 (73 %, charging) and A0 with the mouse off. It is the
+  // 0xFFFF collection without a usage, not 0xFFFF/0x0001. The Symm 3 is a CompX mouse (kysona.js). Not confirmed here.
+  ...[['StormBreaker V2', 0x2002, 0x2001], ['StormBreaker Max CF', 0x2004, 0x2003], ['Trinity CF', 0x2006, 0x2005],
+    ['StormBreaker V3', 0x2008, 0x2007], ['Vanta', 0x200a, 0x200b]].flatMap(([model, dongle, wired]) => [[dongle, false], [wired, true]].map(([id, onCable]) => ({
+    name: `Pwnage ${model}${onCable ? ' (cable)' : ''}`, family: `Pwnage ${model}`, kind: 'mouse', vendorId: 0x3662, productIds: [id], wired: onCable,
+    channel: [{ usagePage: 0xffff, usage: null }, { usagePage: 0xffff, usage: 0 }],
+    steps: [gwolvesNew],
+  }))),
   ...YXT_MICE.flatMap(([cable, receiver, family]) => [[receiver, false], [cable, true]].map(([id, wired]) => ({
     name: wired ? `${family} (cable)` : family, family, kind: 'mouse', ...(wired ? { wired: true } : {}), vendorId: 0xb6a4, productIds: [id],
     // asked a second time when nothing came: the 40c1 only answers after a first read of the report
-    channel: { usagePage: 0xff01, usage: 0x01 }, steps: YXT_STEPS, fallbackSteps: YXT_STEPS,
+    channel: { usagePage: 0xff01, usage: 0x01 }, steps: yxtSteps(wired), fallbackSteps: yxtSteps(wired),
   }))),
+  {
+    // Not confirmed on hardware; the mouse of #640 isn't named, so other mice may use this receiver too.
+    name: 'FURYCUBE G11 (CY receiver)', kind: 'mouse', vendorId: 0xb832, productIds: [0x0011],
+    channel: { usagePage: 0xff01, usage: 0x01 }, steps: CY_STEPS,
+  },
   {
     // Delux M800 Pro / Kmart wireless mouse receiver and cable (fuyue521 misc_mice.cpp; OpenMouse's kmart,
     // confirmed on 5b2f): feature report 0C 01 20 00 <sequence> (the sequence must change), level at 18,
@@ -2903,6 +3606,11 @@ const DEVICES = [
       },
     ],
   },
+  ...require('./table-more')({
+    OFFLINE, levelIn, nordicRequest, nordicBattery, vaxeeStep, ninjutsoSteps: NINJUTSO_STEPS, finalmouseBattery, pulsarSteps: PULSAR_FUSION2_STEPS, gwolvesOld, gwolvesNew,
+    sonixSteps: SONIX_INFO_STEPS, pmoReply, atkEvisionStart, atkEvisionPower, bytechKeyboard: BYTECH_KEYBOARD,
+  }),
+  ...require('./table-audio')({ OFFLINE, levelIn, jabraStep, eposCrc, maonoBattery, mchoseStatus, hecate }),
 ];
 
 // An entry with `product` (a regex on the HID product string) only claims a device whose name fits:

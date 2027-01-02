@@ -11,6 +11,40 @@ All notable changes to this project are documented here. Versions follow
 - A keyboard read on a ROG SPEEDNOVA receiver is named ROG AZOTH 96 HE (not "ROG Speednova 8K Receiver") and gets the keyboard icon.
 - ASUS ROG Azoth 96 HE on its charging cable (0b05:1c10): level and charging, read on hardware (71 %, charging). With the keyboard's switch on "off" only the cable shows up, so Set up found nothing to scan. The cable joins the card of its SPEEDNOVA 8K receiver.
 
+## [3.0.0] - 2026-12-30
+
+The app is rewritten in Rust. Its source is at the `v3.0.0` tag, in `rust/`.
+
+### Added
+- About 1,200 new USB ids: hundreds of mice, keyboards, headsets, controllers and microphones, and many devices on their charging cable, so the card can show them charging. They come from the makers' own software and from other open projects. None of them is confirmed on hardware here yet, and the app says so; the full list is in the README.
+  - Razer Wolverine V3 Pro, V4 Pro and Raiju V3 Pro Signature controllers. On the dongle they are asked only every 20 minutes, because each question would keep the controller awake.
+  - Headsets and earbuds: JBL Quantum, Turtle Beach Stealth 700 Gen 3, Stealth Pro II and Atlas Air, Razer BlackShark for Xbox and PlayStation, Barracuda and Kraken, HyperX, SteelSeries, ASTRO A50 Gen 3, A50 X and A20 X, Jabra, Poly, EPOS, ROCCAT, Sony PULSE Explore, HATOR, HECATE, iKF, IQUNIX and ATK.
+  - Mice: G-Wolves, Pulsar, Ninjutso, Finalmouse Starlight X, Scyrox, VAXEE, Darmoshark, ZOWIE, RAWM, Rapoo, Keychron, Attack Shark, VGN, AULA, ASUS ROG, MSI, Alienware and Gigabyte.
+  - Keyboards: AJAZZ and AULA on their cable, Royal Kludge, ATK, VGN, PMO, WOB Rainy75 V2, Lofree Hyzen, ASUS ROG, Razer and DAREU.
+  - Controllers of GameSir, BEITONG, BIGBIG WON, LeadJoy, 8BitDo, Flydigi and Lenovo, Switch pads of other makers; wireless microphones of RODE, Hollyland and Maono.
+- Traditional Chinese (繁體中文), by KenT0311 (#622). Windows set to Chinese for Taiwan, Hong Kong or Macau gets it by itself; it can also be chosen in Settings.
+- ASTRO A30 headset on two more of its dongles (9886:0050 and 004f, issue #279), and on all of them the level the headset sends by itself when it changes, for example when the charging cable goes in or out. Not confirmed on hardware yet.
+- GamePower ULTIMA headset on its 2.4G dongle (0600:036c, issue #613): level and charging, asked the way GamePower's own software asks. Not confirmed on hardware yet.
+- Skullcandy Crusher PLYR 720X (issue #603) and SLYR Pro Wireless headsets on their dongles, and a second PLYR dongle: level, asked the way Skullcandy's own Skull-HQ asks. Not confirmed on hardware yet.
+- Pwnage StormBreaker V2, V3 and Max CF, Trinity CF, Vanta and Symm 3 mice, on their dongle and cable (issue #629): level and charging, asked the way Pwnage's own web hub asks. Not confirmed on hardware yet.
+- Incott mice on Incott's 8K receiver (093a:522c), and the AULA SC900 Pro on its dongle and cable: level and charging, from what the mouse sends by itself while it is used. Not confirmed on hardware yet.
+- More 8K mice of Keychron's platform (Keychron G and M series, Lemokey G2, G4 and LM7, SKN, JamesDonkey RSR7 Ultra+): level and charging, asked the way Keychron's own Launcher asks. Not confirmed on hardware yet.
+- FURYCUBE G11 mouse, and others on the same 2.4G receiver (b832:0011, issue #640): level and charging, asked the way FURYCUBE's own app asks. Not confirmed on hardware yet.
+- Keyboards on Shinetek's 2.4G receiver (1a2c:8fff), such as the AJAZZ AK820 Max Plus, Attack Shark X98 and LANGTU T75 and T98, and the AJAZZ AK820, AK820 MAX, AK108 V2 and Attack Shark X98 on their cable: level, and charging when the keyboard reports it, asked the way AJAZZ's own web driver asks. Not confirmed on hardware yet.
+- Lunacy Another One mouse on its 2.4G dongle (093a:522c, issue #611): level and charging, from what the mouse sends by itself. Not confirmed on hardware yet.
+
+### Fixed
+- After a restart, a device that hasn't answered yet no longer shows as charging from the last time Battery Hub ran.
+- A mouse whose receiver has two identical channels could show the level it had one reading earlier.
+- A Logitech PRO X2 SUPERSTRIKE, and other mice on the same receiver (046D:C54D), no longer stay two cards when the mouse is also on its charging cable ([#619](https://github.com/battery-hub/battery-hub/issues/619)). Not confirmed on hardware yet.
+- Mice of YXT's platform on their cable, such as the Fantech KANATA WIRELESS WG9RD, showed as off when added from the cable. Not confirmed on hardware yet.
+- Keychron mice on the Keychron Link (3434:d030): Windows refused the read because the report is longer than Battery Hub asked for. Not confirmed on hardware yet.
+- NuPhy WH80 on its dongle: the level is read from the place an owner measured, and dongles that scramble their answer are understood. Not confirmed on hardware yet.
+- ROYALAXE keyboards on their 2.4G receiver (25a7:2420, issue #642) showed "not answering": they are now asked the way an owner of an R87 recorded, with level and charging. An Akko keyboard on the same receiver that has gone to sleep shows as off, not as "not answering". Not confirmed on hardware yet.
+
+### Changed
+- Confirmed by their owners: mice on the HS6209 receiver 1ea7:0066, and the AJAZZ AK820 Pro running the Jackrabbit QMK firmware on its 2.4G dongle.
+
 ## [2.1.4] - 2026-12-24
 
 ### Fixed

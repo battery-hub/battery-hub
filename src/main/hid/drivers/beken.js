@@ -27,9 +27,13 @@ const session = require('../session');
 
 const VENDOR = 0x1d57;
 const RECEIVER = 0xfa60;
-const RECEIVER_R1 = 0xfa61; // the X6 / R1's own receiver (issue #304)
+const RECEIVER_R1 = 0xfa61; // the X6 / X3 / R1 on its cable (issue #304; Attack Shark's own web driver lists it as the cable)
 const RECEIVER_8K = 0xfa65;
-const PRODUCTS = new Set([RECEIVER, RECEIVER_R1, 0xfa55, RECEIVER_8K, 0x2015, 0x212c]);
+// Attack Shark mice on their cable, from the maker's web driver (inputdrv.com product table) and Windows program: the
+// same frame. 2125 and 2126 were read on hardware by other projects, the rest are not confirmed.
+const CABLES = new Set([0x2126, 0x2125, 0x22d7, 0x2158, 0x2414, 0x2120, 0x22d9, 0x2124, 0x22d6, 0x2111, 0x201c, 0x2155, 0x2298, 0x2224, 0x22d8, 0x22da,
+  0x2416, 0x22dd, 0x22a9, 0x22a6, 0x211d, 0x211f, 0x2121, 0x215a, 0x2299, 0x2297, 0x2122, 0x22db, 0x222c, 0x2412, 0x2055, 0x201b]);
+const PRODUCTS = new Set([RECEIVER, RECEIVER_R1, 0xfa55, RECEIVER_8K, 0x2015, 0x212c, ...CABLES]);
 const LISTEN_MS = 5000; // 4 s interval on G3 Pro, ~2 s on others; two equal ones confirm a reading
 const READ_SLICE_MS = 100;
 const QUEUED_MAX_AGE_MS = 2 * 60 * 1000;
@@ -54,7 +58,7 @@ function parseFrame(f, productId = RECEIVER) {
   }
   if ((f[2] !== 0x40 && f[2] !== 0x41) || f[4] > 100) return null;
   let level = f[4];
-  if ((productId === RECEIVER || productId === RECEIVER_R1) && TENS_MODELS.has(f[1]) && level <= 10) level *= 10;
+  if ((productId === RECEIVER || productId === RECEIVER_R1 || productId === 0x2055 || productId === 0x201b) && TENS_MODELS.has(f[1]) && level <= 10) level *= 10;
   if (productId === RECEIVER_8K && f[3] === 0x02) return { capacity: 100, charging: false };
   if (level < 1) return null;
   // on the X3 Max 02 is its cable (HaloBattery #228); other models use that value for something else
@@ -142,4 +146,4 @@ async function readBattery(logicalDevice) {
   throw new Error('mouse is not answering');
 }
 
-module.exports = { id: 'beken', matches, readBattery, parseFrame, pick };
+module.exports = { id: 'beken', matches, readBattery, parseFrame, pick, CABLES };

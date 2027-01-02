@@ -13,6 +13,7 @@
 
 <p>
   <a href="https://github.com/battery-hub/battery-hub/releases/latest"><img src=".github/readme/download-he.svg" height="44" alt="הורדה ל-Windows" /></a>
+  <a href="https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=readme"><img src=".github/readme/store.svg" height="44" alt="Microsoft Store" /></a>
   <a href="https://battery-hub.github.io/battery-hub/coffee.html?from=readme"><img src=".github/readme/coffee-he.svg" height="44" alt="קנו לי קפה" /></a>
 </p>
 
@@ -38,6 +39,8 @@
   <a href="#פרטיות">פרטיות</a>
 </p>
 
+<img src=".github/readme/tour-he.png" width="100%" alt="חלונית המגש עם כל מכשיר והרמה שלו, ושבוע של היסטוריית סוללה עם הזמן שנותר, קצב ההתרוקנות והטעינה האחרונה" />
+
 ## ‏תכונות
 
 - ‏**כל המכשירים במקום אחד**: עכברים, מקלדות, אוזניות ושלטים, לכל אחד טבעת טעינה צבעונית.
@@ -46,10 +49,18 @@
 - ‏**התראות על סוללה חלשה**: התראה של Windows ברמה שתבחרו, לכל המכשירים או לכל מכשיר בנפרד.
 - ‏**יודע כשמכשיר כבוי**: מציג *במנוחה או כבוי* במקום קריאה ישנה.
 - ‏**הגדרה למכשירים לא מוכרים**: סריקה של 30 שניות מוצאת את רמת הסוללה של מכשירים שלא מזוהים אוטומטית.
-- ‏**שש שפות**: English, Español, 简体中文, עברית, Português ו-Русский.
+- ‏**שבע שפות**: English, Español, 简体中文, 繁體中文, עברית, Português ו-Русский.
 - ‏**נבנה עבור Windows 11**: ערכות נושא בהירה וכהה, חלונית במגש, אפשרות להפחתת אנימציות ועדכונים אוטומטיים.
 
 ## ‏התקנה
+
+‏**Microsoft Store**
+
+‏הורידו מ-[Microsoft Store](https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=readme). החנות מתקינה בלי אזהרת SmartScreen ושומרת על האפליקציה מעודכנת.
+
+‏**קובץ התקנה**
+
+‏הורידו את `Battery-Hub-Installer-x.y.z.exe` [מהגרסה האחרונה](https://github.com/battery-hub/battery-hub/releases/latest) והפעילו אותו. Battery Hub מותקן עבור המשתמש הנוכחי ולא דורש הרשאות מנהל.
 
 ‏**מנהל החבילות של Windows**
 
@@ -57,21 +68,17 @@
 winget install DORON177.BatteryHub
 ```
 
-‏**קובץ התקנה**
-
-‏הורידו את `Battery-Hub-Installer-x.y.z.exe` [מהגרסה האחרונה](https://github.com/battery-hub/battery-hub/releases/latest) והפעילו אותו. Battery Hub מותקן עבור המשתמש הנוכחי ולא דורש הרשאות מנהל.
-
 > [!NOTE]
 > ‏קובץ ההתקנה לא חתום דיגיטלית, ולכן Windows SmartScreen עשוי להציג **"Windows הגן על המחשב שלך"**. בחרו **מידע נוסף ← הפעל בכל זאת**. אישורי חתימה עולים תשלום שנתי שהפרויקט החינמי הזה לא יכול לממן.
 
 > [!WARNING]
-> ‏Battery Hub מתפרסם רק ב-[github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub), ב-[battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/) וב-winget (`DORON177.BatteryHub`). אתרים אחרים שמשתמשים בשם, כמו battery-hub.net, אינם הפרויקט הזה. אל תורידו מהם.
+> ‏Battery Hub מתפרסם רק ב-[github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub), ב-[battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/), ב-[Microsoft Store](https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=readme) וב-winget (`DORON177.BatteryHub`). אתרים אחרים שמשתמשים בשם, כמו battery-hub.net, אינם הפרויקט הזה. אל תורידו מהם.
 
 <details>
 <summary><strong>אימות ההורדה</strong></summary>
 <br>
 
-‏כל גרסה נבנית ומתפרסמת על ידי [GitHub Actions](.github/workflows/release.yml) מתוך commit מתויג, בלי קבצים שהועלו ידנית, וכל אחת כוללת `SHA256SUMS.txt`. בתיקייה שאליה הורדתם את קובץ ההתקנה, הריצו:
+‏כל גרסה כוללת `SHA256SUMS.txt`. גרסאות 2.x נבנות ומתפרסמות על ידי [GitHub Actions](.github/workflows/release.yml) מתוך commit מתויג; גרסה 3.0.0 נבנתה במחשב של המפתח מהקוד שבתגית `v3.0.0` והועלתה משם. בתיקייה שאליה הורדתם את קובץ ההתקנה, הריצו:
 
 ```powershell
 Get-FileHash .\Battery-Hub-Installer-*.exe -Algorithm SHA256
@@ -94,7 +101,7 @@ Get-FileHash .\Battery-Hub-Installer-*.exe -Algorithm SHA256
 
 ### ‏לוח הבקרה
 
-‏כל כרטיס מציג את הרמה עם טבעת ירוקה, צהובה או אדומה, אם המכשיר בטעינה, גרף היסטוריה, הזמן שנותר ומתי נקרא לאחרונה. לחצו על כרטיס כדי לראות את ההיסטוריה המלאה. מתפריט ⋯ אפשר לשנות שם של מכשיר, להחליף את הסמל שלו או להסתיר אותו, ואפשר לגרור כרטיסים כדי לשנות את הסדר. מכשירים מוסתרים שומרים על ההגדרה שלהם, לא נקראים יותר ואפשר להחזיר אותם בכל עת.
+‏כל כרטיס מציג את הרמה עם טבעת ירוקה, צהובה או אדומה, אם המכשיר בטעינה, הזמן שנותר ומתי נקרא לאחרונה. לחצו על כרטיס כדי לראות את ההיסטוריה המלאה. מתפריט ⋯ אפשר לשנות שם של מכשיר, להחליף את הסמל שלו או להסתיר אותו, ואפשר לגרור כרטיסים כדי לשנות את הסדר. מכשירים מוסתרים שומרים על ההגדרה שלהם, לא נקראים יותר ואפשר להחזיר אותם בכל עת.
 
 ### ‏הגדרות
 
@@ -113,12 +120,12 @@ Get-FileHash .\Battery-Hub-Installer-*.exe -Algorithm SHA256
 - ‏**מכשיר לא מזוהה.** אחרי שתי סריקות בלי תוצאה, או שלוש קריאות שנכשלו ברצף, מופיע הכפתור **שליחת דוח מכשיר**. הוא פותח ב-GitHub בקשה ממולאת לבדיקה ולשליחה שלכם.
 - ‏**הסריקה לא קלטה כלום.** הריצו אותה שוב, וכבו והדליקו את המכשיר בזמן הסריקה.
 - ‏**"לא ניתן לקרוא את הסוללה של המכשיר הזה."** חלק מהמכשירים חוסמים בקשות סוללה בדרייבר שלהם ואי אפשר לקרוא אותם.
-- ‏**MCHOSE V9 Turbo+ מציג "needs Python + hid module".** האוזניות האלה נקראות דרך Python. התקינו [Python](https://www.python.org/downloads/) והריצו `pip install hidapi`.
-- ‏**יומנים** נשמרים ב-`%APPDATA%\battery-hub\battery-hub.log`.
+- ‏**MCHOSE V9 Turbo+ מציג "needs Python + hid module".** רק גרסה 2 קוראת את האוזניות האלה דרך Python. עדכנו לגרסה 3, שלא צריכה אותו.
+- ‏**יומנים** נשמרים ב-`%APPDATA%\battery-hub-rust\battery-hub.log`.
 
 ## ‏פרטיות
 
-‏Battery Hub פועל כולו על המחשב שלכם ולא אוסף שום מידע. הוא מתחבר לאינטרנט רק אל GitHub: כדי לבדוק ולהוריד עדכונים, ולבדיקת הגרסה ב**הגדרות ← עזרה**. דוחות מכשיר ובקשות תמיכה פותחים בדפדפן טופס GitHub ממולא, ושום דבר לא נשלח עד שתשלחו אותו בעצמכם. היסטוריית הסוללה וההגדרות נשמרות ב-`%APPDATA%\battery-hub`.
+‏Battery Hub פועל כולו על המחשב שלכם ולא אוסף שום מידע. הוא מתחבר לאינטרנט רק אל GitHub: כדי לבדוק ולהוריד עדכונים, ולבדיקת הגרסה ב**הגדרות ← עזרה**. דוחות מכשיר ובקשות תמיכה פותחים בדפדפן טופס GitHub ממולא, ושום דבר לא נשלח עד שתשלחו אותו בעצמכם. היסטוריית הסוללה וההגדרות נשמרות ב-`%APPDATA%\battery-hub-rust`.
 
 ## ‏תרומה לפרויקט
 

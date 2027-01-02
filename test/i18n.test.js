@@ -7,7 +7,8 @@ const { BH_LANGS, PATTERNS, UNITS, bhTranslate, resolveLanguage } = require('../
 
 test('the language follows Windows unless one is chosen', () => {
   assert.equal(resolveLanguage('system', 'es-MX'), 'es');
-  assert.equal(resolveLanguage('system', 'zh-TW'), 'zh');
+  assert.equal(resolveLanguage('system', 'zh-TW'), 'zh-TW');
+  assert.equal(resolveLanguage('system', 'zh-CN'), 'zh');
   assert.equal(resolveLanguage('system', 'he'), 'he');
   assert.equal(resolveLanguage('system', 'ru-RU'), 'ru');
   assert.equal(resolveLanguage('ru', 'en-US'), 'ru');
@@ -24,6 +25,17 @@ test('Portuguese is chosen for pt-BR, pt-PT and plain pt', () => {
   assert.equal(resolveLanguage('pt', 'he-IL'), 'pt');
   assert.equal(resolveLanguage('es', 'pt-BR'), 'es');
   assert.equal(resolveLanguage('system', 'ps-AF'), 'en', 'only pt itself, not any language starting with p');
+});
+
+test('Traditional Chinese is a separate selectable locale', () => {
+  assert.equal(resolveLanguage('zh-TW', 'en-US'), 'zh-TW');
+  assert.equal(bhTranslate('Settings', 'zh-TW'), '設定');
+  assert.equal(BH_STRINGS['zh-TW']['Your reports'], '您的報告');
+  assert.match(BH_STRINGS['zh-TW']['The scan takes 30 seconds. While it runs, turn the device off and on once or twice, because many devices only report their battery at power on. If the device has its own app, keep it open.'], /裝置/);
+  assert.equal(bhTranslate('Updated 40s ago', 'zh-TW'), '40秒前更新');
+  assert.equal(bhTranslate('~1d 16h left', 'zh-TW'), '剩餘約 1天 16小時');
+  assert.equal(bhTranslate('Last read 5 min ago.', 'zh-TW'), '上次讀取：5分鐘前。');
+  for (const [, forms] of PATTERNS) assert.ok(forms['zh-TW'], 'dynamic pattern has a Traditional Chinese translation');
 });
 
 test('exact text and text with numbers or names are translated, the rest stays English', () => {
@@ -96,6 +108,7 @@ test('the old reading alert reads well in Portuguese', () => {
 test('every language has the same keys', () => {
   const keys = (l) => Object.keys(BH_STRINGS[l]).sort().join('|');
   assert.equal(keys('es'), keys('zh'));
+  assert.equal(keys('es'), keys('zh-TW'));
   assert.equal(keys('es'), keys('he'));
   // Russian includes extra strings used by the device calibration wizard.
   for (const key of Object.keys(BH_STRINGS.es)) assert.ok(Object.hasOwn(BH_STRINGS.ru, key), `Missing Russian key: ${key}`);
@@ -112,8 +125,8 @@ test('every language but English has a table and duration units; every pattern h
   for (const [re, forms] of PATTERNS) assert.equal(typeof forms.pt, 'function', `pt has a form of ${re}`);
 });
 
-test('es, zh and he have every pattern and every text Portuguese and Russian have', () => {
-  for (const lang of ['es', 'zh', 'he']) {
+test('es, both Chinese tables and he have every pattern and every text Portuguese and Russian have', () => {
+  for (const lang of ['es', 'zh', 'zh-TW', 'he']) {
     for (const [re, forms] of PATTERNS) assert.equal(typeof forms[lang], 'function', `${lang} has a form of ${re}`);
     for (const other of ['pt', 'ru']) assert.deepEqual(Object.keys(BH_STRINGS[other]).filter((k) => !(k in BH_STRINGS[lang])), [], `${lang} against ${other}`);
   }

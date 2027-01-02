@@ -23,7 +23,7 @@ module.exports = {
     applicationId: 'BatteryHub',
     backgroundColor: 'transparent',
     showNameOnTiles: false,
-    languages: ['en-US', 'es', 'zh-CN', 'he', 'pt-BR', 'ru'],
+    languages: ['en-US', 'es', 'zh-CN', 'zh-TW', 'he', 'pt-BR', 'ru'],
     // Our own template: the startup task and the Bluetooth capability (see the file).
     customManifestPath: 'AppxManifest.xml', // packaging/store/AppxManifest.xml
     // Windows 10 1809 or later. MaxVersionTested is the Windows this was tested on.

@@ -58,7 +58,38 @@ const VGN_COMPX_PIDS = new Set([0x1005, 0x1a05, 0x101d, 0x1a1a, 0x1032, 0x102d, 
 //   CHERRY XTRFY 1K Mouse Receiver 046a:0330 (issue #594) and the M64 Wireless on its cable 046a:0332
 //     (commitblyat/compx-mouse-tool PROTOCOL.md, on the mouse with firmware 2.00; krisgfx9 caught
 //     08 04 00 00 00 02 5f 00 0f f4 .. e5 at 95 %, 4084 mV)
-const OTHER_BRANDS = new Set(['046a:0330', '046a:0332', '3710:5406', '3710:3414', '3710:3510', '3710:3527', '3710:5504', '3710:7507', '33e4:3854', '3367:1961', '14a5:c009', '14a5:c010', '35bb:d3fb']);
+//   Pwnage Symm 3, dongle 3662:2012 (Pwnage's own web hub 3.5.5: Command.BatteryLevel 4, percent at 6, charging at 7;
+//     krisgfx9 caught 08 04 00 00 00 02 28 00 0E CE .. 43 at 40 %) and cable 3662:2011 (the hub's list)
+//   Corsair SABRE v2 PRO, MG and CF, receivers and cables (Corsair's own web hub; 50 %, 3863 mV on 1b1c:2b2a)
+//   Added for 3.0 from the makers' own lists (none confirmed on hardware here): Pulsar's cMouse page (HaloBattery #660
+//     read 5502 and 3524), G-Wolves env-models.json (3619 and 5618 read on hardware), DAREU's JM list (krisgfx9 read
+//     1074, 1090, 1154, 1196), HATOR's hub, HECATE's Compx mice, Hitscan Hyperlight's 1K receiver, ENDORFY LIV Plus,
+//     Endgame Gear XM2we and OP1we on their cable
+const MORE_COMPX = {
+  3710: `
+    5501 5502 5503 5407 5601 5603 3415 3501 3502 3503 3504 3505 3506 3507 3508 3509 3511 3512 3513 3514 3515
+    3516 3517 3518 3519 3520 3521 3522 3523 3524 3525 3526 3528 3529 3601 3603 3604 3605 3606 3607 3608 3609
+    3610 3611 3612 3613 3614 3615 3618 3619 7501 7502 7503 7504 7505 7506 7508 7509 7510 7601 7602 7603 7604
+    7605 9502 9503 9601`,
+  '33e4': `
+    3850 2791 5391 3591 5618 5619 5418 5419 5219 4718 4719 3619 3519 1619 2719 2619 4219 2119 1719 9929`,
+  '260d': `
+    1074 1084 1108 1107 1114 1115 1112 1117 1118 1283 1135 1134 1136 1154 1153 1185 1196 1217 1156 1155 1165
+    1168 1181 1182 1163 1298 1305 1319 1335 1175 1174 1193 1244 1271 1219 1218 1220 1233 1235 1287 1304 1328
+    1227 1226 1238 1237 1295 1316 1337 1246 1245 1259 1284 1286 1302 1303 1329 1257 1250 1258 1289 1261 1260
+    1264 1265 1299 1330 1334 1288 1301 1333 1332 1090`,
+  '379a': `
+    3308 3307 3319 3318 3322 3321 0cf0 0cef 3331 3330 3328 3327 3608 3607 3901 3900 3904 3903 3907 3906 3930
+    3929 0cec 0ceb`,
+  '35bb': 'd3fc d018 d013 d012 d017 d016 d011 d010 d3fa d3fd',
+  3770: '0200 0100',
+  3299: '00a7 00a6',
+  3367: '1960 1962',
+};
+const moreCompx = Object.entries(MORE_COMPX).flatMap(([vendor, ids]) => ids.trim().split(/\s+/).map((id) => `${vendor}:${id}`));
+const CORSAIR_SABRE_V2 = ['1b1c:2b2a', '1b1c:2b34', '1b1c:2b35', '1b1c:2b28', '1b1c:2b29', '1b1c:2b25'];
+const OTHER_BRANDS = new Set(['046a:0330', '046a:0332', '3662:2012', '3662:2011', '3710:5406', '3710:3414', '3710:3510', '3710:3527', '3710:5504', '3710:7507', '33e4:3854', '3367:1961', '14a5:c009', '14a5:c010', '35bb:d3fb',
+  ...CORSAIR_SABRE_V2, ...moreCompx]);
 const idOf = (d) => `${(d.vendorId || 0).toString(16).padStart(4, '0')}:${(d.productId || 0).toString(16).padStart(4, '0')}`;
 
 function matches(logicalDevice) {
@@ -163,7 +194,7 @@ async function readMouse(logicalDevice) {
   const failures = [];
   const answers = answerChannel(logicalDevice);
   const tenths = readsTenths(logicalDevice);
-  const twoCharges = logicalDevice.vendorId === 0x260d; // DAREU
+  const twoCharges = logicalDevice.vendorId === 0x260d || logicalDevice.vendorId === 0x1b1c; // DAREU, and Corsair's hub
   for (const channel of channels) {
     try {
       const reading = await readFrom(channel, channel === channels[0] ? answers : null, tenths, twoCharges);

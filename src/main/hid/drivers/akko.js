@@ -23,6 +23,11 @@ const TELINK = 0x320f;
 // sum filled in (HaloBattery cherry.py, from B1Chat/BatteryWatch, on the dongle).
 const CHERRY = 0x046a;
 const REQUEST_CHERRY = pad([0x04, 0x72, 0x00, 0x1a, 0x03, 0x00, 0x00, 0x55], 8);
+// Lenovo Legion M410 (17ef:6198 receiver, 6197 cable): the same register with other lengths (HaloBattery
+// lenovo_m410.json, 83 % on hardware).
+const LENOVO = 0x17ef;
+const LENOVO_M410 = new Set([0x6198, 0x6197]);
+const LENOVO_FORMS = [pad([0x04, 0x32, 0x00, 0x1a, 0x18], 8), pad([0x04, 0x52, 0x00, 0x1a, 0x38], 8)];
 const channelOf = (d) => d.channels.find((c) => c.usagePage === 0xff1c && c.usage === 0x92);
 // Keyboards on this collection, e.g. the Wobkey Rainy75 on its 320f:5088 dongle ("Wireless Gaming
 // Keyboard", issues #65, #363, #407). It answers the plain request with the frame below, values
@@ -38,8 +43,20 @@ const BURST_STEP_MS = 150;
 const timing = { gapMs: 2600 };
 const isKeyboard = (d) => /keyboard|kbd/i.test(d.product || '');
 
+// Read by the table instead: Rapoo's VT2 ULTRA V2 and Lofree's Hyzen have their own commands on this collection.
+const NOT_AKKO = new Set([0x24ae, 0x388d]);
+// Havit MS966WB (320f:2261, cable 222e): the summed form with 02 at byte 32, on the full 64-byte report
+// (havit-ms966wb-battery-monitor); FE or FF at byte 3 or 7 of the answer = asleep.
+const HAVIT = new Set([0x2261, 0x222e]);
+const REQUEST_HAVIT = pad([0x04, 0x20, 0x00, 0x1a, 0x06], 64);
+REQUEST_HAVIT[32] = 0x02;
+function parseHavit(f) {
+  if (f.length >= 10 && f[0] === 0x04 && [f[3], f[7]].some((b) => b === 0xfe || b === 0xff)) return { offline: true };
+  return parseReply(f);
+}
+
 function matches(logicalDevice) {
-  return !!channelOf(logicalDevice);
+  return !NOT_AKKO.has(logicalDevice.vendorId) && !!channelOf(logicalDevice);
 }
 
 function parseReply(f) {
@@ -50,12 +67,12 @@ function parseReply(f) {
   return { capacity: f[8], charging: f[9] === 1 };
 }
 
-async function keyboardBursts(channel) {
+async function keyboardBursts(channel, request = REQUEST) {
   for (let round = 0; round < 2; round++) {
     if (round > 0) await new Promise((r) => setTimeout(r, timing.gapMs));
     for (let i = 0; i < BURST; i++) {
       try {
-        const r = await exchange(channel, REQUEST, parseReply, BURST_STEP_MS);
+        const r = await exchange(channel, request, parseReply, BURST_STEP_MS);
         if (!r.refused) return r;
       } catch (e) {
         if (!/^timeout/.test(e.message)) throw e;
@@ -69,8 +86,18 @@ async function keyboardBursts(channel) {
 // before, except on Telink's 320f receivers, where the next form may still give the level (issue #11).
 async function mouseRead(channel, d) {
   const forms = d.vendorId === CHERRY ? [REQUEST_CHERRY, REQUEST_SUMMED]
+    : d.vendorId === LENOVO && LENOVO_M410.has(d.productId) ? LENOVO_FORMS
     : d.vendorId === TELINK ? [REQUEST, REQUEST_SUMMED, REQUEST_SHORT] : [REQUEST, REQUEST_SUMMED];
   let off = null;
+  if (d.vendorId === TELINK && HAVIT.has(d.productId)) {
+    try {
+      const r = await exchange(channel, REQUEST_HAVIT, parseHavit, 2000);
+      if (r.capacity) return r;
+      off = r; // another maker's mouse on this receiver may still answer the forms below (issue #11)
+    } catch (e) {
+      if (!/^timeout/.test(e.message)) throw e;
+    }
+  }
   for (const request of forms) {
     let r;
     try {
@@ -95,7 +122,8 @@ async function readBattery(logicalDevice) {
   const kind = isKeyboard(logicalDevice) ? 'keyboard' : 'mouse';
   let reading;
   try {
-    if (kind === 'keyboard') reading = await keyboardBursts(channel);
+    // CHERRY's keyboards (MX-LP 2.1 01b7 / 01b2, PIXIU 75 01e4) take only CHERRY's own form (krisgfx9, on hardware)
+    if (kind === 'keyboard') reading = await keyboardBursts(channel, logicalDevice.vendorId === CHERRY ? REQUEST_CHERRY : REQUEST);
     else {
       reading = await mouseRead(channel, logicalDevice);
     }

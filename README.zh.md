@@ -13,6 +13,7 @@
 
 <p>
   <a href="https://github.com/battery-hub/battery-hub/releases/latest"><img src=".github/readme/download-zh.svg" height="44" alt="下载 Windows 版" /></a>
+  <a href="https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=readme"><img src=".github/readme/store.svg" height="44" alt="Microsoft Store" /></a>
   <a href="https://battery-hub.github.io/battery-hub/coffee.html?from=readme"><img src=".github/readme/coffee-zh.svg" height="44" alt="请我喝杯咖啡" /></a>
 </p>
 
@@ -36,6 +37,8 @@ Battery Hub 直接从接收器、数据线和蓝牙读取无线设备的电量�
   <a href="#隐私">隐私</a>
 </p>
 
+<img src=".github/readme/tour-zh.png" width="100%" alt="托盘面板显示每个设备及其电量，以及一周的电量历史、剩余时间、耗电速度和上次充电时间" />
+
 ## 功能
 
 - **所有设备一目了然**: 鼠标、键盘、耳机和手柄，每个都有按颜色区分的电量环。
@@ -44,10 +47,18 @@ Battery Hub 直接从接收器、数据线和蓝牙读取无线设备的电量�
 - **低电量提醒**: 在你设定的电量时弹出 Windows 通知，可统一设置或为每个设备单独设置。
 - **识别设备已关闭**: 显示*休眠或已关闭*，而不是旧的读数。
 - **未知设备设置**: 30 秒扫描即可找到无法自动识别的设备的电量。
-- **六种语言**: English、Español、简体中文、עברית、Português 和 Русский。
+- **七种语言**: English、Español、简体中文、繁體中文、עברית、Português 和 Русский。
 - **为 Windows 11 打造**: 浅色和深色主题、托盘弹出窗口、减少动画选项以及自动更新。
 
 ## 安装
+
+**Microsoft Store**
+
+从 [Microsoft Store](https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=readme) 获取。通过商店安装不会出现 SmartScreen 警告，并会自动保持更新。
+
+**安装程序**
+
+从[最新版本](https://github.com/battery-hub/battery-hub/releases/latest)下载 `Battery-Hub-Installer-x.y.z.exe` 并运行。Battery Hub 为当前用户安装，无需管理员权限。
 
 **Windows 程序包管理器**
 
@@ -55,21 +66,17 @@ Battery Hub 直接从接收器、数据线和蓝牙读取无线设备的电量�
 winget install DORON177.BatteryHub
 ```
 
-**安装程序**
-
-从[最新版本](https://github.com/battery-hub/battery-hub/releases/latest)下载 `Battery-Hub-Installer-x.y.z.exe` 并运行。Battery Hub 为当前用户安装，无需管理员权限。
-
 > [!NOTE]
 > 安装程序没有代码签名，因此 Windows SmartScreen 可能会显示 **"Windows 已保护你的电脑"**。请选择 **更多信息 → 仍要运行**。签名证书需要每年付费，而这个免费项目无力承担。
 
 > [!WARNING]
-> Battery Hub 只在 [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub)、[battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/) 和 winget（`DORON177.BatteryHub`）发布。其他使用这个名字的网站（例如 battery-hub.net）都不是本项目，请不要从那里下载。
+> Battery Hub 只在 [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub)、[battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/)、[Microsoft Store](https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=readme) 和 winget（`DORON177.BatteryHub`）发布。其他使用这个名字的网站（例如 battery-hub.net）都不是本项目，请不要从那里下载。
 
 <details>
 <summary><strong>验证下载</strong></summary>
 <br>
 
-每个版本都由 [GitHub Actions](.github/workflows/release.yml) 从带标签的提交自动构建和发布，不会手动上传任何文件，并附带 `SHA256SUMS.txt`。在下载安装程序的文件夹中运行：
+每个版本都附带 `SHA256SUMS.txt`。2.x 版本由 [GitHub Actions](.github/workflows/release.yml) 从带标签的提交自动构建和发布；3.0.0 由开发者在自己的电脑上从 `v3.0.0` 标签的源代码构建并上传。在下载安装程序的文件夹中运行：
 
 ```powershell
 Get-FileHash .\Battery-Hub-Installer-*.exe -Algorithm SHA256
@@ -92,7 +99,7 @@ Get-FileHash .\Battery-Hub-Installer-*.exe -Algorithm SHA256
 
 ### 仪表板
 
-每张卡片显示电量和绿色、黄色或红色的电量环、是否正在充电、历史曲线、剩余时间以及读数的新旧。点击卡片可查看完整历史。在 ⋯ 菜单中可以重命名设备、更换图标或隐藏设备，也可以拖动卡片调整顺序。隐藏的设备会保留设置、停止轮询，并可随时恢复。
+每张卡片显示电量和绿色、黄色或红色的电量环、是否正在充电、剩余时间以及读数的新旧。点击卡片可查看完整历史。在 ⋯ 菜单中可以重命名设备、更换图标或隐藏设备，也可以拖动卡片调整顺序。隐藏的设备会保留设置、停止轮询，并可随时恢复。
 
 ### 设置
 
@@ -111,12 +118,12 @@ Battery Hub 可直接读取罗技、雷蛇、赛睿、HyperX、海盗船、华�
 - **设备无法识别。** 两次扫描都没有结果，或连续三次读取失败后，会出现 **发送设备报告** 按钮。它会在 GitHub 上打开一份已填好的设备请求，供你检查后提交。
 - **扫描没有捕获到任何内容。** 重新扫描，并在扫描时将设备关闭再打开。
 - **"无法读取此设备的电量。"** 有些设备在驱动层面阻止电量查询，无法读取。
-- **MCHOSE V9 Turbo+ 显示 "needs Python + hid module"。** 这款耳机通过 Python 读取。请安装 [Python](https://www.python.org/downloads/)，然后运行 `pip install hidapi`。
-- **日志** 保存在 `%APPDATA%\battery-hub\battery-hub.log`。
+- **MCHOSE V9 Turbo+ 显示 "needs Python + hid module"。** 只有版本 2 通过 Python 读取这款耳机。请更新到版本 3，它不需要 Python。
+- **日志** 保存在 `%APPDATA%\battery-hub-rust\battery-hub.log`。
 
 ## 隐私
 
-Battery Hub 完全在你的电脑上运行，不收集任何数据。它只连接 GitHub：检查和下载更新，以及 **设置 → 帮助** 中的版本检查。设备报告和支持请求会在浏览器中打开一份已填好的 GitHub 表单，在你亲自提交之前不会发送任何内容。电量历史和设置保存在 `%APPDATA%\battery-hub`。
+Battery Hub 完全在你的电脑上运行，不收集任何数据。它只连接 GitHub：检查和下载更新，以及 **设置 → 帮助** 中的版本检查。设备报告和支持请求会在浏览器中打开一份已填好的 GitHub 表单，在你亲自提交之前不会发送任何内容。电量历史和设置保存在 `%APPDATA%\battery-hub-rust`。
 
 ## 参与贡献
 

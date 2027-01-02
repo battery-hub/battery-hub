@@ -1,237 +1,140 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Battery Hub — battery level of your wireless mouse, keyboard, headset and controller on Windows</title>
-<meta name="description" content="Free Windows app that shows the battery level of wireless mice, keyboards, headsets and game controllers: Logitech, Razer, SteelSeries, HyperX, Corsair, PlayStation, Xbox, VXE, AULA and any Bluetooth device. In one window, the tray and notifications." />
-<meta property="og:title" content="Battery Hub" />
-<meta property="og:description" content="See the battery of every wireless mouse, keyboard, headset and controller on your Windows PC, in one place." />
-<meta property="og:image" content="https://battery-hub.github.io/battery-hub/logo.png" />
-<meta property="og:type" content="website" />
-<link rel="icon" type="image/png" href="favicon.png" />
-<style>
-  :root {
-    --bg: #17191c;
-    --panel: #202226;
-    --line: #2e3136;
-    --text: #f3f4f6;
-    --muted: #a9aeb6;
-    --accent: #2fd5a0;
-    --accent-ink: #0b2a20;
-    --radius: 14px;
-  }
-  @media (prefers-color-scheme: light) {
-    :root { --bg: #f4f6f7; --panel: #ffffff; --line: #e1e5e8; --text: #15181b; --muted: #59616b; --accent: #129b72; --accent-ink: #ffffff; }
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
-  a { color: var(--accent); }
-  .wrap { max-width: 980px; margin: 0 auto; padding: 0 20px; }
-  header { padding: 64px 0 40px; text-align: center; }
-  header img.logo { width: 112px; height: 112px; }
-  h1 { font: 650 44px/1.1 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; margin: 18px 0 10px; letter-spacing: -0.02em; }
-  .lead { color: var(--muted); font-size: 19px; max-width: 640px; margin: 0 auto 28px; }
-  .actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
-  .btn { display: inline-block; padding: 12px 22px; border-radius: 10px; font-weight: 600; text-decoration: none; }
-  .btn.primary { background: var(--accent); color: var(--accent-ink); }
-  .btn.ghost { border: 1px solid var(--line); color: var(--text); }
-  .btn.store { border: 1px solid var(--accent); color: var(--text); }
-  .btn sup { font-size: 0.7em; margin-left: 1px; }
-  .small { color: var(--muted); font-size: 14px; margin-top: 14px; }
-  code { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; font-size: 14px; }
-  section { padding: 56px 0 8px; }
-  h2 { font-size: 26px; margin: 0 0 18px; letter-spacing: -0.01em; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; }
-  .card h3 { margin: 0 0 6px; font-size: 17px; }
-  .card p { margin: 0; color: var(--muted); font-size: 15px; }
-  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; font-size: 15px; }
-  th, td { text-align: left; padding: 11px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { width: 180px; font-weight: 600; }
-  tr:last-child th, tr:last-child td { border-bottom: none; }
-  details { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 18px; margin-bottom: 10px; }
-  summary { cursor: pointer; font-weight: 600; }
-  details p { color: var(--muted); margin: 10px 0 2px; }
-  .coffee { margin: 14px 0 0; }
-  .coffee a { display: inline-block; padding: 9px 20px; border: 1px solid var(--accent); border-radius: 999px; font-size: 16px; font-weight: 600; text-decoration: none; }
-  .coffee a:hover { background: var(--accent); color: var(--accent-ink); }
-  footer { padding: 48px 0 40px; color: var(--muted); font-size: 14px; text-align: center; }
-  @media (max-width: 600px) {
-    header { padding-top: 40px; }
-    h1 { font-size: 32px; }
-    .lead { font-size: 17px; }
-    th { width: auto; display: block; border-bottom: none; padding-bottom: 0; }
-    td { display: block; padding-top: 4px; }
-  }
-</style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Battery Hub: the battery of your wireless mouse, keyboard, headset and controller on Windows</title>
+<meta name="description" content="Free Windows app that shows the battery level of wireless mice, keyboards, headsets and game controllers: Logitech, Razer, SteelSeries, HyperX, Corsair, PlayStation, Xbox, VXE, AULA and any Bluetooth device. In one window, next to the clock, and with an alert before one runs out.">
+<meta property="og:title" content="Battery Hub: know before it dies">
+<meta property="og:description" content="The battery of every wireless mouse, keyboard, headset and controller on your Windows PC, in one place.">
+<meta property="og:image" content="https://battery-hub.github.io/battery-hub/img/social.png">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#161618">
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="preload" href="fonts/schib.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+<noscript><style>.tk{background:var(--mint)!important}.dry .txt .n,.dry .txt p{color:var(--ink)!important}.motion{display:none!important}.mug .in{transform:translateY(26px)!important}</style></noscript>
 </head>
-<body>
-<div class="wrap">
-  <header>
-    <img class="logo" src="logo.png" alt="" width="112" height="112" />
-    <h1>Battery Hub</h1>
-    <p class="lead">See the battery of every wireless mouse, keyboard, headset and controller on your Windows PC, in one window, in the tray, and with an alert before one runs out.</p>
-    <div class="actions">
-      <a class="btn primary" id="download" data-goatcounter-click="download-installer" href="https://github.com/battery-hub/battery-hub/releases/download/v2.1.4/Battery-Hub-Installer-2.1.4.exe">Download from GitHub</a>
-      <a class="btn store" id="store" data-goatcounter-click="download-store" href="https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=website">Get it from Microsoft Store</a>
-      <a class="btn ghost" href="https://github.com/battery-hub/battery-hub">Source on GitHub</a>
-    </div>
-    <p class="coffee"><a href="coffee.html?from=site">☕ Like it? Buy it a coffee</a></p>
-    <p class="small"><a href="https://github.com/battery-hub/battery-hub/releases">Older versions</a></p>
-    <p class="small">Free and open source · Windows 10 and 11 · or <code>winget install DORON177.BatteryHub</code></p>
-    <p class="small">Only download Battery Hub from this site, <a href="https://github.com/battery-hub/battery-hub">GitHub</a>, winget or the <a href="https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=website">Microsoft Store</a>. Other sites using the name, such as battery-hub.net, are not this project.</p>
-  </header>
-
-
-  <section>
-    <h2>What it does</h2>
-    <div class="grid">
-      <div class="card"><h3>All your devices in one place</h3><p>Mice, keyboards, headsets and controllers, each with its battery level, whether it's charging, and how long it has left.</p></div>
-      <div class="card"><h3>In the tray</h3><p>A battery icon per device next to the clock, and a small panel with all of them when you click it.</p></div>
-      <div class="card"><h3>Alerts before it dies</h3><p>A Windows notification when a device runs low, set once for everything or per device, plus charging and fully charged alerts.</p></div>
-      <div class="card"><h3>History</h3><p>A 24-hour and 7-day chart for each device, its drain rate, and when it was last charged.</p></div>
-      <div class="card"><h3>Knows when it's off</h3><p>A device switched off while its receiver stays plugged in shows as asleep or off, not as an old reading.</p></div>
-      <div class="card"><h3>Light and private</h3><p>Uses about 1% of a CPU core and runs entirely on your PC. Nothing is collected or sent anywhere.</p></div>
-    </div>
-  </section>
-
-  <section id="devices">
-    <h2>Supported devices</h2>
+<body class="Drain wm">
+<div class="w nv"><nav aria-label="Main"><b>Battery Hub</b><a class="kp" href="#devices">Devices</a><a href="#questions">Questions</a><a href="https://github.com/battery-hub/battery-hub">GitHub</a><a class="cf" href="coffee.html?from=site-nav" aria-label="Buy me a coffee"><svg width="20" height="20" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9h13v5.500a5.500 5.500 0 0 1-5.500 5.500h-2A5.500 5.500 0 0 1 2 14.500zM15 11h1.500a3 3 0 0 1 0 6H15M6 2.500v3M11 2.500v3"/></svg><span>Buy me a coffee</span></a><a class="nd dl" data-goatcounter-click="download-installer" href="https://github.com/battery-hub/battery-hub/releases/latest">Download</a></nav></div><main><div class="w"><div class="dr dn"><aside><i class="knob"></i><section class="sq tk" style="--c:var(--mint)"><svg class="liq" preserveAspectRatio="none" aria-hidden="true"><path/></svg><div class="ly dry"><div class="txt"><div class="n">100%</div><p>14 days left</p></div></div><div class="ly sunk" aria-hidden="true"><div class="txt"><div class="n">100%</div><p>14 days left</p></div></div><span class="who w " data-m="happy" aria-hidden="true"><span class="in"><span class="md happy"><img src="img/b-happy.webp" alt="" width="500" height="740"><span class="vz"><span class="lk"><span class="eye"><img class="lt ey" src="img/e-happy.webp" alt=""></span><img class="lt mo" src="img/m-happy.webp" alt=""></span></span></span><span class="md low"><img src="img/b-low.webp" alt="" width="500" height="740"><span class="vz"><span class="lk"><span class="eye"><img class="lt ey" src="img/e-low.webp" alt=""></span><img class="lt mo" src="img/m-low.webp" alt=""></span></span></span><span class="md red"><img src="img/b-red.webp" alt="" width="500" height="740"><span class="vz"><span class="lk"><span class="eye"><img class="lt ey" src="img/e-red.webp" alt=""></span><img class="lt mo" src="img/m-red.webp" alt=""></span></span></span><span class="md charge"><img src="img/b-charge.webp" alt="" width="500" height="740"><span class="vz"><span class="lk"><img class="lt" src="img/l-charge.webp" alt=""></span></span></span></span></span></section><a class="btn ab dl" data-goatcounter-click="download-installer" href="https://github.com/battery-hub/battery-hub/releases/latest">Download for Windows</a></aside><div class="co">
+<header class="he"><h1>Know before it dies.</h1><p class="lead">The battery of your mouse, keyboard, headset and controller, always next to the clock.</p><div class="btns"><a class="btn dl" id="download" data-goatcounter-click="download-installer" href="https://github.com/battery-hub/battery-hub/releases/download/v3.0.0/Battery-Hub-Installer-3.0.0.exe">Download for Windows</a><a class="btn b" id="store" data-goatcounter-click="download-store" href="https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=website">Microsoft Store</a></div><a class="chk" href="#devices"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>Does it work with your device?</a><p class="note">Free and open source. Windows 10 and 11.</p></header>
+<div class="stk"><i class="mk " data-k="app"></i><section class="pn sq lt" style="--b:var(--mint)"><div class="ph"><h2>Every device in one window.</h2><p>Level, charging and time left, with the one that needs you first.</p></div><div class="shot"><picture><source media="(max-width:820px)" srcset="img/win-m.webp" width="1132" height="1760"><img class="win" src="img/win.webp" alt="The Battery Hub 3.0 window with six devices" width="1644" height="1760"></picture></div></section><i class="mk " data-k="tray"></i><section class="pn sq lt sp" style="--b:var(--amber)"><div class="ph"><h2>Next to the clock.</h2><p>One icon for each device, with its level. <span class="ln2">Click one to see them all.</span></p></div><div class="dk2"><div class="fly v3"><div class="fp"><div class="fh"><b>Your batteries</b><svg width="18" height="18" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 1.5h4v4M12.5 1.5 7 7M11 8.5V12a.5.5 0 0 1-.5.5h-8.5A.5.5 0 0 1 1.5 12V3.5a.5.5 0 0 1 .5-.5h3.5"/></svg></div><div class="fr k-low"><svg class="ic" width="24" height="24" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M6 7.5a.5.5 0 0 1 1 0V9h1.5a.5.5 0 0 1 0 1H7v1.5a.5.5 0 0 1-1 0V10H4.5a.5.5 0 0 1 0-1H6zm9 .5a1 1 0 1 1-2 0 1 1 0 0 1 2 0m-3 4a1 1 0 1 0 0-2 1 1 0 0 0 0 2M2 9.5A5.5 5.5 0 0 1 7.5 4h5a5.5 5.5 0 1 1 0 11h-5A5.5 5.5 0 0 1 2 9.5M7.5 5a4.5 4.5 0 0 0 0 9h5a4.5 4.5 0 1 0 0-9z"/></svg><div><span class="nm">DualSense Controller</span><span class="tr"><i style="width:14%"></i></span></div><b>14%</b></div><div class="fr k-mid"><svg class="ic" width="24" height="24" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M3 10a7 7 0 0 1 14 0v1h-3.5a.5.5 0 0 0-.5.5v6c0 .28.22.5.5.5H16a2 2 0 0 0 2-2v-6a8 8 0 1 0-16 0v6c0 1.1.9 2 2 2h2.5a.5.5 0 0 0 .5-.5v-6a.5.5 0 0 0-.5-.5H3zm0 2h3v5H4a1 1 0 0 1-1-1zm14 0v4a1 1 0 0 1-1 1h-2v-5z"/></svg><div><span class="nm">MCHOSE V9 Turbo+</span><span class="tr"><i style="width:40%"></i></span></div><b>40%</b></div><div class="fr k-plus"><svg class="ic" width="24" height="24" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M5 12.5c0-.28.22-.5.5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5M11.5 8a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5m3.75-.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0M5.5 8a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5m2.25 1.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0m2.25.75A.75.75 0 1 0 10 9a.75.75 0 0 0 0 1.5m3.76-.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0M8.5 8a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5M2 5.5C2 4.67 2.67 4 3.5 4h13c.83 0 1.5.67 1.5 1.5v8c0 .83-.67 1.5-1.5 1.5h-13A1.5 1.5 0 0 1 2 13.5zM3.5 5a.5.5 0 0 0-.5.5v8c0 .28.22.5.5.5h13a.5.5 0 0 0 .5-.5v-8a.5.5 0 0 0-.5-.5z"/></svg><div><span class="nm">Keychron K3 Pro<svg width="12" height="16" viewBox="85 8 190 270" aria-hidden="true"><path fill="currentColor" d="M206 22 L92 156 H168 L148 262 L268 118 H188Z"/></svg></span><span class="tr"><i style="width:67%"></i></span></div><b>67%</b></div><div class="fr k-high"><svg class="ic" width="24" height="24" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M10 2a5 5 0 0 0-5 5v6a5 5 0 0 0 10 0V7a5 5 0 0 0-5-5Zm0 1a4 4 0 0 1 4 4v6a4 4 0 0 1-8 0V7a4 4 0 0 1 4-4Zm0 2.5a.5.5 0 0 0-.5.5v2.500a.5.5 0 0 0 1 0V6a.5.5 0 0 0-.5-.5Z"/></svg><div><span class="nm">VXE NordicMouse</span><span class="tr"><i style="width:95%"></i></span></div><b>95%</b></div></div><div class="tb"><svg class="ti" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.75" y="6.75" width="26.5" height="14" rx="7"/><path d="M6.5 13.75H12.5M9.5 10.75V16.75"/><g fill="#fff" stroke="none"><circle cx="20.5" cy="11.75" r="1.6"/><circle cx="24" cy="15.25" r="1.6"/></g></g><rect x="3" y="25" width="26" height="6" rx="3" fill="#fff" fill-opacity=".22"/><rect x="3" y="25" width="6" height="6" rx="3" fill="#ff3b30"/></svg><svg class="ti" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 13A10.5 10.5 0 0 1 26.5 13"/><g fill="#fff" stroke="none"><rect x="4.25" y="12" width="6.5" height="10" rx="2.5"/><rect x="21.25" y="12" width="6.5" height="10" rx="2.5"/></g></g><rect x="3" y="25" width="26" height="6" rx="3" fill="#fff" fill-opacity=".22"/><rect x="3" y="25" width="10.4" height="6" rx="3" fill="#ff9f0a"/></svg><svg class="ti" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.25" y="5.25" width="27.5" height="15.5" rx="3"/><path d="M10 16H22"/><path stroke="none" fill="#fff" d="M5.75 8.75h2.5v2.5h-2.5zM10.25 8.75h2.5v2.5h-2.5zM14.75 8.75h2.5v2.5h-2.5zM19.25 8.75h2.5v2.5h-2.5zM23.75 8.75h2.5v2.5h-2.5z"/></g><rect x="3" y="25" width="26" height="6" rx="3" fill="#fff" fill-opacity=".22"/><rect x="3" y="25" width="26" height="6" rx="3" fill="#34c759"/><path d="M25 .5L19.5 10H23.5L22 17L29 7H25Z" fill="#34c759" stroke="#202020" stroke-width="2.2" paint-order="stroke"/></svg><svg class="ti" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="10.25" y="1.75" width="11.5" height="19.5" rx="5.75"/><path d="M16 5.5V9"/></g><rect x="3" y="25" width="26" height="6" rx="3" fill="#fff" fill-opacity=".22"/><rect x="3" y="25" width="24.7" height="6" rx="3" fill="#34c759"/></svg><span>21:40</span></div></div></div></section><i class="mk " data-k="alert"></i><section class="pn sq lt xl" style="--b:var(--red)"><div class="ph"><h2>Tells you in time.</h2><p>A Windows alert at the level you choose, for everything or per device.</p></div><div class="toast"><img src="img/mood-red.webp" alt="" width="64" height="64"><div><b>Low battery</b><p>DualSense is at 14%. Time to charge.</p></div></div></section><i class="mk " data-k="plug"></i><section class="pn sq lt xl" style="--b:var(--lime)"><div class="ph"><h2>Then plug it in.</h2><p>It shows as charging in the app and next to the clock.</p></div><div class="pw3"><div class="tb one"><svg class="ti" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.75" y="6.75" width="26.5" height="14" rx="7"/><path d="M6.5 13.75H12.5M9.5 10.75V16.75"/><g fill="#fff" stroke="none"><circle cx="20.5" cy="11.75" r="1.6"/><circle cx="24" cy="15.25" r="1.6"/></g></g><rect x="3" y="25" width="26" height="6" rx="3" fill="#fff" fill-opacity=".22"/><rect x="3" y="25" width="26" height="6" rx="3" fill="#34c759"/><path d="M25 .5L19.5 10H23.5L22 17L29 7H25Z" fill="#34c759" stroke="#202020" stroke-width="2.2" paint-order="stroke"/></svg><span>21:40</span></div><div class="dc on"><svg class="more" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><g fill="currentColor"><circle cx="3" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="13" cy="8" r="1.2"/></g></svg><div class="ring"><b class="pv">14%</b></div><div class="dcn"><svg class="ic" width="24" height="24" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M6 7.5a.5.5 0 0 1 1 0V9h1.5a.5.5 0 0 1 0 1H7v1.5a.5.5 0 0 1-1 0V10H4.5a.5.5 0 0 1 0-1H6zm9 .5a1 1 0 1 1-2 0 1 1 0 0 1 2 0m-3 4a1 1 0 1 0 0-2 1 1 0 0 0 0 2M2 9.5A5.5 5.5 0 0 1 7.5 4h5a5.5 5.5 0 1 1 0 11h-5A5.5 5.5 0 0 1 2 9.5M7.5 5a4.5 4.5 0 0 0 0 9h5a4.5 4.5 0 1 0 0-9z"/></svg><b>DualSense Controller</b></div><span class="pill">Charging<svg width="12" height="16" viewBox="85 8 190 270" aria-hidden="true"><path fill="currentColor" d="M206 22 L92 156 H168 L148 262 L268 118 H188Z"/></svg></span><span class="upd">Updated 1s ago</span></div></div></section><i class="mk " data-k="hist"></i><section class="pn sq hi" style="--b:var(--tile)"><div class="ph"><h2>A week to look back on.</h2><p>How fast it drains, and when you last charged it.</p></div><div class="hist"><script type="application/json">{"w": {"p": [60.8, 59.8, 58.8, 57.8, 56.8, 55.6, 54.3, 53.1, 51.9, 50.7, 49.5, 48.2, 47.0, 46.0, 45.0, 44.0, 43.0, 41.8, 40.6, 39.4, 38.1, 36.9, 35.7, 34.5, 33.3, 32.3, 31.3, 30.3, 29.3, 28.0, 26.8, 25.6, 24.4, 23.2, 21.9, 20.7, 19.5, 46.3, 73.2, 100, 99.0, 97.8, 96.6, 95.3, 94.1, 92.9, 91.7, 90.5, 89.2, 88.2, 87.2, 86.2, 85.2, 84.0, 82.8, 81.6, 80.4, 79.1, 77.9, 76.7, 75.5, 74.5, 73.5, 72.5, 71.5, 70.3, 69.0, 67.8, 66.6, 65.4, 64.2, 62.9, 61.7, 60.7, 59.7, 58.7, 57.7, 56.5, 55.3, 54.1, 52.8, 51.6, 50.4, 49.2, 48.0], "c": [36, 39], "t": ["Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Mon", "Now"], "h0": 22, "st": 2, "d0": 0}, "d": {"p": [60.2, 59.9, 59.6, 59.4, 59.1, 58.9, 58.7, 58.5, 58.3, 58.1, 57.9, 57.7, 57.5, 57.3, 57.1, 56.9, 56.7, 56.5, 56.3, 56.1, 55.9, 55.6, 55.3, 55.0, 54.8, 54.5, 54.2, 53.9, 53.6, 53.4, 53.1, 52.8, 52.5, 52.2, 52.0, 51.7, 51.4, 51.1, 50.8, 50.6, 50.3, 50.0, 49.7, 49.4, 49.2, 48.9, 48.6, 48.3, 48.0], "c": null, "t": ["22:00", "04:00", "10:00", "16:00", "Now"], "h0": 22, "st": 0.5, "d0": 6}}</script><div class="ht"><span class="key"><i></i>Charging</span><div class="seg" role="group" aria-label="Range"><button type="button" data-k="d" aria-pressed="false">24 hours</button><button type="button" data-k="w" aria-pressed="true">7 days</button></div></div><div class="pw"><div class="yl"><span>100%</span><span>50%</span><span>0%</span></div><div class="plot"><svg viewBox="0 0 1000 300" preserveAspectRatio="none" role="img" aria-label="A week of battery history: a steady drain, one charge on Friday, and a steady drain again"><path class="gr" d="M0 0H1000M0 150H1000M0 300H1000"/><rect class="ch" y="0" height="300"/><g class="bands"></g></svg><span class="now"></span><span class="bar"></span><span class="dot"></span><div class="tip"><b></b><span></span></div></div><div class="dx"></div></div></div></section><i class="mk " data-k="end"></i></div>
+<section class="pl2 sq" id="devices"><div class="ph"><h2>Does it work with yours?</h2><p>Search the list. Any Bluetooth device that reports its battery to Windows works too.</p></div><div class="find"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.500" r="6.500"/><path d="m15.500 15.500 5 5"/></svg><input type="search" id="q" placeholder="Search your device" aria-label="Search the supported devices" autocomplete="off" spellcheck="false"></div><p class="msg" role="status"></p><div class="wc"><div><span class="chip"><svg class="ic" width="24" height="24" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M10 2a5 5 0 0 0-5 5v6a5 5 0 0 0 10 0V7a5 5 0 0 0-5-5Zm0 1a4 4 0 0 1 4 4v6a4 4 0 0 1-8 0V7a4 4 0 0 1 4-4Zm0 2.5a.5.5 0 0 0-.5.5v2.500a.5.5 0 0 0 1 0V6a.5.5 0 0 0-.5-.5Z"/></svg></span><h3>Mice</h3><ul><li>Logitech</li><li>Razer</li><li>VXE</li><li>Pulsar</li><li>Glorious</li><li>LAMZU</li></ul></div><div><span class="chip"><svg class="ic" width="24" height="24" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M5 12.5c0-.28.22-.5.5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5M11.5 8a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5m3.75-.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0M5.5 8a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5m2.25 1.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0m2.25.75A.75.75 0 1 0 10 9a.75.75 0 0 0 0 1.5m3.76-.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0M8.5 8a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5M2 5.5C2 4.67 2.67 4 3.5 4h13c.83 0 1.5.67 1.5 1.5v8c0 .83-.67 1.5-1.5 1.5h-13A1.5 1.5 0 0 1 2 13.5zM3.5 5a.5.5 0 0 0-.5.5v8c0 .28.22.5.5.5h13a.5.5 0 0 0 .5-.5v-8a.5.5 0 0 0-.5-.5z"/></svg></span><h3>Keyboards</h3><ul><li>Logitech</li><li>Razer</li><li>MCHOSE</li><li>AULA</li><li>ASUS ROG</li><li>CHERRY</li></ul></div><div><span class="chip"><svg class="ic" width="24" height="24" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M3 10a7 7 0 0 1 14 0v1h-3.5a.5.5 0 0 0-.5.5v6c0 .28.22.5.5.5H16a2 2 0 0 0 2-2v-6a8 8 0 1 0-16 0v6c0 1.1.9 2 2 2h2.5a.5.5 0 0 0 .5-.5v-6a.5.5 0 0 0-.5-.5H3zm0 2h3v5H4a1 1 0 0 1-1-1zm14 0v4a1 1 0 0 1-1 1h-2v-5z"/></svg></span><h3>Headsets</h3><ul><li>SteelSeries</li><li>HyperX</li><li>Corsair</li><li>Audeze</li><li>Sony</li><li>JBL</li></ul></div><div><span class="chip"><svg class="ic" width="24" height="24" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M6 7.5a.5.5 0 0 1 1 0V9h1.5a.5.5 0 0 1 0 1H7v1.5a.5.5 0 0 1-1 0V10H4.5a.5.5 0 0 1 0-1H6zm9 .5a1 1 0 1 1-2 0 1 1 0 0 1 2 0m-3 4a1 1 0 1 0 0-2 1 1 0 0 0 0 2M2 9.5A5.5 5.5 0 0 1 7.5 4h5a5.5 5.5 0 1 1 0 11h-5A5.5 5.5 0 0 1 2 9.5M7.5 5a4.5 4.5 0 0 0 0 9h5a4.5 4.5 0 1 0 0-9z"/></svg></span><h3>Controllers</h3><ul><li>PlayStation</li><li>Xbox</li><li>Switch Pro</li><li>8BitDo</li><li>Flydigi</li><li>Steam</li></ul></div></div><details class="list"><summary>See every supported device</summary><div class="tbl" tabindex="0" role="region" aria-label="Supported devices">
     <table>
-      <tr><th>Bluetooth</th><td>Any paired device that reports its battery to Windows; AirPods Max while connected, in steps of 10 %; not confirmed yet: Beats headphones (Studio3, Solo3, BeatsX, Powerbeats3) the same way</td></tr>
-      <tr><th>Xbox</th><td>Wireless controllers</td></tr>
-      <tr><th>PlayStation</th><td>DualSense, DualSense Edge, DualShock 4 (USB and Bluetooth)</td></tr>
-      <tr><th>Nintendo</th><td>Switch Pro Controller and clones, Joy-Con (Bluetooth)</td></tr>
-      <tr><th>Flydigi</th><td>Vader 4 Pro, Vader 5 Pro, Apex 4, 5 and 6; not confirmed yet: Controller Charging Dock 2 Pro (37d7:6001, the docked controller's level in steps of 20 %)</td></tr>
-      <tr><th>8BitDo</th><td>Ultimate 2 Wireless and Bluetooth, Ultimate 3 (D-input mode). Not the Ultimate 2C: it doesn&rsquo;t report its battery (8BitDo&rsquo;s own software doesn&rsquo;t show it either)</td></tr>
-      <tr><th>Valve</th><td>Steam Controller (2015, on its receiver) and Steam Controller (2026)</td></tr>
-      <tr><th>Other controllers</th><td>NVIDIA SHIELD controller, Amazon Luna (Bluetooth), SInput pads such as the ProGCC</td></tr>
-      <tr><th>Sony</th><td>INZONE Buds (USB dongle), INZONE H5, INZONE H9 II, INZONE H9 (first version, over its dongle's serial port, while INZONE Hub is closed; not confirmed yet: the H7); PULSE 3D, Gold and Platinum wireless headsets</td></tr>
-      <tr><th>Logitech</th><td>Mice and keyboards using HID++ 2.0 (Bolt, Unifying, Lightspeed, with a card for each device on one receiver, including the newest receiver of the PRO X3 SUPERSTRIKE); G PRO, G PRO X 2, G325, G533, G535, G633, G733, G735, G933, G935, G522 LIGHTSPEED (046d:0b18) headsets; not confirmed yet: G321 LIGHTSPEED (046d:0b39) headset, G PRO 2 LIGHTSPEED receiver (046d:c543), older Unifying mice and keyboards that use HID++ 1.0</td></tr>
-      <tr><th>Razer</th><td>90 wireless mice and keyboards (including the Basilisk V4 Pro and HyperSpeed, Naga V3 Pro, Orochi V2 and BlackWidow V4 Low Profile TKL); BlackShark V3, V3 Pro, V3 X HyperSpeed, V2 HyperSpeed, V2 Pro (2020), Kraken V3 Pro, Kraken V4, Kraken V4 Pro (cable), Nari, Barracuda X (2022, 2.4 GHz) and Barracuda X Chroma headsets, Nari Essential, mice on the Mouse Dock Pro; not confirmed yet: Barracuda X (2021, 2.4 GHz), BlackShark V2 Pro (2023, 2.4 GHz dongle 1532:0555), BlackShark V3 for PlayStation (1532:101E)</td></tr>
-      <tr><th>SteelSeries</th><td>Arctis 1, 7, 7+, 9, Nova 3P, Nova 5, Nova 7, Nova Pro Wireless, Nova Pro Omni, Nova Elite headsets, Arctis GameBuds; Aerox, Aerox 3 Wireless Gen 2, Prime, Rival 3 Wireless, Rival 650 Wireless and Rival Pro mice; Apex Pro TKL Wireless and Apex Pro Mini Wireless keyboards; not confirmed yet: Apex Pro TKL Wireless (2023) (1038:1630, cable 1632)</td></tr>
-      <tr><th>HyperX</th><td>Cloud Alpha Wireless, Cloud Alpha 2 Wireless, Cloud Core Wireless, Cloud Flight (also for PlayStation), Cloud Flight S, Cloud II Wireless, Cloud II Core Wireless, Cloud III Wireless, Cloud III S Wireless, Cloud Stinger 2 Wireless headsets (not confirmed yet: the HP-era Cloud II Wireless dongle 03f0:018b, Cloud Flight 2 Wireless, Cloud Stinger Core Wireless on its PC, PlayStation and DTS dongles 0951:170b, 03f0:0a93, 03f0:0a8e); Pulsefire Haste 2 Wireless, Haste 2 Core and Dart mice</td></tr>
-      <tr><th>Corsair</th><td>Void, Void Wireless v2 (also on its cable), HS80 MAX, HS80 RGB, Virtuoso, Virtuoso SE, XT and MAX headsets; SABRE v3 PRO; Slipstream receivers and the Dark Core RGB Pro, Ironclaw, Harpoon and Katar Pro dongles; M65, M75, Dark Core, Scimitar, Nightsabre, NIGHTSWORD v2, Sabre and other wireless mice on their cable; K65 PLUS (and its dongle), K70 CORE TKL, K100 AIR, K70 PRO MINI and MAKR 75 keyboards on their cable; not confirmed yet: K63 Wireless (on its receiver, in 4 steps)</td></tr>
-      <tr><th>Audeze</th><td>Maxwell, Maxwell 2 (including the Xbox and ANC dongles)</td></tr>
-      <tr><th>Skullcandy</th><td>PLYR, Crusher PLYR 720</td></tr>
-      <tr><th>Astro</th><td>A50 Gen 4, A50 Gen 5; not confirmed yet: A30</td></tr>
-      <tr><th>Jabra</th><td>Link 380 and Link 390 dongles, Evolve3 75, Evolve2 65 Flex</td></tr>
-      <tr><th>Poly (Plantronics)</th><td>Voyager headsets on the BT600 dongle</td></tr>
-      <tr><th>JBL</th><td>Quantum 350, Quantum 810, Quantum 910; not confirmed yet: Quantum 360X</td></tr>
-      <tr><th>EPOS</th><td>headsets on the BTD 800 Bluetooth dongle</td></tr>
-      <tr><th>Lenovo</th><td>Wireless VoIP Headset</td></tr>
-      <tr><th>FIFINE</th><td>HT6</td></tr>
-      <tr><th>MCHOSE</th><td>V9 Turbo+, V9 PRO, V9 Pro 2, X9 headsets; A7 V2 Ultra, A7 V2 Pro, A5 Ultra, K7 Ultra, A7 Ultra, G3 A mice; G75 V2, G87 V2, K87S, K99 V3, K87, K87 V3, G87 V3, G98 Pro keyboards; A5 V3, A7 V3, A7X Ultra, K7 V2, R7 Ultra, V7 Pro, G3 V3, G3 Ultra and A5 V2 Ultra mice, G7 Max mouse on its receiver (41e4:1001); not confirmed yet: G87 V2 on its 1K receiver (3837:201b), R9, V9 Turbo and S9 PRO headsets, G3 V2 and G3 V2 Pro mice (3837:4245, cable 418c)</td></tr>
-      <tr><th>Misiom</th><td>not confirmed yet: Alpha Pro (39a5:3ff1) and Scorpio (3206:7015) headsets on their 2.4G dongles, read through Misiom's own audio driver (installed with O HUB), and the Aries Pro (39a5:3d21) on its dongle</td></tr>
-      <tr><th>VXE, ATK, MADLIONS</th><td>Dragonfly R1 Pro, NordicMouse and other mice on Compx receivers; ATK NearLink and BitMouse receivers, X1 NearLink; ATK 8K Nano and 1K/8K dongles; Pulsar 8K Dongle Gen.2 and CrazyLight mice, Pulsar Xlite V4, X3 and Feinmann (Fusion2), G-Wolves 8K receiver, Endgame Gear XM2we, ATK A9 PRO MAX and Duckbill ELITE, ATK NearLink 8K dongle, A9 Ultimate and F1 NearLink, iRocks M31R, Zebronics receiver, HATOR Quasar 3 PRO Wireless, Pulsar 3 PRO Wireless and Pulsar 3 Wireless, Claw's Nexus Air (receiver 3554:F512)</td></tr>
-      <tr><th>Glorious, LAMZU</th><td>Model O, O-, D, D- Wireless; Model O 2 PRO and D 2 PRO, 1K and 4K/8K, Series One PRO Wireless, Model O PRO and Model D PRO Wireless (not confirmed yet), Model O 2 Wireless on its receiver (093a:822d); not confirmed yet: Model O 2 Wireless on its cable, Model D 2 Wireless, Model O 2 Mini Wireless (receivers 093a:824d / 826d); Maya X, Atlantis OG and Mini, TACHI, INCA, PARO, THORN and other LAMZU mice; WLmouse mice (Beast X Max and others), Attack Shark R5 Ultra</td></tr>
-      <tr><th>Beken/Xenta 2.4G receiver</th><td>Attack Shark (X1, X3 Max, X6, X11, R1, V3 Pro, V6, G3 Pro), IO Nova SE, ARDOR GAMING Fury V2 and other mice on 1d57:fa60, fa61 and fa55; Delux M900 Pro and Inphic IN10 on fa65</td></tr>
-      <tr><th>ASUS</th><td>ROG Delta II (2.4 GHz), Strix Go 2.4 and TUF Gaming H3 Wireless headsets (not confirmed yet: ROG Pelta, Cetra SpeedNova and Cetra Open Wireless); ROG Claymore II, Azoth, Azoth X, Azoth Extreme, Falchion, Falchion RX LP, Strix Scope II 96 and Scope RX TKL Wireless keyboards; ROG Gladius III, Gladius III AimPoint (and EVA-02), Chakram X, Harpe Ace, Harpe II Ace, Keris AimPoint, Keris II, Spatha X, TUF Gaming M4 and Mini, ProArt MD301, MD200 and mice on the ROG OMNI receiver (not confirmed yet: ROG Chakram, ROG Strix Impact II Wireless; keyboards on the ROG OMNI receiver); not confirmed yet: ROG Raikiri II Xbox Wireless controller on its dongle (0b05:1c92)</td></tr>
-      <tr><th>MSI</th><td>VERSA 300 Elite Wireless, VERSA PRO Wireless; not confirmed yet: GM41 Lightweight Wireless (receiver 0db0:0d4c and cable)</td></tr>
-      <tr><th>HUAWEI</th><td>not confirmed yet: CD28-S mouse on its NearLink receiver (12d1:10db)</td></tr>
-      <tr><th>ENDORFY</th><td>not confirmed yet: Viro Wireless headset on its 2.4G receiver (3738:00ee, 0072, 00f0)</td></tr>
-      <tr><th>XP-Pen</th><td>Pen tablets over Bluetooth, such as the Deco mini7W V2 (read the way XP-Pen's own driver reads them)</td></tr>
-      <tr><th>Bloody</th><td>R73 Pro and other Bloody wireless mice</td></tr>
-      <tr><th>Waizowl</th><td>OGM 8K</td></tr>
-      <tr><th>NZXT</th><td>Lift Elite Wireless</td></tr>
-      <tr><th>Cooler Master</th><td>MM712, MM731</td></tr>
-      <tr><th>Cosmic Byte</th><td>not confirmed yet: Aether (248a:5b4a, cable 5b49)</td></tr>
-      <tr><th>VAXEE</th><td>Wireless mice on their dongles</td></tr>
-      <tr><th>G-Wolves</th><td>VUK on its 8K Receiver-N; not confirmed yet: VUK on its cable, Fenrir Pro (33e4:3617, cable 3608), HSK Pro 2.0 (6817, cable 6808), HTXU (5617, cable 5608), HTM Plus (cable 3808) and the shared 8K receiver (3817), HTX Mini (2717, cable 2708)</td></tr>
-      <tr><th>Turtle Beach</th><td>Stealth 500P (dongle 10f5:2280); not confirmed yet: Burst II Air (receiver and cable), Pure Air (transmitter 10f5:5012, cable 5010), Stealth 600X Gen 3 (transmitter 10f5:223c) and the other Stealth 600 Gen 3 transmitters (10f5:2232, 2275, 224c, 225a, 2238, 2242)</td></tr>
-      <tr><th>BenQ ZOWIE</th><td>not confirmed yet: DW mice (EC-DW, FK-DW, S-DW, U2-DW, ZA-DW) on the 4K receiver, EC-DW on its cable</td></tr>
-      <tr><th>Ninjutso</th><td>Sora V3; not confirmed yet: Sora V3 on its 2.4G receiver (093a:eb02), TEN / TEN AIR receiver (093a:eb01)</td></tr>
-      <tr><th>CROCIRIS</th><td>X7</td></tr>
-      <tr><th>DARKRIM</th><td>SHADOW</td></tr>
-      <tr><th>Delux</th><td>M800 Pro</td></tr>
-      <tr><th>NuPhy</th><td>WH80 on its cable; not confirmed yet: the WH80 dongle, Node 75 and Node 100 on their cables, and Node series keyboards on the U1 dongle. The Air75 V3 gives no battery level over the U1 dongle (19f5:2620)</td></tr>
-      <tr><th>AJAZZ</th><td>AJ200 and AJ200P (NL AI) mice, AJ179 V2 (2.4G receiver); not confirmed yet: AJ179 V2 on its cable (248a:5c2e, 5d2e, 5e2e), AJ159 NL, AJ159 NL P and AJ179 NL P (NearLink dongle and cable)</td></tr>
-      <tr><th>HECATE</th><td>G5 Max headset (receiver and cable); not confirmed yet: the dock edition (base and cable), the G5 MAX v2, the G3 Max (dock base, receiver and cable), and the G3M PRO mouse on its receiver (35bb:d3fb)</td></tr>
-      <tr><th>ATK headsets</th><td>N9 PRO, N9 Ultra (first generation)</td></tr>
-      <tr><th>ATK keyboards</th><td>not confirmed yet: YOGO 75 PRO on its 2.4G dongle (373b:11ff), A87 Ultra, A98 Ultra and RS8 Neo on their 8K receivers (373b:1242, 1244, 1255)</td></tr>
-      <tr><th>BEITONG</th><td>not confirmed yet: BTP-KP70A on its XInput dongle (20bc:5130)</td></tr>
-      <tr><th>GameSir</th><td>not confirmed yet: Nova 2 Lite and Nova 2 (receiver 3537:1098), Super Nova (receiver 3537:103e), Cyclone 2, G7 Pro 8K, G7 Pro on its 2.4G dongle (3537:6701). The Nova Lite on its receiver 3537:1040 can't be read yet</td></tr>
-      <tr><th>Redragon</th><td>M690 PRO (receiver), M901P-KS, M602-KS (receiver); M913 and other mice on Compx receivers; not confirmed yet: King Pro 4K (M916-PRO-4K, 3554:f54c / f54f), with the level worked out from the voltage as Redragon's software does</td></tr>
-      <tr><th>Scyrox</th><td>not confirmed yet: Turbo 8K and other mice on S-center receivers (3554:f517 / f5f4 / f5f7), with the level worked out from the voltage as Scyrox's S-center does</td></tr>
-      <tr><th>Darmoshark</th><td>M3, N5 and other Darmoshark mice and receivers; not confirmed yet: M5 Pro on its MOJI 8K receiver (1915:0725)</td></tr>
-      <tr><th>AULA, EWEADN, AJAZZ</th><td>Keyboards on their SONiX 2.4G receivers, AULA F108 Pro dongle, AJAZZ AF82 and AULA S75 Pro (2.4G dongle); not confirmed yet: AJAZZ AK820 MAX, AULA F87 Pro V2C, AULA MINI60 HE (cable), the AULA A700 headset (38a6:0001), AULA keyboards on BY Tech's 8K Wireless Receiver (372e:106c, such as the HERO 68 XS), Weikav NUT75, NUT65 V2 and MOX65 (2.4G receiver 0c45:fef9) and EWEADN DK87, DK68, DK75 and T75 (2.4G receiver 056d:c077)</td></tr>
-      <tr><th>Lofree</th><td>Flow Lite84</td></tr>
-      <tr><th>GANSS</th><td>GS3075T (2.4G); not confirmed yet: GS3104T-PRO (2.4G dongle)</td></tr>
-      <tr><th>Alienware</th><td>Pro Wireless Gaming Keyboard</td></tr>
-      <tr><th>Red Square</th><td>Alumix TKL</td></tr>
-      <tr><th>PMO</th><td>not confirmed yet: Aurora 80, PMO P75, WAVE 75 and PMO 80 on PMO's 2.4G receiver (36b0:3002)</td></tr>
-      <tr><th>Dark Project</th><td>not confirmed yet: ONIONITE 87 on its 2.4G receiver (342d:e411)</td></tr>
-      <tr><th>FGG MADLIONS</th><td>MAD G on its MAG 1K dongle (373b:100f); not confirmed yet: the 373b:1010 dongle</td></tr>
-      <tr><th>SMX (Silver Monkey X)</th><td>not confirmed yet: Bonobo V2 RGB mouse on its 2.4G receiver (248a:8373) and on its cable (248a:fb01)</td></tr>
-      <tr><th>RAWM</th><td>not confirmed yet: RAWM mice (SA-MH01, SA-SH01, ES21 and others) on the RAWM Receiver (1915:232a)</td></tr>
-      <tr><th>Genesis</th><td>not confirmed yet: Zircon 660 Pro on its 2.4G dongle (331a:502e)</td></tr>
-      <tr><th>LunaFury</th><td>not confirmed yet: TYPE33 on its 8K receiver (373e:0084)</td></tr>
-      <tr><th>MelGeek</th><td>keyboards on the MG-Dongle (0416:e324)</td></tr>
-      <tr><th>Maono</th><td>not confirmed yet: PD100W mic through its Wireless Mic RX receiver (352f:0414)</td></tr>
-      <tr><th>Yealink</th><td>not confirmed yet: a headset on the BT51 Bluetooth dongle (6993:b204)</td></tr>
-      <tr><th>Other 2.4G receivers</th><td>not confirmed yet: mice on the USB Receiver 1919:1919</td></tr>
-      <tr><th>CHERRY</th><td>MX 3.0S Wireless, XTRFY K63W Pro and other EVision wireless keyboards; not confirmed yet: XTRFY mice on the 1K receiver (046a:0330), M64 Wireless on its cable (046a:0332)</td></tr>
-      <tr><th>Fantech, YXT</th><td>not confirmed yet: KANATA WIRELESS WG9RD (b6a4:40a1, cable 40a0) and other mice YXT's web driver supports (b6a4:4000-4003, 4080, 4081, 4090, 4091, 40a2, 40a3, 40b0, 40b1, 40c0, 40c1), such as the LANGTU M8 LED PRO</td></tr>
-      <tr><th>HS6209 2.4G receivers</th><td>Generic 2.4G mice on 1ea7:0064, 0066, 0067 and 0169, 32c2:0012 (Havit MS65WB), 0018, 0064 and 0066, UGREEN 2b89:0043 and the Trust GXT 929 HELOX (145f:0326), as two open projects read them; there's no charging flag. Not confirmed yet</td></tr>
-      <tr><th>Rapoo</th><td>VT7 and VT9 Pro / VT3 MAX mice (24ae:1413, 1417), VT9 Pro V2, VT7 on its cable (not confirmed yet: VT9 on its receiver 24ae:1414 and its cable, VT0 Air MAX, the first VT9 PRO 4K on its receiver 24ae:1205, MT760PRO on its NearLink receiver 24ae:186a, V700DIY-98 keyboard 24ae:1905, V700-DIY 87 keyboard 24ae:1906, MT-series mouse on receiver 24ae:187b)</td></tr>
-      <tr><th>DAREU</th><td>not confirmed yet: A950 Air mouse (260d:1174, its receiver 1175), keyboards on the 2.4G receivers 260d:0042 and 0037 (EK75, A80, EK87 PRO, A98 and others), mice on the receiver 260d:1131 (A980 PRO, A950 AIR on TG firmware)</td></tr>
-      <tr><th>KRUX</th><td>not confirmed yet: Drox keyboard on its 2.4G dongle (3299:2736)</td></tr>
-      <tr><th>I-CHIP</th><td>not confirmed yet: Icefall PRO G375 (379a:0921)</td></tr>
-      <tr><th>YICHIP 2.4G receiver</th><td>AJAZZ AJ159 APEX, AJ179 PRO, Lingbao M5 Pro, Attack Shark R2 and other mice and keyboards on YICHIP and Rongyuan receivers (also MonsGeek, Epomaker, MSI, Trust and VGN ones)</td></tr>
-      <tr><th>BY Tech</th><td>PIAO 8K, EWEADN S9 and other BY Tech mice</td></tr>
-      <tr><th>Akko, Telink, Wobkey</th><td>Mice on the Akko 8K receiver, and Telink mice and Wobkey keyboards on the same platform, and keyboards on Akko's 2.4G receiver (not confirmed yet)</td></tr>
-      <tr><th>Ardor Gaming</th><td>not confirmed yet: Renegade mouse (2.4G receiver 25a7:fa4a)</td></tr>
-      <tr><th>VGN</th><td>Dragonfly 3 MasterGT, Dragonfly Y2 / F1 V2, F1 V2 Extreme, Falcon3 Extreme and other VGN mice; N75 V2, V108, V87 V2, V98pro V3 keyboard dongles; not confirmed yet: V98Pro V4 (2.4G dongle)</td></tr>
-      <tr><th>Keychron, SKN</th><td>Mice on the Ultra-Link 8K receiver; Nape Pro trackball; Keychron M3 on the Keychron Link (added with Set up); not confirmed yet: Keychron mice on the Keychron Link (3434:d030) and the Wireless Link-KM (362d:d107, d108) without Set up</td></tr>
-      <tr><th>YJX-chip 2.4G receiver</th><td>AJAZZ, XCTECH and other mice on YJX receivers (the same platform as MCHOSE G-series mice)</td></tr>
-      <tr><th>ELECOM</th><td>BlueLED Mouse over Bluetooth</td></tr>
-      <tr><th>Compx 2.4G receiver</th><td>AULA F87 Pro and F99 Pro, Lingbao K98, MCHOSE G75 keyboards; not confirmed yet: HATOR HELLYBERRY HK75WL, BASIKE BA-KEY391 and Royal Kludge keyboards on the receiver 258a:0150, the Zebronics mouse receiver (3554:fc0a)</td></tr>
-      <tr><th>EVGA</th><td>not confirmed yet: X20 mouse on its 2.4G receiver (3842:2402) and on its cable (3842:2420)</td></tr>
-      <tr><th>Fevell</th><td>Z1 (04f3:026f, added with Set up)</td></tr>
-      <tr><th>Finalmouse</th><td>not confirmed yet: UltralightX on its dongle (361d:0100)</td></tr>
-      <tr><th>Fractal Design</th><td>not confirmed yet: Scape headset on its dongle (36bc:0001)</td></tr>
-    </table>
-    <p class="small">Anything else can often be added with the app's guided 30-second scan. If a device doesn't work, the app can fill in a <a href="https://github.com/battery-hub/battery-hub/issues/new?template=device-support.yml">device report</a> for you.</p>
-  </section>
-
-  <section>
-    <h2>Questions</h2>
-    <details>
-      <summary>Windows says "Windows protected your PC". Is it safe?</summary>
-      <p>That warning appears for any app that isn't code-signed, which costs money every year and this project is free. Select <b>More info</b>, then <b>Run anyway</b>. Every release is built automatically by GitHub from the public source code, and each one comes with a SHA-256 checksum so you can check the file is exactly what was built.</p>
-    </details>
-    <details>
-      <summary>Does it need an account or send my data anywhere?</summary>
-      <p>No. Everything runs on your PC. It only goes online to check GitHub for updates. Device reports open in your browser, and nothing is sent unless you submit them yourself.</p>
-    </details>
-    <details>
-      <summary>My device isn't listed.</summary>
-      <p>Open <b>Add device</b>: supported devices are marked, and for others the 30-second scan can often find the battery value. If that doesn't work, send a device report from the app so support can be added.</p>
-    </details>
-    <details>
-      <summary>Does it update itself?</summary>
-      <p>Yes. New versions download in the background and install when you restart the app.</p>
-    </details>
-  </section>
-
-  <footer>
-    Battery Hub is free software under the <a href="https://github.com/battery-hub/battery-hub/blob/main/LICENSE">MIT license</a>. ·
-    <a href="https://github.com/battery-hub/battery-hub/blob/main/CHANGELOG.md">What's new</a> ·
-    <a href="https://github.com/battery-hub/battery-hub/issues">Report a problem</a> ·
-    <a href="coffee.html?from=site-footer">Buy it a coffee</a>
-  </footer>
-</div>
-<script>
-  // Point the button at the newest installer; the link above is the fallback.
-  fetch('https://api.github.com/repos/battery-hub/battery-hub/releases/latest')
-    .then((r) => r.json())
-    .then((rel) => {
-      const a = (rel.assets || []).find((x) => /^Battery-Hub-Installer-.*\.exe$/.test(x.name));
-      if (a) document.getElementById('download').href = a.browser_download_url;
-    })
-    .catch(() => {});
-</script>
+<tr><th>Bluetooth</th><td>Any paired device that reports its battery to Windows; AirPods Max while connected, in steps of 10 %; not confirmed yet: Beats headphones (Studio3, Solo3, BeatsX, Powerbeats3) the same way</td></tr>
+<tr><th>Xbox</th><td>Wireless controllers</td></tr>
+<tr><th>PlayStation</th><td>DualSense, DualSense Edge, DualShock 4 (USB and Bluetooth)</td></tr>
+<tr><th>Sony</th><td>INZONE Buds (USB dongle), INZONE H5, INZONE H9 II, INZONE H9 (first version, over its dongle's serial port, while INZONE Hub is closed; not confirmed yet: the H7); PULSE 3D, Gold and Platinum wireless headsets; also not confirmed yet: INZONE Mouse-A, PULSE Explore earbuds</td></tr>
+<tr><th>Nintendo</th><td>Switch Pro Controller and clones, Joy-Con (Bluetooth); not confirmed yet: Switch pads of HORI and PDP, the Super Nintendo, Nintendo 64 and Mega Drive controllers</td></tr>
+<tr><th>Flydigi</th><td>Vader 4 Pro, Vader 5 Pro, Apex 4, 5 and 6; not confirmed yet: Controller Charging Dock 2 Pro (37d7:6001, the docked controller's level in steps of 20 %); also not confirmed yet: Direwolf 4</td></tr>
+<tr><th>8BitDo</th><td>Ultimate 2 Wireless and Bluetooth, Ultimate 3 (D-input mode). Not the Ultimate 2C: it doesn't report its battery (8BitDo's own software doesn't show it either); not confirmed yet: Ultimate 3C+, Pro 3, Ultimate 3-mode, Retro 87 keyboard</td></tr>
+<tr><th>Valve</th><td>Steam Controller (2015, on its receiver) and Steam Controller (2026)</td></tr>
+<tr><th>Other controllers</th><td>NVIDIA SHIELD controller, Amazon Luna (Bluetooth), SInput pads such as the ProGCC</td></tr>
+<tr><th>Logitech</th><td>Mice and keyboards using HID++ 2.0 (Bolt, Unifying, Lightspeed, including the newest receiver of the PRO X3 SUPERSTRIKE); G PRO, G PRO X 2, G325, G533, G535, G633, G733, G735, G933, G935, G522 LIGHTSPEED (046d:0b18) headsets; not confirmed yet: G321 LIGHTSPEED (046d:0b39) headset, G PRO 2 LIGHTSPEED receiver (046d:c543), older Unifying mice and keyboards that use HID++ 1.0; also not confirmed yet: G PRO X 3 and ASTRO A20 X headsets, the newer G435 dongle (046d:0adf)</td></tr>
+<tr><th>Razer</th><td>90 wireless mice and keyboards (including the Basilisk V4 Pro and HyperSpeed, Naga V3 Pro, Orochi V2 and BlackWidow V4 Low Profile TKL); BlackShark V3, V3 Pro, V3 X HyperSpeed, V2 HyperSpeed, V2 Pro (2020), Kraken V3 Pro, Kraken V4, Kraken V4 Pro (cable), Nari, Barracuda X (2022, 2.4 GHz) and Barracuda X Chroma headsets, Nari Essential, mice on the Mouse Dock Pro; not confirmed yet: Barracuda X (2021, 2.4 GHz), BlackShark V2 Pro (2023, 2.4 GHz dongle 1532:0555), BlackShark V3 for PlayStation (1532:101E); also not confirmed yet: Wolverine V3 Pro, V3 Pro PC, V3 Pro PlayStation, V4 Pro and Raiju V3 Pro Signature controllers; BlackShark V3, V3 Pro and V3 X HyperSpeed for Xbox and PlayStation, BlackShark V2 Pro for Xbox, Barracuda and Barracuda Pro (2.4 GHz), Barracuda V2 X and V2 Pro, Nari Ultimate, Kraken V4 Pro (hub), Kraken Kitty V3 Pro, Hammerhead V3 HyperSpeed; BlackWidow V4 Pro 75% and V4 Low Profile HyperSpeed, Pro Type Ergo and Ultra, Reclusa Mini; Viper V4 and DeathAdder V4 HyperSpeed, DeathAdder V4 Pro Carbon Fiber, Basilisk V3 Pro 35K Xbox edition</td></tr>
+<tr><th>SteelSeries</th><td>Arctis 1, 7, 7+, 9, Nova 3P, Nova 5, Nova 7, Nova Pro Wireless, Nova Pro Omni, Nova Elite headsets, Arctis GameBuds; Aerox, Aerox 3 Wireless Gen 2, Prime, Rival 3 Wireless, Rival 650 Wireless and Rival Pro mice; Apex Pro TKL Wireless and Apex Pro Mini Wireless keyboards; not confirmed yet: Apex Pro TKL Wireless (2023) (1038:1630, cable 1632); also not confirmed yet: Arctis Nova 4, Arctis Pro Wireless, newer Nova Pro Omni, Nova Elite, Nova 7 and GameBuds dongles, Sensei Pro</td></tr>
+<tr><th>HyperX</th><td>Cloud Alpha Wireless, Cloud Alpha 2 Wireless, Cloud Core Wireless, Cloud Flight (also for PlayStation), Cloud Flight S, Cloud II Wireless, Cloud II Core Wireless, Cloud III Wireless, Cloud III S Wireless, Cloud Stinger 2 Wireless headsets (not confirmed yet: the HP-era Cloud II Wireless dongle 03f0:018b, Cloud Flight 2 Wireless, Cloud Stinger Core Wireless on its PC, PlayStation and DTS dongles 0951:170b, 03f0:0a93, 03f0:0a8e); Pulsefire Haste 2 Wireless, Haste 2 Core and Dart mice; also not confirmed yet: Cloud Stinger 3 Wireless, Cloud MIX 2, the HP-era Cloud Stinger Core Wireless, Pulsefire Haste Wireless, Haste 2 Mini, Haste 2 S, Saga Pro and the HP-era Dart, mice on the Instant Pair receiver</td></tr>
+<tr><th>Corsair</th><td>Void, Void Wireless v2 (also on its cable), HS80 MAX, HS80 RGB, Virtuoso, Virtuoso SE, XT and MAX headsets; SABRE v3 PRO; Slipstream receivers and the Dark Core RGB Pro, Ironclaw, Harpoon and Katar Pro dongles; M65, M75, Dark Core, Scimitar, Nightsabre, NIGHTSWORD v2, Sabre and other wireless mice on their cable; K65 PLUS (and its dongle), K70 CORE TKL, K100 AIR, K70 PRO MINI and MAKR 75 keyboards on their cable; not confirmed yet: K63 Wireless (on its receiver, in 4 steps); also not confirmed yet: HS80 v2 MAX (receiver), K57 RGB Wireless, SABRE v2 PRO, the Slipstream v2 receiver, more Virtuoso dongles</td></tr>
+<tr><th>Audeze</th><td>Maxwell, Maxwell 2 (including the Xbox and ANC dongles); not confirmed yet: Maxwell on its cable</td></tr>
+<tr><th>Skullcandy</th><td>PLYR, Crusher PLYR 720; not confirmed yet: Crusher PLYR 720X (34f0:5320), SLYR Pro Wireless for Xbox and PlayStation (3221, 3223), PLYR dongle 3311</td></tr>
+<tr><th>ELECOM</th><td>BlueLED Mouse over Bluetooth (056e:00e5, listed as "Broadcom Bluetooth Wireless Mouse")</td></tr>
+<tr><th>Astro</th><td>A50 Gen 4, A50 Gen 5; not confirmed yet: A30; also not confirmed yet: A50 Gen 3, A50 X</td></tr>
+<tr><th>Jabra</th><td>Link 380 and Link 390 dongles, Evolve3 75, Evolve2 65 Flex; not confirmed yet: Link 370 dongle, Evolve 65 and 75 (USB), Engage 45 SE, 65 and 75 (base)</td></tr>
+<tr><th>Poly (Plantronics)</th><td>Voyager headsets on the BT600 dongle; not confirmed yet: Voyager headsets on the BT700 dongle</td></tr>
+<tr><th>JBL</th><td>Quantum 350, Quantum 810, Quantum 910; not confirmed yet: Quantum 360X; also not confirmed yet: Quantum 360, 520, 520X, 610, 650, 650X, 800, 850, 910P, 950 and 950X</td></tr>
+<tr><th>EPOS</th><td>headsets on the BTD 800 Bluetooth dongle; not confirmed yet: H3PRO Hybrid</td></tr>
+<tr><th>Lenovo</th><td>Wireless VoIP Headset; not confirmed yet: Legion M410 mouse, Legion Go controllers</td></tr>
+<tr><th>FIFINE</th><td>HT6</td></tr>
+<tr><th>MCHOSE</th><td>V9 Turbo+, V9 PRO, V9 Pro 2, X9 headsets; A7 V2 Ultra, A7 V2 Pro, A5 Ultra, K7 Ultra, A7 Ultra, G3 A mice; G75 V2, G87 V2, K87S, K99 V3, K87, K87 V3, G87 V3, G98 Pro keyboards; A5 V3, A7 V3, A7X Ultra, K7 V2, R7 Ultra, V7 Pro, G3 V3, G3 Ultra and A5 V2 Ultra mice, G7 Max mouse on its receiver (41e4:1001); not confirmed yet: G87 V2 on its 1K receiver (3837:201b), R9, V9 Turbo and S9 PRO headsets, G3 V2 and G3 V2 Pro mice (3837:4245, cable 418c); also not confirmed yet: G3 (first version); A7 V2 Pro+, A7 V2 Ultra+, L7 Pro+, L7 Ultra+, AX5 V2, A7e, K7 V2 Ultra, K5 V2 and other mice on their cable</td></tr>
+<tr><th>Misiom</th><td>not confirmed yet: Alpha Pro (39a5:3ff1) and Scorpio (3206:7015) headsets on their 2.4G dongles, read through Misiom's own audio driver (installed with O HUB), and the Aries Pro (39a5:3d21) on its dongle; also not confirmed yet: Aries Ultra, Aries Ultra Base and Scorpio Base dongles</td></tr>
+<tr><th>VXE, ATK, MADLIONS</th><td>Dragonfly R1 Pro, NordicMouse and other mice on Compx receivers; ATK NearLink and BitMouse receivers, X1 NearLink; ATK 8K Nano and 1K/8K dongles; Pulsar 8K Dongle Gen.2 and CrazyLight mice, Pulsar Xlite V4, X3 and Feinmann (Fusion2), G-Wolves 8K receiver, Endgame Gear XM2we, ATK A9 PRO MAX and Duckbill ELITE, ATK NearLink 8K dongle, A9 Ultimate and F1 NearLink, iRocks M31R, Zebronics receiver, HATOR Quasar 3 PRO Wireless, Pulsar 3 PRO Wireless and Pulsar 3 Wireless, Claw's Nexus Air (receiver 3554:F512); not confirmed yet: ATK X1, U2 Pro and A9 Pro (Holtek) on their cable; more Pulsar mice and their cables, Pulsar eS Xlite and eS X2, ZywOo The Chosen X; HATOR mice on Rongyuan receivers</td></tr>
+<tr><th>Glorious, LAMZU</th><td>Model O, O-, D, D- Wireless; Model O 2 PRO and D 2 PRO, 1K and 4K/8K, Series One PRO Wireless, Model O PRO and Model D PRO Wireless (not confirmed yet), Model O 2 Wireless on its receiver (093a:822d); not confirmed yet: Model O 2 Wireless on its cable, Model D 2 Wireless, Model O 2 Mini Wireless (receivers 093a:824d / 826d); Maya X, Atlantis OG and Mini, TACHI, INCA, PARO, THORN and other LAMZU mice; WLmouse mice (Beast X Max and others), Attack Shark R5 Ultra</td></tr>
+<tr><th>Beken/Xenta 2.4G receiver</th><td>Attack Shark (X1, X3 Max, X6, X11, R1, V3 Pro, V6, G3 Pro), IO Nova SE, ARDOR GAMING Fury V2 and other mice on 1d57:fa60, fa61 and fa55; Delux M900 Pro and Inphic IN10 on fa65; not confirmed yet: Attack Shark mice on their cable; X3 Air and R1 PRO (1a86:fa60, another chip); R6, R8 and M5 Ultra (373e)</td></tr>
+<tr><th>ASUS</th><td>ROG Delta II (2.4 GHz), Strix Go 2.4 and TUF Gaming H3 Wireless headsets (not confirmed yet: ROG Pelta, Cetra SpeedNova and Cetra Open Wireless); ROG Claymore II, Azoth, Azoth X, Azoth Extreme, Falchion, Falchion RX LP, Strix Scope II 96 and Scope RX TKL Wireless keyboards; ROG Gladius III, Gladius III AimPoint (and EVA-02), Chakram X, Harpe Ace, Harpe II Ace, Keris AimPoint, Keris II, Spatha X, TUF Gaming M4 and Mini, ProArt MD301, MD200 and mice on the ROG OMNI receiver (not confirmed yet: ROG Chakram, ROG Strix Impact II Wireless; keyboards on the ROG OMNI receiver and on the SPEEDNOVA receiver, 0b05:1ad0); not confirmed yet: ROG Raikiri II Xbox Wireless controller on its dongle (0b05:1c92); also not confirmed yet: ROG Delta II X, Pelta v2; Keris Wireless, Pugio II, Gladius II Wireless, Gladius IV Ace and Ace Max, Harpe II Ace Mini and PBZ, Spatha X 65K, Chakram II, Strix Carry; Falchion Ace HE and TKL HE, Azoth II, TX75 Analog, ProArt KD300; Raikiri II on its cable</td></tr>
+<tr><th>MSI</th><td>VERSA 300 Elite Wireless, VERSA PRO Wireless; not confirmed yet: GM41 Lightweight Wireless (receiver 0db0:0d4c and cable); also not confirmed yet: Clutch GM31 Lightweight Wireless, FORGE GK600 TKL Wireless, STRIKE PRO Wireless</td></tr>
+<tr><th>HUAWEI</th><td>not confirmed yet: CD28-S mouse on its NearLink receiver (12d1:10db)</td></tr>
+<tr><th>ENDORFY</th><td>not confirmed yet: Viro Wireless headset on its 2.4G receiver (3738:00ee, 0072, 00f0)</td></tr>
+<tr><th>XP-Pen</th><td>Pen tablets over Bluetooth, such as the Deco mini7W V2 (read the way XP-Pen's own driver reads them)</td></tr>
+<tr><th>Bloody</th><td>R73 Pro and other Bloody wireless mice</td></tr>
+<tr><th>Waizowl</th><td>OGM 8K; not confirmed yet: TRIAINA 8K</td></tr>
+<tr><th>NZXT</th><td>Lift Elite Wireless</td></tr>
+<tr><th>Cooler Master</th><td>MM712, MM731</td></tr>
+<tr><th>Cosmic Byte</th><td>not confirmed yet: Aether (248a:5b4a, cable 5b49)</td></tr>
+<tr><th>VAXEE</th><td>Wireless mice on their dongles; not confirmed yet: 8K receivers, the mice on their cable</td></tr>
+<tr><th>G-Wolves</th><td>VUK on its 8K Receiver-N; not confirmed yet: VUK on its cable, Fenrir Pro (33e4:3617, cable 3608), HSK Pro 2.0 (6817, cable 6808), HTXU (5617, cable 5608), HTM Plus (cable 3808) and the shared 8K receiver (3817), HTX Mini (2717, cable 2708); also not confirmed yet: HT-S, HT-S2, HTS Ultra, HTS Plus, HTR, HTX, HSK Lite, HSK Pro, HSK Plus and their ACE and Pro versions, Fenrir and Fenrir Max</td></tr>
+<tr><th>Turtle Beach</th><td>Stealth 500P (dongle 10f5:2280); not confirmed yet: Burst II Air (receiver and cable), Pure Air (transmitter 10f5:5012, cable 5010), Stealth 600X Gen 3 (transmitter 10f5:223c) and the other Stealth 600 Gen 3 transmitters (10f5:2232, 2275, 224c, 225a, 2238, 2242); also not confirmed yet: Stealth 700 Gen 3, Stealth Pro II, Atlas Air, Kone XP Air</td></tr>
+<tr><th>BenQ ZOWIE</th><td>not confirmed yet: DW mice (EC-DW, FK-DW, S-DW, U2-DW, ZA-DW) on the 4K receiver, EC-DW on its cable; also not confirmed yet: EC-CW, U2 on its standard receiver</td></tr>
+<tr><th>Ninjutso</th><td>Sora V3; not confirmed yet: Sora V3 on its 2.4G receiver (093a:eb02), TEN / TEN AIR receiver (093a:eb01); also not confirmed yet: Sora V2, TEN and Sora V3 on their cable</td></tr>
+<tr><th>CROCIRIS</th><td>X7</td></tr>
+<tr><th>DARKRIM</th><td>SHADOW</td></tr>
+<tr><th>Delux</th><td>M800 Pro</td></tr>
+<tr><th>NuPhy</th><td>WH80 on its cable; not confirmed yet: the WH80 dongle, Node 75 and Node 100 on their cables, and Node series keyboards on the U1 dongle. The Air75 V3 gives no battery level over the U1 dongle (19f5:2620)</td></tr>
+<tr><th>AJAZZ</th><td>AJ200 and AJ200P (NL AI) mice, AJ179 V2 (2.4G receiver); not confirmed yet: AJ179 V2 on its cable (248a:5c2e, 5d2e, 5e2e), AJ159 NL, AJ159 NL P and AJ179 NL P (NearLink dongle and cable); also not confirmed yet: mice on SONiX receivers (0c45:fef8, cables fb00 and fb01)</td></tr>
+<tr><th>HECATE</th><td>G5 Max headset (receiver and cable); not confirmed yet: the dock edition (base and cable), the G5 MAX v2, the G3 Max (dock base, receiver and cable), and the G3M PRO mouse on its receiver (35bb:d3fb); also not confirmed yet: G2 MAX, G4 MAX headsets, GX03 Ultra and GX05 Master earbuds, G5M PRO Dual 8K mouse</td></tr>
+<tr><th>ATK headsets</th><td>N9 PRO, N9 Ultra (first generation); not confirmed yet: Neptune N9 V2</td></tr>
+<tr><th>ATK keyboards</th><td>not confirmed yet: YOGO 75 PRO on its 2.4G dongle (373b:11ff), A87 Ultra, A98 Ultra and RS8 Neo on their 8K receivers (373b:1242, 1244, 1255); also not confirmed yet: YOGO 75, V75X Ultra, A87 PRO, A98 and A98 Pro (dongle and cable)</td></tr>
+<tr><th>BEITONG</th><td>not confirmed yet: BTP-KP70A on its XInput dongle (20bc:5130); also not confirmed yet: Zeus 2, T9, KP20A, KP40, Pangu and other KP and C pads</td></tr>
+<tr><th>GamePower</th><td>not confirmed yet: ULTIMA headset on its 2.4G dongle (0600:036c)</td></tr>
+<tr><th>GameSir</th><td>not confirmed yet: Nova 2 Lite and Nova 2 (receiver 3537:1098), Super Nova (receiver 3537:103e), Cyclone 2, G7 Pro 8K, G7 Pro on its 2.4G dongle (3537:6701). The Nova Lite on its receiver 3537:1040 can't be read yet; also not confirmed yet: Nova Vision, T3XS, Cyclone 3, Nova 3 S, K2 8K, Tarantula Pro</td></tr>
+<tr><th>Redragon</th><td>M690 PRO (receiver), M901P-KS, M602-KS (receiver); M913 and other mice on Compx receivers; not confirmed yet: King Pro 4K (M916-PRO-4K, 3554:f54c / f54f), with the level worked out from the voltage as Redragon's software does</td></tr>
+<tr><th>Scyrox</th><td>not confirmed yet: Turbo 8K and other mice on S-center receivers (3554:f517 / f5f4 / f5f7), with the level worked out from the voltage as Scyrox's S-center does; also not confirmed yet: V6s, V8s, V10, V12L, V12M and LX (receiver and cable)</td></tr>
+<tr><th>Darmoshark</th><td>M3, N5 and other Darmoshark mice and receivers; not confirmed yet: M5 Pro on its MOJI 8K receiver (1915:0725); also not confirmed yet: the 8K receivers and the mice on their cable</td></tr>
+<tr><th>AULA, EWEADN, AJAZZ</th><td>Keyboards on their SONiX 2.4G receivers, AULA F108 Pro dongle, AJAZZ AF82 and AULA S75 Pro (2.4G dongle), AJAZZ AK820 Pro running the Jackrabbit QMK firmware (2.4G dongle 0c45:fdfd); not confirmed yet: AJAZZ AK820 MAX, AULA F87 Pro V2C, AULA MINI60 HE (cable), the AULA A700 headset (38a6:0001), AULA keyboards on BY Tech's 8K Wireless Receiver (372e:106c, such as the HERO 68 XS), Weikav NUT75, NUT65 V2 and MOX65 (2.4G receiver 0c45:fef9) and EWEADN DK87, DK68, DK75 and T75 (2.4G receiver 056d:c077); also not confirmed yet: AJAZZ AK820, AK820 Pro, AK820 MAX, AK980, AK680 MAX, SK98 and AULA keyboards on their cable; AULA Era75, AULA F68 on its cable, AULA mice on the AULA Receiver, V3 Ultra B, SC580SE and SC900 Pro mice, A9 headset; Epomaker and GANSS keyboards on the SONiX receiver 0c45:fefa</td></tr>
+<tr><th>Shinetek 2.4G receiver</th><td>not confirmed yet: AJAZZ AK820 Max Plus, Attack Shark X98, LANGTU T75 and T98 and other keyboards on 1a2c:8fff; AJAZZ AK820, AK820 MAX and AK108 V2 and the Attack Shark X98 on their cable</td></tr>
+<tr><th>Lofree</th><td>Flow Lite84; not confirmed yet: Hyzen</td></tr>
+<tr><th>GANSS</th><td>GS3075T (2.4G); not confirmed yet: GS3104T-PRO (2.4G dongle)</td></tr>
+<tr><th>Alienware</th><td>Pro Wireless Gaming Keyboard; not confirmed yet: AW610M, AW620M and AW720M mice, AW920H and Pro Wireless headsets</td></tr>
+<tr><th>Red Square</th><td>Alumix TKL</td></tr>
+<tr><th>PMO</th><td>not confirmed yet: Aurora 80, PMO P75, WAVE 75 and PMO 80 on PMO's 2.4G receiver (36b0:3002); also not confirmed yet: the same keyboards on their cable; WOB Rainy75 V2 (36b0:3071, cable 3075)</td></tr>
+<tr><th>Dark Project</th><td>not confirmed yet: ONIONITE 87 on its 2.4G receiver (342d:e411); also not confirmed yet: HS5 V2 headset</td></tr>
+<tr><th>FGG MADLIONS</th><td>MAD G on its MAG 1K dongle (373b:100f); not confirmed yet: the 373b:1010 dongle; also not confirmed yet: MAD G and MAD G Pro on their cable</td></tr>
+<tr><th>SMX (Silver Monkey X)</th><td>not confirmed yet: Bonobo V2 RGB mouse on its 2.4G receiver (248a:8373) and on its cable (248a:fb01)</td></tr>
+<tr><th>Pwnage</th><td>not confirmed yet: StormBreaker V2, StormBreaker V3, StormBreaker Max CF, Trinity CF, Vanta and Symm 3 mice, on their dongle and cable (3662:2001 to 200b, 2011, 2012)</td></tr>
+<tr><th>Incott</th><td>not confirmed yet: mice on Incott's 8K receiver (093a:522c), such as the G23 V2 Pro and 029 Pro</td></tr>
+<tr><th>RAWM</th><td>not confirmed yet: RAWM mice (SA-MH01, SA-SH01, ES21 and others) on the RAWM Receiver (1915:232a); also not confirmed yet: more RAWM receivers and cables</td></tr>
+<tr><th>Genesis</th><td>not confirmed yet: Zircon 660 Pro on its 2.4G dongle (331a:502e)</td></tr>
+<tr><th>LunaFury</th><td>not confirmed yet: TYPE33 on its 8K receiver (373e:0084)</td></tr>
+<tr><th>Lunacy</th><td>not confirmed yet: Another One mouse on its 2.4G dongle (093a:522c)</td></tr>
+<tr><th>MelGeek</th><td>keyboards on the MG-Dongle (0416:e324)</td></tr>
+<tr><th>Maono</th><td>not confirmed yet: PD100W mic through its Wireless Mic RX receiver (352f:0414); also not confirmed yet: PD200W, DGM20W</td></tr>
+<tr><th>Yealink</th><td>not confirmed yet: a headset on the BT51 Bluetooth dongle (6993:b204)</td></tr>
+<tr><th>Other 2.4G receivers</th><td>not confirmed yet: mice on the USB Receiver 1919:1919</td></tr>
+<tr><th>CHERRY</th><td>MX 3.0S Wireless, XTRFY K63W Pro and other EVision wireless keyboards; not confirmed yet: XTRFY mice on the 1K receiver (046a:0330), M64 Wireless on its cable (046a:0332)</td></tr>
+<tr><th>Fantech, YXT</th><td>not confirmed yet: KANATA WIRELESS WG9RD (b6a4:40a1, cable 40a0) and other mice YXT's web driver supports (b6a4:4000-4003, 4080, 4081, 4090, 4091, 40a2, 40a3, 40b0, 40b1, 40c0, 40c1), such as the LANGTU M8 LED PRO</td></tr>
+<tr><th>HS6209 2.4G receivers</th><td>Generic 2.4G mice on 1ea7:0066; not confirmed yet: 1ea7:0064, 0067 and 0169, 32c2:0012 (Havit MS65WB), 0018, 0064 and 0066, UGREEN 2b89:0043 and the Trust GXT 929 HELOX (145f:0326), as two open projects read them. There's no charging flag</td></tr>
+<tr><th>Rapoo</th><td>VT7 and VT9 Pro / VT3 MAX mice (24ae:1413, 1417), VT9 Pro V2, VT7 on its cable (not confirmed yet: VT9 on its receiver 24ae:1414 and its cable, VT0 Air MAX, the first VT9 PRO 4K on its receiver 24ae:1205, MT760PRO on its NearLink receiver 24ae:186a, V700DIY-98 keyboard 24ae:1905, V700-DIY 87 keyboard 24ae:1906, MT-series mouse on receiver 24ae:187b); also not confirmed yet: about 70 more VT mice (receiver and cable), VT1 SE, VT7 SE, VT2 ULTRA V2, M510 Silent</td></tr>
+<tr><th>DAREU</th><td>not confirmed yet: A950 Air mouse (260d:1174, its receiver 1175), keyboards on the 2.4G receivers 260d:0042 and 0037 (EK75, A80, EK87 PRO, A98 and others), mice on the receiver 260d:1131 (A980 PRO, A950 AIR on TG firmware); also not confirmed yet: FLEX 87 and other TG keyboards on their cable</td></tr>
+<tr><th>KRUX</th><td>not confirmed yet: Drox keyboard on its 2.4G dongle (3299:2736)</td></tr>
+<tr><th>I-CHIP</th><td>not confirmed yet: Icefall PRO G375 (379a:0921)</td></tr>
+<tr><th>YICHIP 2.4G receiver</th><td>AJAZZ AJ159 APEX, AJ179 PRO, Lingbao M5 Pro, Attack Shark R2 and other mice and keyboards on YICHIP and Rongyuan receivers (also MonsGeek, Epomaker, MSI, Trust and VGN ones)</td></tr>
+<tr><th>BY Tech</th><td>PIAO 8K, EWEADN S9 and other BY Tech mice</td></tr>
+<tr><th>Akko, Telink, Wobkey</th><td>Mice on the Akko 8K receiver, and Telink mice and Wobkey keyboards on the same platform, and Akko and ROYALAXE keyboards on Akko's 2.4G receiver (25a7:2420, not confirmed yet); not confirmed yet: Verge S9 Ultra headset, Havit MS966WB mouse (320f:2261)</td></tr>
+<tr><th>Ardor Gaming</th><td>not confirmed yet: Renegade mouse (2.4G receiver 25a7:fa4a)</td></tr>
+<tr><th>VGN</th><td>Dragonfly 3 MasterGT, Dragonfly Y2 / F1 V2, F1 V2 Extreme, Falcon3 Extreme and other VGN mice; N75 V2, V108, V87 V2, V98pro V3 keyboard dongles; not confirmed yet: V98Pro V4 (2.4G dongle); also not confirmed yet: V87Pro V2 and V108Pro, Dragonfly F1 V2 SE+, F1 V2 Pro+, 3 Plus and M3 SE+, more Dragonfly mice on their cable, Siren V2 headset</td></tr>
+<tr><th>Keychron, SKN</th><td>Mice on the Ultra-Link 8K receiver; Nape Pro trackball; Keychron M3 on the Keychron Link (added with Set up); not confirmed yet: Keychron mice on the Keychron Link (3434:d030) and the Wireless Link-KM (362d:d107, d108) without Set up; also not confirmed yet: the 4K and 8K mice (receiver and cable), the 1K mice on their cable, G3 Air, LM7 Air, Lemokey G1 and LM7 Air; more Keychron 8K mice (G3, G5, G3 HE to G13 HE, M3 V2, M5 SE, M6 SE, M7, M8, LM7), Lemokey G2, G4 and LM7 Ultra, SKN YingLongL and ZHUQUE, JamesDonkey RSR7 Ultra+</td></tr>
+<tr><th>YJX-chip 2.4G receiver</th><td>AJAZZ, XCTECH and other mice on YJX receivers (the same platform as MCHOSE G-series mice)</td></tr>
+<tr><th>Compx 2.4G receiver</th><td>AULA F87 Pro and F99 Pro, Lingbao K98, MCHOSE G75 keyboards; not confirmed yet: HATOR HELLYBERRY HK75WL, BASIKE BA-KEY391 and Royal Kludge keyboards on the receiver 258a:0150, the Zebronics mouse receiver (3554:fc0a); also not confirmed yet: Royal Kludge keyboards on the receivers 258a:0233 and 258a:01bb</td></tr>
+<tr><th>EVGA</th><td>not confirmed yet: X20 mouse on its 2.4G receiver (3842:2402) and on its cable (3842:2420)</td></tr>
+<tr><th>Fevell</th><td>Z1 (04f3:026f, added with Set up)</td></tr>
+<tr><th>Finalmouse</th><td>not confirmed yet: UltralightX on its dongle (361d:0100); also not confirmed yet: Starlight X (dongle and cable)</td></tr>
+<tr><th>Fractal Design</th><td>not confirmed yet: Scape headset on its dongle (36bc:0001)</td></tr>
+<tr><th>FURYCUBE</th><td>not confirmed yet: G11 mouse, and others on the same 2.4G receiver (b832:0011)</td></tr>
+<tr><th>Gigabyte</th><td>not confirmed yet: AORUS M10 mouse</td></tr>
+<tr><th>ROCCAT</th><td>not confirmed yet: Kone Pro Air, Kone XP Air mice, Syn Max Air headset</td></tr>
+<tr><th>HATOR</th><td>not confirmed yet: Hypergang 3 EVO, Hyperpunk 3 EVO and Phoenix 3 headsets</td></tr>
+<tr><th>iKF</th><td>not confirmed yet: V11 Pro, V11 Turbo, Yingci Pro headsets</td></tr>
+<tr><th>IQUNIX</th><td>not confirmed yet: Q101 mouse, ITX Pro headset</td></tr>
+<tr><th>Edifier</th><td>not confirmed yet: Halo Space headset</td></tr>
+<tr><th>Royal Kludge</th><td>not confirmed yet: K99, R87 Pro V2, R98 Pro GT, R99, T87 and T98 keyboards on their 19f5 dongles, MG6 Pro mouse</td></tr>
+<tr><th>RODE, Hollyland</th><td>not confirmed yet: Wireless GO II, Wireless Micro; Lark A1, Lark M2 microphones</td></tr>
+<tr><th>BIGBIG WON, MOJHON, LeadJoy</th><td>not confirmed yet: Rainbow 2 Pro; Gale 2; Saber Plus controllers</td></tr>
+<tr><th>Sprime, Hitscan, Xiaomi, Inphic</th><td>not confirmed yet: PM1; Hyperlight; Mi Mouse 4 Pro; Inphic mice on 32c2:0027</td></tr>
+</table>
+</div></details><p class="help">Anything else can often be added with the app’s guided 30-second scan.</p></section>
+<section class="pl2 sq" id="questions"><div class="ph"><h2>Good to know.</h2></div><div class="qa"><div><h3>Windows warns me. Is it safe?</h3><p>Yes. Windows says “Windows protected your PC” about any app that isn’t <span class="nb">code-signed</span>, and signing costs money every year. Select <b>More info</b>, then <b>Run anyway</b>. The source code is public, and every release lists a <span class="nb">SHA-256</span> checksum.</p></div><div><h3>Is my data private?</h3><p>Yes. There is no account, everything runs on your PC, and nothing is collected. It goes online to check GitHub for updates. <a href="privacy.html">Privacy policy</a></p></div><div><h3>My device isn’t listed.</h3><p>Open <b>Add device</b> in the app: its 30-second scan can often find the battery. If not, send a <a href="https://github.com/battery-hub/battery-hub/issues/new?template=device-support.yml">device report</a>.</p></div><div><h3>Does it update itself?</h3><p>Yes. New versions download in the background and install when you restart the app.</p></div></div></section>
+<section class="pl2 sq cof" id="coffee"><div><div class="ph"><h2>Runs on coffee.</h2><p>Battery Hub is free, with no ads and no account. If it saved you from a dead mouse <span class="nb">mid-game</span>, you can buy me a coffee.</p></div><a class="btn cb" href="coffee.html?from=site"><svg width="24" height="24" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9h13v5.500a5.500 5.500 0 0 1-5.500 5.500h-2A5.500 5.500 0 0 1 2 14.500zM15 11h1.500a3 3 0 0 1 0 6H15M6 2.500v3M11 2.500v3"/></svg>Buy me a coffee</a></div><svg class="mug" viewBox="0 0 400 430" role="img" aria-label="A cup shaped like a battery, filling with coffee"><g class="st"><path d="M110 74c-16-18 16-30 0-52"/><path d="M168 74c-16-18 16-30 0-52"/><path d="M226 74c-16-18 16-30 0-52"/></g><path d="M292 188h22a58 58 0 0 1 0 150h-22" fill="none" stroke="#f5f4f1" stroke-width="34"/><rect x="128" y="94" width="80" height="36" rx="12" fill="#c78a62"/><rect x="28" y="116" width="280" height="298" rx="74" fill="#f5f4f1"/><clipPath id="mc"><rect x="62" y="150" width="212" height="230" rx="46"/></clipPath><rect x="62" y="150" width="212" height="230" rx="46" fill="#161618"/><g clip-path="url(#mc)"><g class="in"><path class="wv" fill="#a8683a" d="M40 162q24.500-14 49 0t49 0 49 0 49 0 49 0 49 0 49 0 49 0V420H40Z"/></g></g></svg></section></div></div><section class="t sq end "><div class="et"><h2>It watches,<br>so you don’t.</h2><p>Free and open source. Windows 10 and 11.</p><div class="btns"><a class="btn dl" data-goatcounter-click="download-installer" href="https://github.com/battery-hub/battery-hub/releases/latest">Download for Windows</a><a class="btn b" data-goatcounter-click="download-store" href="https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=website">Microsoft Store</a></div></div><span class="who w ew" data-m="happy" aria-hidden="true"><span class="in"><span class="md happy"><img src="img/b-happy.webp" alt="" width="500" height="740"><span class="vz"><span class="lk"><span class="eye"><img class="lt ey" src="img/e-happy.webp" alt=""></span><img class="lt mo" src="img/m-happy.webp" alt=""></span></span></span></span></span></section></div></main><div class="w"><footer class="foot"><div><p>Or install it with <code class="nb">winget install DORON177.BatteryHub</code></p><p>Only download Battery Hub from this site, <a href="https://github.com/battery-hub/battery-hub">GitHub</a>, winget or the <a href="https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=website">Microsoft Store</a>. Other sites using the name, such as battery-hub.net, are not this project.</p><button class="motion" type="button">Motion on</button></div><nav aria-label="More"><a href="https://github.com/battery-hub/battery-hub/blob/main/CHANGELOG.md">What’s new</a><a href="https://github.com/battery-hub/battery-hub/releases">Older versions</a><a href="https://github.com/battery-hub/battery-hub/issues">Report a problem</a><a href="https://github.com/battery-hub/battery-hub">Source code</a><a href="privacy.html">Privacy</a><a href="https://github.com/battery-hub/battery-hub/blob/main/LICENSE">MIT license</a><a href="coffee.html?from=site-footer">Buy me a coffee</a></nav></footer></div>
+<script src="site.js"></script>
 <!-- Visit counter: GoatCounter, no cookies, no personal data. See privacy.html. -->
 <script data-goatcounter="https://batteryhub.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
 </body>

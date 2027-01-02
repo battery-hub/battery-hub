@@ -19,7 +19,14 @@ const OTHER_DONGLES = new Set([
   '347a:a302', '347a:a305', '379a:1804', '379a:1807', '38a9:0002',
   '374a:a205', '374a:a217', '374a:a220', '374a:a223', '374a:a226', '374a:a229', '374a:a234', '374a:a237', '374a:a251', '374a:a263', '374a:a268', '374a:a311', '374a:a314', '374a:a319', '374a:a322', '374a:a329',
   '391d:1a04', '391d:1a08', '391d:1a0e', '391d:1a13', '391d:1a25', '391d:1a2b', '391d:1a41', '391d:1a4e', '391d:2a05', '391d:2a07', '391d:2a0f',
+  // 3.0, from HATOR's, Akko's and MonsGeek's own lists (type "dongle", ffff:0002) and krisgfx9's; not confirmed:
+  // HATOR Quasar 4 family, Stellar 2, Happyfine L1 and keyboards; Akko / MonsGeek V5; CHERRY MX 8.2; VALKYRIE VK 87
+  // Max V2 (issue #597) and VK 99 Max V2; other brands
+  '379a:3334', '379a:3337', '379a:3346', '379a:3349', '379a:3358', '379a:3611', '379a:3627', '379a:3900', '379a:3903', '379a:1810', '379a:d001',
+  '38ee:0000', '38ee:0002', '38ee:0004', '38ee:0039', '38ee:0052', '046a:012f', '374a:a272', '374a:a281', '374a:a355', '374a:a364',
+  '391d:1a34', '145f:03b5', '145f:03b6', '14a5:c045', '39ab:7001', '39ab:9019',
 ]);
+const KEYBOARD_DONGLES = new Set(['379a:3627', '379a:1810', '38ee:0000', '38ee:0002', '38ee:0004', '046a:012f', '374a:a272', '374a:a281', '374a:a364']);
 const idOf = (d) => `${(d.vendorId || 0).toString(16).padStart(4, '0')}:${(d.productId || 0).toString(16).padStart(4, '0')}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -38,12 +45,15 @@ function parseReply(f, kind) {
   if (f.length < 6 || f[1] === 0xf7 || f.slice(1, 6).every((b) => b === 0)) return null;
   const paired = f[7] === 1 ? 'keyboard' : f[7] === 2 ? 'mouse' : kind;
   const [level, link] = paired === 'keyboard' ? [f[2], f[4]] : [f[3], f[5]];
+  // The MonsGeek M5W's receiver (3151:4011) says 34 34 00 01 01 01 00 with its keyboard connected at 52 % (krisgfx9's
+  // recorded frame): the ready byte repeats the level and nothing is named as paired.
+  if (paired === 'keyboard' && f[7] === 0 && f[1] === f[2] && level >= 1 && level <= 100) return { capacity: level };
   if (link !== 0) return { offline: true };
   if (level < 1 || level > 100) return null;
   return { capacity: level };
 }
 
-const kindOf = (d) => (/keyboard|kb\b/i.test(`${d.product || ''}`) ? 'keyboard' : 'mouse');
+const kindOf = (d) => (KEYBOARD_DONGLES.has(idOf(d)) || /keyboard|kb\b/i.test(`${d.product || ''}`) ? 'keyboard' : 'mouse');
 
 async function readBattery(d) {
   const channel = channelOf(d);
@@ -53,7 +63,7 @@ async function readBattery(d) {
     await session.sendFeatureReport(channel.path, dev, REQUEST);
     await sleep(15);
     const reading = parseReply(await session.getFeatureReport(channel.path, dev, 0, 65), kindOf(d));
-    if (reading && reading.offline) throw new Error('mouse is off');
+    if (reading && reading.offline) throw new Error(`${kindOf(d)} is off`);
     if (reading) return reading;
     await sleep(40);
   }

@@ -7,7 +7,7 @@ const path = require('path');
 
 const WORKER = path.join(__dirname, 'hid-worker.js');
 const WORKER_EXITED = 'hid worker exited';
-const SLOW_DRIVERS = new Set(['compx', 'beken', 'rapoo', 'barracuda-x', 'atk-serial', 'kraken-serial', 'inzone-serial']);
+const SLOW_DRIVERS = new Set(['compx', 'beken', 'audeze', 'rapoo', 'barracuda-x', 'logitech-g435', 'atk-serial', 'kraken-serial', 'inzone-serial']);
 
 let child = null;
 let seq = 0;

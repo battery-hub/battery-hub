@@ -37,18 +37,34 @@ const VENDOR = 0x24ae;
 // 187b (issue #404) isn't in Rapoo's AHUB list, but its collections are those of the listed MT-series Telink
 // receivers (1870-1876, 186c: ff00:000e control, ffef update), and AHUB only listens there for BB B0.
 // It has no ff00:0002, so it is heard on ff00:000e, and nothing is written to it. Not confirmed.
-const LISTEN_ONLY = new Set([0x186a, 0x1205, 0x1905, 0x1906, 0x187b]);
-const PRODUCTS = new Set([0x1413, 0x1414, 0x1417, 0x14a1, 0x14a9, 0x4613, 0x4614, 0x46a1, ...LISTEN_ONLY]);
+// 3.0: the rest of Rapoo's VT mice, receivers and cables, from the list in its AHUB web driver (hid.rapoo.cn, all on
+// ff00:0002 with report 7; the parse is confirmed on the ids above), and the RT mice, whose bytes are the same.
+const ids = (text) => text.trim().split(/\s+/).map((id) => parseInt(id, 16));
+const VT_LIST = ids(`
+  1b17 1b18 1b19 1b12 1b13 1b0c 1b0d 1b14 1b0e 1b0f 1b15 1b10 1b11 14a2 1b0a 1b09 1b04 1b06 1b07 1b03 1b05 1b02
+  1b0b 1b08 1b01 1475 1476 146d 146e 1477 1470 1471 1478 1473 1474 144a 144b 14a5 14a6 14a7 14a8 14aa 14a4 146a
+  1468 145d 1462 1464 145b 1460 1459 146c 1466 1453 1410 1420 1415 1444 1422 1423 1412 1411 1421 1451 1452 1416
+  1418 1b20 1b21 1b24 4b17 4b18 4b19 4b12 4b13 4b0c 4b0d 4b14 4b0e 4b0f 4b15 4b10 4b11 46a2 4b0a 4b09 4b04 4b06
+  4b07 4b03 4b05 4b02 4b0b 4b08 4b01 4675 4676 466d 466e 4677 4670 4671 4678 4673 4674 464a 464b 46a5 46a6 46a7
+  46a8 46aa 46a4 466a 4668 465d 4662 4664 465b 4660 4659 466c 4666 4653 4610 4620 4615 4644 4622 4623 4612 4611
+  4621 4651 4652 4616 4618 4b20 4b21 4617 46a9`);
+// Older VT mice that send BB frames by themselves (krisgfx9 read 185a, 1200, 1233 and 4433): VT9 PRO 1K, VT9 Air,
+// VT3 Pro, VT3 Pro Max, VT1 Pro Max. And the MT550-MT770L office mice and more V700DIY / A83 Air keyboards, which
+// send on ff00:000e. All only listened to.
+const OLD_VT = ids('185a 1200 1215 4415 1244 1233 4433');
+const ON_CONTROL = ids('4506 1874 4504 1872 4507 1876 4500 1870 4503 1871 4520 186c 4c00 1c00 1907 1924 4805 4806 4807 4824');
+const LISTEN_ONLY = new Set([0x186a, 0x1205, 0x1905, 0x1906, 0x187b, ...OLD_VT, ...ON_CONTROL]);
+const PRODUCTS = new Set([0x1413, 0x1414, 0x1417, 0x14a1, 0x14a9, 0x4613, 0x4614, 0x46a1, ...VT_LIST, ...LISTEN_ONLY]);
 const UNLOCK = [0x06, 0xa5, 0xa3].concat(new Array(30).fill(0));
 const TIMEOUT_MS = 4000;
 // The VT3 MAX (1417, issue #285) sends report 7 only every 6-10 s while idle, as
 // Wireless-Device-Battery-Monitor measured on one (rapoo.rs, issue #424 there), so it is heard longer.
-const SLOW_PUSHERS = new Set([0x1417, 0x1414, 0x186a, 0x1205, 0x1905, 0x1906, 0x187b]); // 186a: one frame in three ~10 s scan windows; 1905/1906: ~5 s
+const SLOW_PUSHERS = new Set([0x1417, 0x1414, 0x186a, 0x1205, 0x1905, 0x1906, 0x187b, ...OLD_VT, ...ON_CONTROL]); // 186a: one frame in three ~10 s scan windows; 1905/1906: ~5 s
 const SLOW_TIMEOUT_MS = 10500;
-const RARE_PUSHERS = new Set([0x186a, 0x187b, 0x1205]);
+const RARE_PUSHERS = new Set([0x186a, 0x187b, 0x1205, ...OLD_VT, ...ids('4506 1874 4504 1872 4507 1876 4500 1870 4503 1871 4520 186c 4c00 1c00')]);
 const REPOKE_MS = 1000;
 
-const STATUS_ON_CONTROL = new Set([0x187b]);
+const STATUS_ON_CONTROL = new Set([0x187b, ...ON_CONTROL]);
 const statusChannel = (d) => d.channels.find((c) => c.usagePage === 0xff00 && c.usage === 0x02)
   || (STATUS_ON_CONTROL.has(d.productId) ? d.channels.find((c) => c.usagePage === 0xff00 && c.usage === 0x0e) : undefined);
 // A receiver can list ff00:0002 twice, and the mouse may report on either one (HaloBattery, on a 185a), so

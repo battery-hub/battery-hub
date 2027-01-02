@@ -17,7 +17,10 @@
 const session = require('../session');
 
 const VENDOR = 0x1915;
-const RECEIVER = 0x232a;
+// 3.0: RAWM's 8K receivers (library.min.js device list; 232b and 2346 read on hardware by three projects, #598) and
+// its mice on their own cable (234a and 2334 on hardware), which answer without the channel byte.
+const RECEIVERS = new Set([0x232a, 0x232b, 0x2335, 0x2346, 0x234b]);
+const CABLES = new Set([0x2328, 0x2329, 0x232c, 0x232d, 0x232e, 0x232f, 0x2330, 0x2331, 0x2332, 0x2334, 0x2336, 0x2337, 0x2338, 0x2339, 0x234a]);
 const REPORT_LENGTH = 64;
 const RECEIVER_CHANNEL = 0xff;
 const MOUSE_CHANNEL = 0;
@@ -29,11 +32,15 @@ const OS_PC = 0x03;
 const MAGIC = [0xff, 0xff, 0xff, 0xff];
 const RECEIVER_MS = 1500;
 const ALIVE_MS = 3000;
+// The device sends only while the PC keeps writing, so the hub's keep-alive goes out until the answer is whole
+// (krisgfx9 docs/rawm.md).
+const PING = [0x0e, 0x04, 0x00, 0x00];
+const PING_EVERY_MS = 80;
 
 const channelOf = (d) => d.channels.find((c) => c.usagePage === 0xff00 && c.usage === 0x01);
 
 function matches(d) {
-  return d.vendorId === VENDOR && d.productId === RECEIVER && !!channelOf(d);
+  return d.vendorId === VENDOR && (RECEIVERS.has(d.productId) || CABLES.has(d.productId)) && !!channelOf(d);
 }
 
 function queryFrame(seconds) {
@@ -113,10 +120,15 @@ function readingOf(frame) {
   return { capacity: level, charging: !!chr && Number(chr[1]) === 1 };
 }
 
-async function waitFor(path, dev, reader, ms, pick) {
+async function waitFor(path, dev, reader, ms, channel, pick) {
   const deadline = Date.now() + ms;
+  let nextPing = Date.now() + PING_EVERY_MS;
   while (Date.now() < deadline) {
-    for (const frame of reader.feed(await session.read(path, dev, 100))) {
+    if (Date.now() >= nextPing) {
+      await session.write(path, dev, packet(channel, PING));
+      nextPing = Date.now() + PING_EVERY_MS;
+    }
+    for (const frame of reader.feed(await session.read(path, dev, PING_EVERY_MS))) {
       const result = pick(frame);
       if (result) return result;
     }
@@ -136,7 +148,12 @@ async function readBattery(d, { now = () => Date.now() / 1000 } = {}) {
     }
   }
   await session.write(channel.path, dev, packet(RECEIVER_CHANNEL, queryFrame(now())));
-  const receiver = await waitFor(channel.path, dev, reader, RECEIVER_MS, (f) => {
+  if (CABLES.has(d.productId)) {
+    const wired = await waitFor(channel.path, dev, reader, ALIVE_MS, RECEIVER_CHANNEL, readingOf);
+    if (wired) return wired;
+    throw new Error('mouse is not answering');
+  }
+  const receiver = await waitFor(channel.path, dev, reader, RECEIVER_MS, RECEIVER_CHANNEL, (f) => {
     if (f.channel === MOUSE_CHANNEL) pushed = readingOf(f) || pushed;
     return f.channel === RECEIVER_CHANNEL && f.command === QUERY_RESULT;
   });
@@ -145,10 +162,10 @@ async function readBattery(d, { now = () => Date.now() / 1000 } = {}) {
     throw new Error('receiver is not answering');
   }
   await session.write(channel.path, dev, packet(MOUSE_CHANNEL, queryFrame(now())));
-  const reading = await waitFor(channel.path, dev, reader, ALIVE_MS, (f) => (f.channel === MOUSE_CHANNEL ? readingOf(f) : null));
+  const reading = await waitFor(channel.path, dev, reader, ALIVE_MS, MOUSE_CHANNEL, (f) => (f.channel === MOUSE_CHANNEL ? readingOf(f) : null));
   if (reading) return reading;
   if (pushed) return pushed;
   throw new Error('mouse is off');
 }
 
-module.exports = { id: 'rawm', matches, readBattery, queryFrame, packet, createReader, readingOf };
+module.exports = { id: 'rawm', CABLES, matches, readBattery, queryFrame, packet, createReader, readingOf };

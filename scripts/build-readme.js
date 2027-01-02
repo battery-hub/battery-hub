@@ -1,6 +1,6 @@
 // Builds README.md and its translations, one per app language (README.es.md, .zh, .he, .pt, .ru),
 // with the same header, language buttons and sections, plus the button images in .github/readme.
-// The top banners come from scripts/build-banner.js (npx electron scripts/build-banner.js).
+// The pictures come from scripts/build-readme-art.js (npx electron scripts/build-readme-art.js <3.0 source>).
 // The texts live here: change them here and run `node scripts/build-readme.js`, not in the .md files.
 // The one exception is the Supported devices table, which is kept by hand in README.md (and in
 // docs/index.html) and carried over from there each time this runs.
@@ -12,6 +12,7 @@ const REPO = 'https://github.com/battery-hub/battery-hub';
 const SITE = 'https://battery-hub.github.io/battery-hub/';
 // Coffee links go through the site's coffee page, which counts the click and forwards to Buy Me a Coffee.
 const COFFEE = SITE + 'coffee.html?from=readme';
+const STORE = 'https://apps.microsoft.com/detail/9NNT29WSSV7S?cid=readme';
 
 const LANGS = [
   ['en', 'English', 'README.md'],
@@ -37,7 +38,7 @@ const T = {
   en: {
     tagline: 'Battery levels for all your wireless mice, keyboards, headsets and controllers, in one place on Windows.',
     download: 'Download for Windows',
-    alt: { release: 'Latest release', downloads: 'Downloads', license: 'License', platform: 'Platform: Windows 10/11', coffee: 'Buy me a coffee', shot: 'The Battery Hub dashboard with five devices, their charge rings, history sparklines and time-left estimates' },
+    alt: { release: 'Latest release', downloads: 'Downloads', license: 'License', platform: 'Platform: Windows 10/11', coffee: 'Buy me a coffee', tour: 'The tray panel with every device and its level, and a week of battery history with the time left, drain rate and last charge' },
     intro: 'Battery Hub reads the battery level of your wireless devices straight from their receivers, cables and Bluetooth, shows them on one live dashboard and in the system tray, and warns you before anything runs flat. It\'s free, open source and runs entirely on your PC.',
     h: { features: 'Features', install: 'Installation', start: 'Getting started', devices: 'Supported devices', trouble: 'Troubleshooting', privacy: 'Privacy', contrib: 'Contributing', thanks: 'Acknowledgements', support: 'Support the project', license: 'License' },
     features: [
@@ -47,16 +48,17 @@ const T = {
       ['Low-battery alerts', 'a Windows notification at the level you choose, for all devices or one at a time.'],
       ['Knows when a device is off', 'shows *Asleep or off* instead of an old reading.'],
       ['Setup for unknown devices', 'a 30-second scan finds the battery level of devices that aren\'t recognised automatically.'],
-      ['Six languages', 'English, Español, 简体中文, עברית, Português and Русский.'],
+      ['Seven languages', 'English, Español, 简体中文, 繁體中文, עברית, Português and Русский.'],
       ['Made for Windows 11', 'light and dark themes, a tray flyout, a reduce-motion option and automatic updates.'],
     ],
+    storeText: `Get it from the [Microsoft Store](${STORE}). The Store installs it with no SmartScreen warning and keeps it up to date.`,
     winget: 'Windows Package Manager',
     installer: 'Installer',
     installerText: `Download \`Battery-Hub-Installer-x.y.z.exe\` from the [latest release](${REPO}/releases/latest) and run it. Battery Hub installs for the current user and needs no administrator rights.`,
     smartscreen: 'The installer isn\'t code-signed, so Windows SmartScreen may show **"Windows protected your PC"**. Select **More info → Run anyway**. Signing certificates cost a yearly fee that this free project can\'t cover.',
-    scam: "Battery Hub is only published at [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub), [battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/) and winget (`DORON177.BatteryHub`). Other sites using the name, such as battery-hub.net, are not this project. Don't download from them.",
+    scam: `Battery Hub is only published at [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub), [battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/), the [Microsoft Store](${STORE}) and winget (\`DORON177.BatteryHub\`). Other sites using the name, such as battery-hub.net, are not this project. Don't download from them.`,
     verifyTitle: 'Verifying a download',
-    verify1: `Every release is built and published by [GitHub Actions](.github/workflows/release.yml) from a tagged commit, with no files uploaded by hand, and each one includes a \`SHA256SUMS.txt\`. In the folder you downloaded the installer to, run:`,
+    verify1: `Each release includes a \`SHA256SUMS.txt\`. The 2.x releases are built and published by [GitHub Actions](.github/workflows/release.yml) from a tagged commit; 3.0.0 was built on the developer's PC from the source at the \`v3.0.0\` tag and uploaded from there. In the folder you downloaded the installer to, run:`,
     verify2: 'and compare the hash with the one in that release\'s `SHA256SUMS.txt`. You can also search for the same hash on [VirusTotal](https://www.virustotal.com/gui/home/search) to see scan results for that exact file.',
     addTitle: 'Add a device',
     addText: 'Open **Add device**. Devices Battery Hub recognises are marked **Supported**: just click **Add**. For any other device, click **Set up**:',
@@ -67,7 +69,7 @@ const T = {
       'If the device uses a different scale, enter your real level and Battery Hub converts it from then on.',
     ],
     dashTitle: 'The dashboard',
-    dashText: 'Each card shows the level with a green, yellow or red ring, whether it\'s charging, a history sparkline, the time left and how old the reading is. Click a card for its full history. From the ⋯ menu you can rename a device, change its icon or hide it, and you can drag cards to reorder them. Hidden devices keep their setup, are no longer polled and can be restored at any time.',
+    dashText: 'Each card shows the level with a green, yellow or red ring, whether it\'s charging, the time left and how old the reading is. Click a card for its full history. From the ⋯ menu you can rename a device, change its icon or hide it, and you can drag cards to reorder them. Hidden devices keep their setup, are no longer polled and can be restored at any time.',
     settingsTitle: 'Settings',
     settingsText: 'Language, theme, card density, reduce motion, low-battery level, tray icons, launch at login and refresh interval.',
     devicesText: 'Battery Hub reads the devices below directly, plus any Bluetooth device that reports its battery to Windows. Most other wireless devices can be added with **Set up**.',
@@ -79,10 +81,10 @@ const T = {
       ['A device isn\'t recognised.', 'After two scans that find nothing, or three failed reads in a row, a **Send device report** button appears. It opens a filled-in device request on GitHub for you to check and submit.'],
       ['Nothing is captured during a scan.', 'Run it again and turn the device off and on while it runs.'],
       ['"Can\'t read this device\'s battery."', 'Some devices block battery requests in their driver and can\'t be read.'],
-      ['MCHOSE V9 Turbo+ says "needs Python + hid module".', 'This headset is read through Python. Install [Python](https://www.python.org/downloads/), then run `pip install hidapi`.'],
-      ['Logs', 'are written to `%APPDATA%\\battery-hub\\battery-hub.log`.'],
+      ['MCHOSE V9 Turbo+ says "needs Python + hid module".', 'Only version 2 reads this headset through Python. Update to version 3, which doesn\'t need it.'],
+      ['Logs', 'are written to `%APPDATA%\\battery-hub-rust\\battery-hub.log`.'],
     ],
-    privacy: 'Battery Hub runs entirely on your PC and collects nothing. It goes online only to reach GitHub: to check for and download updates, and for the version check in **Settings → Help**. Device reports and support requests open a filled-in GitHub form in your browser, and nothing is sent until you submit it yourself. Battery history and settings stay in `%APPDATA%\\battery-hub`.',
+    privacy: 'Battery Hub runs entirely on your PC and collects nothing. It goes online only to reach GitHub: to check for and download updates, and for the version check in **Settings → Help**. Device reports and support requests open a filled-in GitHub form in your browser, and nothing is sent until you submit it yourself. Battery history and settings stay in `%APPDATA%\\battery-hub-rust`.',
     contrib: 'Device requests, translations and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) to get started, [CHANGELOG.md](CHANGELOG.md) for the release history and [SECURITY.md](SECURITY.md) to report a security issue.',
     thanks: 'The device protocols build on the work of these open-source projects, and each driver names its sources:',
     linux: 'the Linux kernel\'s HID drivers',
@@ -92,7 +94,7 @@ const T = {
   es: {
     tagline: 'El nivel de batería de todos tus ratones, teclados, auriculares y mandos inalámbricos, en un solo lugar en Windows.',
     download: 'Descargar para Windows',
-    alt: { release: 'Última versión', downloads: 'Descargas', license: 'Licencia', platform: 'Plataforma: Windows 10/11', coffee: 'Invítame a un café', shot: 'El panel de Battery Hub con cinco dispositivos, sus anillos de carga, gráficos de historial y estimaciones de tiempo restante' },
+    alt: { release: 'Última versión', downloads: 'Descargas', license: 'Licencia', platform: 'Plataforma: Windows 10/11', coffee: 'Invítame a un café', tour: 'El panel de la bandeja con cada dispositivo y su nivel, y una semana de historial con el tiempo restante, el consumo y la última carga' },
     intro: 'Battery Hub lee el nivel de batería de tus dispositivos inalámbricos directamente desde sus receptores, cables y Bluetooth, los muestra en un panel en vivo y en la bandeja del sistema, y te avisa antes de que alguno se quede sin carga. Es gratuito, de código abierto y funciona por completo en tu PC.',
     h: { features: 'Características', install: 'Instalación', start: 'Primeros pasos', devices: 'Dispositivos compatibles', trouble: 'Solución de problemas', privacy: 'Privacidad', contrib: 'Contribuir', thanks: 'Agradecimientos', support: 'Apoya el proyecto', license: 'Licencia' },
     features: [
@@ -102,16 +104,17 @@ const T = {
       ['Avisos de batería baja', 'una notificación de Windows al nivel que elijas, para todos los dispositivos o para cada uno.'],
       ['Sabe cuándo un dispositivo está apagado', 'muestra *En reposo o apagado* en lugar de una lectura antigua.'],
       ['Configuración de dispositivos desconocidos', 'un escaneo de 30 segundos encuentra el nivel de batería de los dispositivos que no se reconocen automáticamente.'],
-      ['Seis idiomas', 'English, Español, 简体中文, עברית, Português y Русский.'],
+      ['Siete idiomas', 'English, Español, 简体中文, 繁體中文, עברית, Português y Русский.'],
       ['Hecho para Windows 11', 'temas claro y oscuro, un panel en la bandeja, opción para reducir animaciones y actualizaciones automáticas.'],
     ],
+    storeText: `Consíguelo en [Microsoft Store](${STORE}). La Store lo instala sin el aviso de SmartScreen y lo mantiene actualizado.`,
     winget: 'Administrador de paquetes de Windows',
     installer: 'Instalador',
     installerText: `Descarga \`Battery-Hub-Installer-x.y.z.exe\` de la [última versión](${REPO}/releases/latest) y ejecútalo. Battery Hub se instala para el usuario actual y no necesita permisos de administrador.`,
     smartscreen: 'El instalador no está firmado digitalmente, así que Windows SmartScreen puede mostrar **"Windows protegió su PC"**. Selecciona **Más información → Ejecutar de todas formas**. Los certificados de firma tienen un coste anual que este proyecto gratuito no puede cubrir.',
-    scam: "Battery Hub solo se publica en [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub), [battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/) y winget (`DORON177.BatteryHub`). Otros sitios que usan el nombre, como battery-hub.net, no son este proyecto. No descargues desde ellos.",
+    scam: `Battery Hub solo se publica en [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub), [battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/), [Microsoft Store](${STORE}) y winget (\`DORON177.BatteryHub\`). Otros sitios que usan el nombre, como battery-hub.net, no son este proyecto. No descargues desde ellos.`,
     verifyTitle: 'Verificar una descarga',
-    verify1: `Cada versión la compila y publica [GitHub Actions](.github/workflows/release.yml) a partir de un commit etiquetado, sin archivos subidos a mano, y cada una incluye un \`SHA256SUMS.txt\`. En la carpeta donde descargaste el instalador, ejecuta:`,
+    verify1: `Cada versión incluye un \`SHA256SUMS.txt\`. Las versiones 2.x las compila y publica [GitHub Actions](.github/workflows/release.yml) a partir de un commit etiquetado; la 3.0.0 se compiló en el PC del desarrollador a partir del código de la etiqueta \`v3.0.0\` y se subió desde allí. En la carpeta donde descargaste el instalador, ejecuta:`,
     verify2: 'y compara el hash con el del `SHA256SUMS.txt` de esa versión. También puedes buscar el mismo hash en [VirusTotal](https://www.virustotal.com/gui/home/search) para ver los resultados de análisis de ese archivo exacto.',
     addTitle: 'Añadir un dispositivo',
     addText: 'Abre **Añadir dispositivo**. Los dispositivos que Battery Hub reconoce aparecen como **Compatible**: solo haz clic en **Añadir**. Para cualquier otro, haz clic en **Configurar**:',
@@ -122,7 +125,7 @@ const T = {
       'Si el dispositivo usa otra escala, escribe tu nivel real y Battery Hub lo convertirá a partir de entonces.',
     ],
     dashTitle: 'El panel',
-    dashText: 'Cada tarjeta muestra el nivel con un anillo verde, amarillo o rojo, si se está cargando, un gráfico de historial, el tiempo restante y la antigüedad de la lectura. Haz clic en una tarjeta para ver su historial completo. Desde el menú ⋯ puedes cambiar el nombre de un dispositivo, su icono u ocultarlo, y puedes arrastrar las tarjetas para reordenarlas. Los dispositivos ocultos conservan su configuración, dejan de consultarse y se pueden restaurar en cualquier momento.',
+    dashText: 'Cada tarjeta muestra el nivel con un anillo verde, amarillo o rojo, si se está cargando, el tiempo restante y la antigüedad de la lectura. Haz clic en una tarjeta para ver su historial completo. Desde el menú ⋯ puedes cambiar el nombre de un dispositivo, su icono u ocultarlo, y puedes arrastrar las tarjetas para reordenarlas. Los dispositivos ocultos conservan su configuración, dejan de consultarse y se pueden restaurar en cualquier momento.',
     settingsTitle: 'Ajustes',
     settingsText: 'Idioma, tema, densidad de las tarjetas, reducir animaciones, nivel de batería baja, iconos de la bandeja, inicio con Windows e intervalo de actualización.',
     devicesText: 'Battery Hub lee directamente cientos de dispositivos de Logitech, Razer, SteelSeries, HyperX, Corsair, ASUS, Sony, MCHOSE, VXE, ATK, VGN, Redragon y muchas otras marcas, además de los mandos de Xbox, PlayStation, Nintendo, 8BitDo y Flydigi y cualquier dispositivo Bluetooth que informe de su batería a Windows. La mayoría de los demás se pueden añadir con **Configurar**.',
@@ -133,10 +136,10 @@ const T = {
       ['Un dispositivo no se reconoce.', 'Tras dos escaneos sin resultados, o tres lecturas fallidas seguidas, aparece el botón **Enviar informe del dispositivo**. Abre en GitHub una solicitud ya rellenada para que la revises y la envíes.'],
       ['El escaneo no captura nada.', 'Vuelve a ejecutarlo y apaga y enciende el dispositivo mientras se escanea.'],
       ['"No se puede leer la batería de este dispositivo."', 'Algunos dispositivos bloquean las consultas de batería en su controlador y no se pueden leer.'],
-      ['MCHOSE V9 Turbo+ muestra "needs Python + hid module".', 'Estos auriculares se leen mediante Python. Instala [Python](https://www.python.org/downloads/) y luego ejecuta `pip install hidapi`.'],
-      ['Los registros', 'se guardan en `%APPDATA%\\battery-hub\\battery-hub.log`.'],
+      ['MCHOSE V9 Turbo+ muestra "needs Python + hid module".', 'Solo la versión 2 lee estos auriculares mediante Python. Actualiza a la versión 3, que no lo necesita.'],
+      ['Los registros', 'se guardan en `%APPDATA%\\battery-hub-rust\\battery-hub.log`.'],
     ],
-    privacy: 'Battery Hub funciona por completo en tu PC y no recopila nada. Solo se conecta a GitHub: para buscar y descargar actualizaciones, y para la comprobación de versión en **Ajustes → Ayuda**. Los informes de dispositivos y las solicitudes de soporte abren en tu navegador un formulario de GitHub ya rellenado, y no se envía nada hasta que tú lo envíes. El historial de batería y los ajustes se quedan en `%APPDATA%\\battery-hub`.',
+    privacy: 'Battery Hub funciona por completo en tu PC y no recopila nada. Solo se conecta a GitHub: para buscar y descargar actualizaciones, y para la comprobación de versión en **Ajustes → Ayuda**. Los informes de dispositivos y las solicitudes de soporte abren en tu navegador un formulario de GitHub ya rellenado, y no se envía nada hasta que tú lo envíes. El historial de batería y los ajustes se quedan en `%APPDATA%\\battery-hub-rust`.',
     contrib: 'Se agradecen las solicitudes de dispositivos, las traducciones y los pull requests. Consulta [CONTRIBUTING.md](CONTRIBUTING.md) para empezar, [CHANGELOG.md](CHANGELOG.md) para el historial de versiones y [SECURITY.md](SECURITY.md) para informar de un problema de seguridad.',
     thanks: 'Los protocolos de los dispositivos se basan en el trabajo de estos proyectos de código abierto, y cada controlador cita sus fuentes:',
     linux: 'los controladores HID del kernel de Linux',
@@ -146,7 +149,7 @@ const T = {
   zh: {
     tagline: '在 Windows 上集中查看所有无线鼠标、键盘、耳机和手柄的电量。',
     download: '下载 Windows 版',
-    alt: { release: '最新版本', downloads: '下载量', license: '许可证', platform: '平台：Windows 10/11', coffee: '请我喝杯咖啡', shot: 'Battery Hub 仪表板，显示五个设备的电量环、历史曲线和剩余时间估计' },
+    alt: { release: '最新版本', downloads: '下载量', license: '许可证', platform: '平台：Windows 10/11', coffee: '请我喝杯咖啡', tour: '托盘面板显示每个设备及其电量，以及一周的电量历史、剩余时间、耗电速度和上次充电时间' },
     intro: 'Battery Hub 直接从接收器、数据线和蓝牙读取无线设备的电量，在实时仪表板和系统托盘中显示，并在设备电量耗尽前提醒你。它免费、开源，并且完全在你的电脑上运行。',
     h: { features: '功能', install: '安装', start: '快速上手', devices: '支持的设备', trouble: '故障排除', privacy: '隐私', contrib: '参与贡献', thanks: '致谢', support: '支持本项目', license: '许可证' },
     features: [
@@ -156,16 +159,17 @@ const T = {
       ['低电量提醒', '在你设定的电量时弹出 Windows 通知，可统一设置或为每个设备单独设置。'],
       ['识别设备已关闭', '显示*休眠或已关闭*，而不是旧的读数。'],
       ['未知设备设置', '30 秒扫描即可找到无法自动识别的设备的电量。'],
-      ['六种语言', 'English、Español、简体中文、עברית、Português 和 Русский。'],
+      ['七种语言', 'English、Español、简体中文、繁體中文、עברית、Português 和 Русский。'],
       ['为 Windows 11 打造', '浅色和深色主题、托盘弹出窗口、减少动画选项以及自动更新。'],
     ],
+    storeText: `从 [Microsoft Store](${STORE}) 获取。通过商店安装不会出现 SmartScreen 警告，并会自动保持更新。`,
     winget: 'Windows 程序包管理器',
     installer: '安装程序',
     installerText: `从[最新版本](${REPO}/releases/latest)下载 \`Battery-Hub-Installer-x.y.z.exe\` 并运行。Battery Hub 为当前用户安装，无需管理员权限。`,
     smartscreen: '安装程序没有代码签名，因此 Windows SmartScreen 可能会显示 **"Windows 已保护你的电脑"**。请选择 **更多信息 → 仍要运行**。签名证书需要每年付费，而这个免费项目无力承担。',
-    scam: "Battery Hub 只在 [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub)、[battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/) 和 winget（`DORON177.BatteryHub`）发布。其他使用这个名字的网站（例如 battery-hub.net）都不是本项目，请不要从那里下载。",
+    scam: `Battery Hub 只在 [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub)、[battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/)、[Microsoft Store](${STORE}) 和 winget（\`DORON177.BatteryHub\`）发布。其他使用这个名字的网站（例如 battery-hub.net）都不是本项目，请不要从那里下载。`,
     verifyTitle: '验证下载',
-    verify1: `每个版本都由 [GitHub Actions](.github/workflows/release.yml) 从带标签的提交自动构建和发布，不会手动上传任何文件，并附带 \`SHA256SUMS.txt\`。在下载安装程序的文件夹中运行：`,
+    verify1: `每个版本都附带 \`SHA256SUMS.txt\`。2.x 版本由 [GitHub Actions](.github/workflows/release.yml) 从带标签的提交自动构建和发布；3.0.0 由开发者在自己的电脑上从 \`v3.0.0\` 标签的源代码构建并上传。在下载安装程序的文件夹中运行：`,
     verify2: '然后将结果与该版本 `SHA256SUMS.txt` 中的哈希值进行比较。你也可以在 [VirusTotal](https://www.virustotal.com/gui/home/search) 上搜索同一个哈希值，查看该文件的扫描结果。',
     addTitle: '添加设备',
     addText: '打开 **添加设备**。Battery Hub 能识别的设备会标记为 **已支持**：直接点击 **添加** 即可。其他设备请点击 **设置**：',
@@ -176,7 +180,7 @@ const T = {
       '如果设备使用不同的刻度，输入实际电量，Battery Hub 之后会自动换算。',
     ],
     dashTitle: '仪表板',
-    dashText: '每张卡片显示电量和绿色、黄色或红色的电量环、是否正在充电、历史曲线、剩余时间以及读数的新旧。点击卡片可查看完整历史。在 ⋯ 菜单中可以重命名设备、更换图标或隐藏设备，也可以拖动卡片调整顺序。隐藏的设备会保留设置、停止轮询，并可随时恢复。',
+    dashText: '每张卡片显示电量和绿色、黄色或红色的电量环、是否正在充电、剩余时间以及读数的新旧。点击卡片可查看完整历史。在 ⋯ 菜单中可以重命名设备、更换图标或隐藏设备，也可以拖动卡片调整顺序。隐藏的设备会保留设置、停止轮询，并可随时恢复。',
     settingsTitle: '设置',
     settingsText: '语言、主题、卡片密度、减少动画、低电量阈值、托盘图标、开机启动和刷新间隔。',
     devicesText: 'Battery Hub 可直接读取罗技、雷蛇、赛睿、HyperX、海盗船、华硕、索尼、迈从 (MCHOSE)、VXE、ATK、VGN、红龙 (Redragon) 等众多品牌的数百款设备，以及 Xbox、PlayStation、任天堂、8BitDo 和飞智手柄，还有任何向 Windows 报告电量的蓝牙设备。大多数其他设备可以通过 **设置** 添加。',
@@ -187,10 +191,10 @@ const T = {
       ['设备无法识别。', '两次扫描都没有结果，或连续三次读取失败后，会出现 **发送设备报告** 按钮。它会在 GitHub 上打开一份已填好的设备请求，供你检查后提交。'],
       ['扫描没有捕获到任何内容。', '重新扫描，并在扫描时将设备关闭再打开。'],
       ['"无法读取此设备的电量。"', '有些设备在驱动层面阻止电量查询，无法读取。'],
-      ['MCHOSE V9 Turbo+ 显示 "needs Python + hid module"。', '这款耳机通过 Python 读取。请安装 [Python](https://www.python.org/downloads/)，然后运行 `pip install hidapi`。'],
-      ['日志', '保存在 `%APPDATA%\\battery-hub\\battery-hub.log`。'],
+      ['MCHOSE V9 Turbo+ 显示 "needs Python + hid module"。', '只有版本 2 通过 Python 读取这款耳机。请更新到版本 3，它不需要 Python。'],
+      ['日志', '保存在 `%APPDATA%\\battery-hub-rust\\battery-hub.log`。'],
     ],
-    privacy: 'Battery Hub 完全在你的电脑上运行，不收集任何数据。它只连接 GitHub：检查和下载更新，以及 **设置 → 帮助** 中的版本检查。设备报告和支持请求会在浏览器中打开一份已填好的 GitHub 表单，在你亲自提交之前不会发送任何内容。电量历史和设置保存在 `%APPDATA%\\battery-hub`。',
+    privacy: 'Battery Hub 完全在你的电脑上运行，不收集任何数据。它只连接 GitHub：检查和下载更新，以及 **设置 → 帮助** 中的版本检查。设备报告和支持请求会在浏览器中打开一份已填好的 GitHub 表单，在你亲自提交之前不会发送任何内容。电量历史和设置保存在 `%APPDATA%\\battery-hub-rust`。',
     contrib: '欢迎提交设备请求、翻译和拉取请求。请参阅 [CONTRIBUTING.md](CONTRIBUTING.md) 了解如何开始，[CHANGELOG.md](CHANGELOG.md) 查看版本历史，[SECURITY.md](SECURITY.md) 报告安全问题。',
     thanks: '设备协议建立在以下开源项目的成果之上，每个驱动都注明了其来源：',
     linux: 'Linux 内核的 HID 驱动',
@@ -201,7 +205,7 @@ const T = {
     rtl: true,
     tagline: 'רמת הסוללה של כל העכברים, המקלדות, האוזניות והשלטים האלחוטיים שלכם, במקום אחד ב-Windows.',
     download: 'הורדה ל-Windows',
-    alt: { release: 'הגרסה האחרונה', downloads: 'הורדות', license: 'רישיון', platform: 'פלטפורמה: Windows 10/11', coffee: 'קנו לי קפה', shot: 'לוח הבקרה של Battery Hub עם חמישה מכשירים, טבעות טעינה, גרפי היסטוריה והערכות זמן שנותר' },
+    alt: { release: 'הגרסה האחרונה', downloads: 'הורדות', license: 'רישיון', platform: 'פלטפורמה: Windows 10/11', coffee: 'קנו לי קפה', tour: 'חלונית המגש עם כל מכשיר והרמה שלו, ושבוע של היסטוריית סוללה עם הזמן שנותר, קצב ההתרוקנות והטעינה האחרונה' },
     intro: 'Battery Hub קורא את רמת הסוללה של המכשירים האלחוטיים שלכם ישירות מהמקלטים, מהכבלים ומ-Bluetooth, מציג אותם בלוח בקרה חי ובמגש המערכת, ומזהיר אתכם לפני שמשהו נכבה. הוא חינמי, בקוד פתוח ופועל כולו על המחשב שלכם.',
     h: { features: 'תכונות', install: 'התקנה', start: 'צעדים ראשונים', devices: 'מכשירים נתמכים', trouble: 'פתרון בעיות', privacy: 'פרטיות', contrib: 'תרומה לפרויקט', thanks: 'תודות', support: 'תמיכה בפרויקט', license: 'רישיון' },
     features: [
@@ -211,16 +215,17 @@ const T = {
       ['התראות על סוללה חלשה', 'התראה של Windows ברמה שתבחרו, לכל המכשירים או לכל מכשיר בנפרד.'],
       ['יודע כשמכשיר כבוי', 'מציג *במנוחה או כבוי* במקום קריאה ישנה.'],
       ['הגדרה למכשירים לא מוכרים', 'סריקה של 30 שניות מוצאת את רמת הסוללה של מכשירים שלא מזוהים אוטומטית.'],
-      ['שש שפות', 'English, Español, 简体中文, עברית, Português ו-Русский.'],
+      ['שבע שפות', 'English, Español, 简体中文, 繁體中文, עברית, Português ו-Русский.'],
       ['נבנה עבור Windows 11', 'ערכות נושא בהירה וכהה, חלונית במגש, אפשרות להפחתת אנימציות ועדכונים אוטומטיים.'],
     ],
+    storeText: `הורידו מ-[Microsoft Store](${STORE}). החנות מתקינה בלי אזהרת SmartScreen ושומרת על האפליקציה מעודכנת.`,
     winget: 'מנהל החבילות של Windows',
     installer: 'קובץ התקנה',
     installerText: `הורידו את \`Battery-Hub-Installer-x.y.z.exe\` [מהגרסה האחרונה](${REPO}/releases/latest) והפעילו אותו. Battery Hub מותקן עבור המשתמש הנוכחי ולא דורש הרשאות מנהל.`,
     smartscreen: 'קובץ ההתקנה לא חתום דיגיטלית, ולכן Windows SmartScreen עשוי להציג **"Windows הגן על המחשב שלך"**. בחרו **מידע נוסף ← הפעל בכל זאת**. אישורי חתימה עולים תשלום שנתי שהפרויקט החינמי הזה לא יכול לממן.',
-    scam: "Battery Hub מתפרסם רק ב-[github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub), ב-[battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/) וב-winget (`DORON177.BatteryHub`). אתרים אחרים שמשתמשים בשם, כמו battery-hub.net, אינם הפרויקט הזה. אל תורידו מהם.",
+    scam: `Battery Hub מתפרסם רק ב-[github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub), ב-[battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/), ב-[Microsoft Store](${STORE}) וב-winget (\`DORON177.BatteryHub\`). אתרים אחרים שמשתמשים בשם, כמו battery-hub.net, אינם הפרויקט הזה. אל תורידו מהם.`,
     verifyTitle: 'אימות ההורדה',
-    verify1: `כל גרסה נבנית ומתפרסמת על ידי [GitHub Actions](.github/workflows/release.yml) מתוך commit מתויג, בלי קבצים שהועלו ידנית, וכל אחת כוללת \`SHA256SUMS.txt\`. בתיקייה שאליה הורדתם את קובץ ההתקנה, הריצו:`,
+    verify1: `כל גרסה כוללת \`SHA256SUMS.txt\`. גרסאות 2.x נבנות ומתפרסמות על ידי [GitHub Actions](.github/workflows/release.yml) מתוך commit מתויג; גרסה 3.0.0 נבנתה במחשב של המפתח מהקוד שבתגית \`v3.0.0\` והועלתה משם. בתיקייה שאליה הורדתם את קובץ ההתקנה, הריצו:`,
     verify2: 'והשוו את התוצאה לערך שב-`SHA256SUMS.txt` של אותה גרסה. אפשר גם לחפש את אותו ערך ב-[VirusTotal](https://www.virustotal.com/gui/home/search) כדי לראות תוצאות סריקה של הקובץ הזה בדיוק.',
     addTitle: 'הוספת מכשיר',
     addText: 'פתחו את **הוספת מכשיר**. מכשירים ש-Battery Hub מזהה מסומנים **נתמך**: פשוט לחצו **הוספה**. לכל מכשיר אחר, לחצו **הגדרה**:',
@@ -231,7 +236,7 @@ const T = {
       'אם המכשיר משתמש בסולם אחר, הזינו את הרמה האמיתית ו-Battery Hub ימיר אותה מעכשיו והלאה.',
     ],
     dashTitle: 'לוח הבקרה',
-    dashText: 'כל כרטיס מציג את הרמה עם טבעת ירוקה, צהובה או אדומה, אם המכשיר בטעינה, גרף היסטוריה, הזמן שנותר ומתי נקרא לאחרונה. לחצו על כרטיס כדי לראות את ההיסטוריה המלאה. מתפריט ⋯ אפשר לשנות שם של מכשיר, להחליף את הסמל שלו או להסתיר אותו, ואפשר לגרור כרטיסים כדי לשנות את הסדר. מכשירים מוסתרים שומרים על ההגדרה שלהם, לא נקראים יותר ואפשר להחזיר אותם בכל עת.',
+    dashText: 'כל כרטיס מציג את הרמה עם טבעת ירוקה, צהובה או אדומה, אם המכשיר בטעינה, הזמן שנותר ומתי נקרא לאחרונה. לחצו על כרטיס כדי לראות את ההיסטוריה המלאה. מתפריט ⋯ אפשר לשנות שם של מכשיר, להחליף את הסמל שלו או להסתיר אותו, ואפשר לגרור כרטיסים כדי לשנות את הסדר. מכשירים מוסתרים שומרים על ההגדרה שלהם, לא נקראים יותר ואפשר להחזיר אותם בכל עת.',
     settingsTitle: 'הגדרות',
     settingsText: 'שפה, ערכת נושא, צפיפות כרטיסים, הפחתת אנימציות, רמת סוללה חלשה, סמלים במגש, הפעלה עם Windows ותדירות רענון.',
     devicesText: 'Battery Hub קורא ישירות מאות מכשירים של Logitech, Razer, SteelSeries, HyperX, Corsair, ASUS, Sony, MCHOSE, VXE, ATK, VGN, Redragon ומותגים רבים נוספים, וגם שלטים של Xbox, PlayStation, Nintendo, 8BitDo ו-Flydigi, וכל מכשיר Bluetooth שמדווח על הסוללה שלו ל-Windows. את רוב המכשירים האחרים אפשר להוסיף עם **הגדרה**.',
@@ -242,10 +247,10 @@ const T = {
       ['מכשיר לא מזוהה.', 'אחרי שתי סריקות בלי תוצאה, או שלוש קריאות שנכשלו ברצף, מופיע הכפתור **שליחת דוח מכשיר**. הוא פותח ב-GitHub בקשה ממולאת לבדיקה ולשליחה שלכם.'],
       ['הסריקה לא קלטה כלום.', 'הריצו אותה שוב, וכבו והדליקו את המכשיר בזמן הסריקה.'],
       ['"לא ניתן לקרוא את הסוללה של המכשיר הזה."', 'חלק מהמכשירים חוסמים בקשות סוללה בדרייבר שלהם ואי אפשר לקרוא אותם.'],
-      ['MCHOSE V9 Turbo+ מציג "needs Python + hid module".', 'האוזניות האלה נקראות דרך Python. התקינו [Python](https://www.python.org/downloads/) והריצו `pip install hidapi`.'],
-      ['יומנים', 'נשמרים ב-`%APPDATA%\\battery-hub\\battery-hub.log`.'],
+      ['MCHOSE V9 Turbo+ מציג "needs Python + hid module".', 'רק גרסה 2 קוראת את האוזניות האלה דרך Python. עדכנו לגרסה 3, שלא צריכה אותו.'],
+      ['יומנים', 'נשמרים ב-`%APPDATA%\\battery-hub-rust\\battery-hub.log`.'],
     ],
-    privacy: 'Battery Hub פועל כולו על המחשב שלכם ולא אוסף שום מידע. הוא מתחבר לאינטרנט רק אל GitHub: כדי לבדוק ולהוריד עדכונים, ולבדיקת הגרסה ב**הגדרות ← עזרה**. דוחות מכשיר ובקשות תמיכה פותחים בדפדפן טופס GitHub ממולא, ושום דבר לא נשלח עד שתשלחו אותו בעצמכם. היסטוריית הסוללה וההגדרות נשמרות ב-`%APPDATA%\\battery-hub`.',
+    privacy: 'Battery Hub פועל כולו על המחשב שלכם ולא אוסף שום מידע. הוא מתחבר לאינטרנט רק אל GitHub: כדי לבדוק ולהוריד עדכונים, ולבדיקת הגרסה ב**הגדרות ← עזרה**. דוחות מכשיר ובקשות תמיכה פותחים בדפדפן טופס GitHub ממולא, ושום דבר לא נשלח עד שתשלחו אותו בעצמכם. היסטוריית הסוללה וההגדרות נשמרות ב-`%APPDATA%\\battery-hub-rust`.',
     contrib: 'בקשות למכשירים, תרגומים ו-pull requests יתקבלו בברכה. ראו [CONTRIBUTING.md](CONTRIBUTING.md) כדי להתחיל, [CHANGELOG.md](CHANGELOG.md) להיסטוריית הגרסאות ו-[SECURITY.md](SECURITY.md) לדיווח על בעיית אבטחה.',
     thanks: 'פרוטוקולי המכשירים מבוססים על העבודה של פרויקטי הקוד הפתוח האלה, וכל דרייבר מציין את המקורות שלו:',
     linux: 'דרייברי ה-HID של ליבת Linux',
@@ -255,7 +260,7 @@ const T = {
   pt: {
     tagline: 'O nível de bateria de todos os seus mouses, teclados, headsets e controles sem fio, em um só lugar no Windows.',
     download: 'Baixar para Windows',
-    alt: { release: 'Última versão', downloads: 'Downloads', license: 'Licença', platform: 'Plataforma: Windows 10/11', coffee: 'Pague um café', shot: 'O painel do Battery Hub com cinco dispositivos, seus anéis de carga, gráficos de histórico e estimativas de tempo restante' },
+    alt: { release: 'Última versão', downloads: 'Downloads', license: 'Licença', platform: 'Plataforma: Windows 10/11', coffee: 'Pague um café', tour: 'O painel da bandeja com cada dispositivo e seu nível, e uma semana de histórico com o tempo restante, o consumo e a última recarga' },
     intro: 'O Battery Hub lê o nível de bateria dos seus dispositivos sem fio direto dos receptores, cabos e Bluetooth, mostra tudo em um painel ao vivo e na bandeja do sistema, e avisa antes que algum fique sem carga. É gratuito, de código aberto e roda inteiramente no seu PC.',
     h: { features: 'Recursos', install: 'Instalação', start: 'Primeiros passos', devices: 'Dispositivos compatíveis', trouble: 'Solução de problemas', privacy: 'Privacidade', contrib: 'Como contribuir', thanks: 'Agradecimentos', support: 'Apoie o projeto', license: 'Licença' },
     features: [
@@ -265,16 +270,17 @@ const T = {
       ['Alertas de bateria fraca', 'uma notificação do Windows no nível que você escolher, para todos os dispositivos ou para cada um.'],
       ['Sabe quando um dispositivo está desligado', 'mostra *Em repouso ou desligado* em vez de uma leitura antiga.'],
       ['Configuração de dispositivos desconhecidos', 'uma busca de 30 segundos encontra o nível de bateria dos dispositivos que não são reconhecidos automaticamente.'],
-      ['Seis idiomas', 'English, Español, 简体中文, עברית, Português e Русский.'],
+      ['Sete idiomas', 'English, Español, 简体中文, 繁體中文, עברית, Português e Русский.'],
       ['Feito para o Windows 11', 'temas claro e escuro, painel na bandeja, opção de reduzir animações e atualizações automáticas.'],
     ],
+    storeText: `Baixe na [Microsoft Store](${STORE}). A loja instala sem o aviso do SmartScreen e mantém o app atualizado.`,
     winget: 'Gerenciador de Pacotes do Windows',
     installer: 'Instalador',
     installerText: `Baixe \`Battery-Hub-Installer-x.y.z.exe\` da [versão mais recente](${REPO}/releases/latest) e execute. O Battery Hub é instalado para o usuário atual e não precisa de permissões de administrador.`,
     smartscreen: 'O instalador não tem assinatura digital, então o Windows SmartScreen pode mostrar **"O Windows protegeu o computador"**. Selecione **Mais informações → Executar assim mesmo**. Certificados de assinatura têm um custo anual que este projeto gratuito não consegue pagar.',
-    scam: "O Battery Hub só é publicado em [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub), [battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/) e no winget (`DORON177.BatteryHub`). Outros sites que usam o nome, como battery-hub.net, não são este projeto. Não baixe deles.",
+    scam: `O Battery Hub só é publicado em [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub), [battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/), na [Microsoft Store](${STORE}) e no winget (\`DORON177.BatteryHub\`). Outros sites que usam o nome, como battery-hub.net, não são este projeto. Não baixe deles.`,
     verifyTitle: 'Verificar um download',
-    verify1: `Cada versão é compilada e publicada pelo [GitHub Actions](.github/workflows/release.yml) a partir de um commit com tag, sem arquivos enviados manualmente, e cada uma inclui um \`SHA256SUMS.txt\`. Na pasta para onde você baixou o instalador, execute:`,
+    verify1: `Cada versão inclui um \`SHA256SUMS.txt\`. As versões 2.x são compiladas e publicadas pelo [GitHub Actions](.github/workflows/release.yml) a partir de um commit com tag; a 3.0.0 foi compilada no PC do desenvolvedor a partir do código da tag \`v3.0.0\` e enviada de lá. Na pasta para onde você baixou o instalador, execute:`,
     verify2: 'e compare o hash com o do `SHA256SUMS.txt` dessa versão. Você também pode pesquisar o mesmo hash no [VirusTotal](https://www.virustotal.com/gui/home/search) para ver os resultados de verificação desse arquivo exato.',
     addTitle: 'Adicionar um dispositivo',
     addText: 'Abra **Adicionar dispositivo**. Os dispositivos que o Battery Hub reconhece aparecem como **Compatível**: basta clicar em **Adicionar**. Para qualquer outro, clique em **Configurar**:',
@@ -285,7 +291,7 @@ const T = {
       'Se o dispositivo usar outra escala, digite o nível real e o Battery Hub fará a conversão a partir daí.',
     ],
     dashTitle: 'O painel',
-    dashText: 'Cada cartão mostra o nível com um anel verde, amarelo ou vermelho, se está carregando, um gráfico de histórico, o tempo restante e a idade da leitura. Clique em um cartão para ver o histórico completo. No menu ⋯ você pode renomear um dispositivo, trocar o ícone ou ocultá-lo, e pode arrastar os cartões para reorganizá-los. Dispositivos ocultos mantêm a configuração, deixam de ser consultados e podem ser restaurados a qualquer momento.',
+    dashText: 'Cada cartão mostra o nível com um anel verde, amarelo ou vermelho, se está carregando, o tempo restante e a idade da leitura. Clique em um cartão para ver o histórico completo. No menu ⋯ você pode renomear um dispositivo, trocar o ícone ou ocultá-lo, e pode arrastar os cartões para reorganizá-los. Dispositivos ocultos mantêm a configuração, deixam de ser consultados e podem ser restaurados a qualquer momento.',
     settingsTitle: 'Configurações',
     settingsText: 'Idioma, tema, densidade dos cartões, reduzir animações, nível de bateria fraca, ícones na bandeja, iniciar com o Windows e intervalo de atualização.',
     devicesText: 'O Battery Hub lê diretamente centenas de dispositivos da Logitech, Razer, SteelSeries, HyperX, Corsair, ASUS, Sony, MCHOSE, VXE, ATK, VGN, Redragon e muitas outras marcas, além de controles de Xbox, PlayStation, Nintendo, 8BitDo e Flydigi e qualquer dispositivo Bluetooth que informe a bateria ao Windows. A maioria dos outros pode ser adicionada com **Configurar**.',
@@ -296,10 +302,10 @@ const T = {
       ['Um dispositivo não é reconhecido.', 'Depois de duas buscas sem resultado, ou três leituras com falha seguidas, aparece o botão **Enviar relatório do dispositivo**. Ele abre no GitHub um pedido já preenchido para você revisar e enviar.'],
       ['A busca não captura nada.', 'Execute de novo e desligue e ligue o dispositivo durante a busca.'],
       ['"Não é possível ler a bateria deste dispositivo."', 'Alguns dispositivos bloqueiam as consultas de bateria no driver e não podem ser lidos.'],
-      ['O MCHOSE V9 Turbo+ mostra "needs Python + hid module".', 'Este headset é lido via Python. Instale o [Python](https://www.python.org/downloads/) e depois execute `pip install hidapi`.'],
-      ['Os logs', 'são gravados em `%APPDATA%\\battery-hub\\battery-hub.log`.'],
+      ['O MCHOSE V9 Turbo+ mostra "needs Python + hid module".', 'Só a versão 2 lê este headset via Python. Atualize para a versão 3, que não precisa dele.'],
+      ['Os logs', 'são gravados em `%APPDATA%\\battery-hub-rust\\battery-hub.log`.'],
     ],
-    privacy: 'O Battery Hub roda inteiramente no seu PC e não coleta nada. Ele só se conecta ao GitHub: para procurar e baixar atualizações, e para a verificação de versão em **Configurações → Ajuda**. Relatórios de dispositivos e pedidos de suporte abrem no navegador um formulário do GitHub já preenchido, e nada é enviado até que você mesmo envie. O histórico de bateria e as configurações ficam em `%APPDATA%\\battery-hub`.',
+    privacy: 'O Battery Hub roda inteiramente no seu PC e não coleta nada. Ele só se conecta ao GitHub: para procurar e baixar atualizações, e para a verificação de versão em **Configurações → Ajuda**. Relatórios de dispositivos e pedidos de suporte abrem no navegador um formulário do GitHub já preenchido, e nada é enviado até que você mesmo envie. O histórico de bateria e as configurações ficam em `%APPDATA%\\battery-hub-rust`.',
     contrib: 'Pedidos de dispositivos, traduções e pull requests são bem-vindos. Veja [CONTRIBUTING.md](CONTRIBUTING.md) para começar, [CHANGELOG.md](CHANGELOG.md) para o histórico de versões e [SECURITY.md](SECURITY.md) para relatar um problema de segurança.',
     thanks: 'Os protocolos dos dispositivos se baseiam no trabalho destes projetos de código aberto, e cada driver cita suas fontes:',
     linux: 'os drivers HID do kernel Linux',
@@ -309,7 +315,7 @@ const T = {
   ru: {
     tagline: 'Заряд всех ваших беспроводных мышей, клавиатур, гарнитур и геймпадов в одном месте в Windows.',
     download: 'Скачать для Windows',
-    alt: { release: 'Последний релиз', downloads: 'Загрузки', license: 'Лицензия', platform: 'Платформа: Windows 10/11', coffee: 'Угостить кофе', shot: 'Панель Battery Hub с пятью устройствами, индикаторами заряда, графиками истории и прогнозом оставшегося времени' },
+    alt: { release: 'Последний релиз', downloads: 'Загрузки', license: 'Лицензия', platform: 'Платформа: Windows 10/11', coffee: 'Угостить кофе', tour: 'Панель в трее со всеми устройствами и их зарядом и история за неделю: оставшееся время, скорость разряда и последняя зарядка' },
     intro: 'Battery Hub считывает уровень заряда беспроводных устройств напрямую через их приёмники, кабели и Bluetooth, показывает его на единой панели и в области уведомлений и предупреждает, пока что-нибудь не разрядилось. Приложение бесплатное, с открытым исходным кодом и работает полностью на вашем компьютере.',
     h: { features: 'Возможности', install: 'Установка', start: 'Начало работы', devices: 'Поддерживаемые устройства', trouble: 'Устранение неполадок', privacy: 'Конфиденциальность', contrib: 'Участие в разработке', thanks: 'Благодарности', support: 'Поддержать проект', license: 'Лицензия' },
     features: [
@@ -319,16 +325,17 @@ const T = {
       ['Уведомления о низком заряде', 'уведомление Windows на выбранном вами уровне, для всех устройств сразу или для каждого отдельно.'],
       ['Понимает, когда устройство выключено', 'показывает *Спит или выключено* вместо устаревших данных.'],
       ['Настройка неизвестных устройств', '30-секундное сканирование находит уровень заряда устройств, которые не распознаются автоматически.'],
-      ['Шесть языков', 'English, Español, 简体中文, עברית, Português и Русский.'],
+      ['Семь языков', 'English, Español, 简体中文, 繁體中文, עברית, Português и Русский.'],
       ['Создано для Windows 11', 'светлая и тёмная темы, всплывающее окно в трее, уменьшение анимации и автоматические обновления.'],
     ],
+    storeText: `Установите из [Microsoft Store](${STORE}). Магазин устанавливает приложение без предупреждения SmartScreen и сам его обновляет.`,
     winget: 'Диспетчер пакетов Windows',
     installer: 'Установщик',
     installerText: `Скачайте \`Battery-Hub-Installer-x.y.z.exe\` из [последнего релиза](${REPO}/releases/latest) и запустите его. Battery Hub устанавливается для текущего пользователя и не требует прав администратора.`,
     smartscreen: 'Установщик не подписан цифровой подписью, поэтому Windows SmartScreen может показать **«Система Windows защитила ваш компьютер»**. Выберите **Подробнее → Выполнить в любом случае**. Сертификаты подписи стоят ежегодной платы, которую этот бесплатный проект не может себе позволить.',
-    scam: "Battery Hub публикуется только на [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub), [battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/) и в winget (`DORON177.BatteryHub`). Другие сайты с этим названием, например battery-hub.net, не относятся к этому проекту. Не скачивайте с них.",
+    scam: `Battery Hub публикуется только на [github.com/battery-hub/battery-hub](https://github.com/battery-hub/battery-hub), [battery-hub.github.io/battery-hub](https://battery-hub.github.io/battery-hub/), в [Microsoft Store](${STORE}) и в winget (\`DORON177.BatteryHub\`). Другие сайты с этим названием, например battery-hub.net, не относятся к этому проекту. Не скачивайте с них.`,
     verifyTitle: 'Проверка загруженного файла',
-    verify1: `Каждый релиз собирается и публикуется через [GitHub Actions](.github/workflows/release.yml) из коммита с тегом, без ручной загрузки файлов, и содержит \`SHA256SUMS.txt\`. В папке, куда вы скачали установщик, выполните:`,
+    verify1: `Каждый релиз содержит \`SHA256SUMS.txt\`. Релизы 2.x собираются и публикуются через [GitHub Actions](.github/workflows/release.yml) из коммита с тегом; версия 3.0.0 собрана на компьютере разработчика из кода с тегом \`v3.0.0\` и загружена оттуда. В папке, куда вы скачали установщик, выполните:`,
     verify2: 'и сравните результат с хешем в `SHA256SUMS.txt` этого релиза. Тот же хеш можно найти на [VirusTotal](https://www.virustotal.com/gui/home/search), чтобы посмотреть результаты проверки именно этого файла.',
     addTitle: 'Добавление устройства',
     addText: 'Откройте **Добавить устройство**. Устройства, которые Battery Hub распознаёт, отмечены как **Поддерживается**: просто нажмите **Добавить**. Для любого другого устройства нажмите **Настроить**:',
@@ -339,7 +346,7 @@ const T = {
       'Если устройство использует другую шкалу, введите реальный уровень, и дальше Battery Hub будет пересчитывать его сам.',
     ],
     dashTitle: 'Панель',
-    dashText: 'Каждая карточка показывает уровень заряда с зелёным, жёлтым или красным кольцом, идёт ли зарядка, график истории, оставшееся время и давность показаний. Нажмите на карточку, чтобы увидеть полную историю. В меню ⋯ можно переименовать устройство, сменить его значок или скрыть его, а карточки можно перетаскивать, чтобы изменить порядок. Скрытые устройства сохраняют настройку, больше не опрашиваются и могут быть восстановлены в любой момент.',
+    dashText: 'Каждая карточка показывает уровень заряда с зелёным, жёлтым или красным кольцом, идёт ли зарядка, оставшееся время и давность показаний. Нажмите на карточку, чтобы увидеть полную историю. В меню ⋯ можно переименовать устройство, сменить его значок или скрыть его, а карточки можно перетаскивать, чтобы изменить порядок. Скрытые устройства сохраняют настройку, больше не опрашиваются и могут быть восстановлены в любой момент.',
     settingsTitle: 'Настройки',
     settingsText: 'Язык, тема, плотность карточек, уменьшение анимации, уровень низкого заряда, значки в трее, запуск при входе в систему и интервал обновления.',
     devicesText: 'Battery Hub напрямую считывает сотни устройств Logitech, Razer, SteelSeries, HyperX, Corsair, ASUS, Sony, MCHOSE, VXE, ATK, VGN, Redragon и многих других брендов, а также геймпады Xbox, PlayStation, Nintendo, 8BitDo и Flydigi и любые Bluetooth-устройства, которые сообщают заряд Windows. Большинство остальных устройств можно добавить через **Настроить**.',
@@ -350,10 +357,10 @@ const T = {
       ['Устройство не распознаётся.', 'После двух сканирований без результата или трёх неудачных чтений подряд появляется кнопка **Отправить отчёт об устройстве**. Она открывает на GitHub заполненный запрос, который вы можете проверить и отправить.'],
       ['Сканирование ничего не находит.', 'Запустите его снова и выключите и включите устройство во время сканирования.'],
       ['«Не удаётся прочитать заряд этого устройства».', 'Некоторые устройства блокируют запросы заряда на уровне драйвера, и прочитать их нельзя.'],
-      ['MCHOSE V9 Turbo+ показывает «needs Python + hid module».', 'Заряд этой гарнитуры считывается через Python. Установите [Python](https://www.python.org/downloads/), затем выполните `pip install hidapi`.'],
-      ['Журналы', 'сохраняются в `%APPDATA%\\battery-hub\\battery-hub.log`.'],
+      ['MCHOSE V9 Turbo+ показывает «needs Python + hid module».', 'Через Python эту гарнитуру читает только версия 2. Обновитесь до версии 3: ей Python не нужен.'],
+      ['Журналы', 'сохраняются в `%APPDATA%\\battery-hub-rust\\battery-hub.log`.'],
     ],
-    privacy: 'Battery Hub работает полностью на вашем компьютере и ничего не собирает. В интернет он выходит только к GitHub: чтобы проверить и скачать обновления и для проверки версии в **Настройки → Помощь**. Отчёты об устройствах и запросы в поддержку открывают в браузере заполненную форму GitHub, и ничего не отправляется, пока вы сами её не отправите. История заряда и настройки хранятся в `%APPDATA%\\battery-hub`.',
+    privacy: 'Battery Hub работает полностью на вашем компьютере и ничего не собирает. В интернет он выходит только к GitHub: чтобы проверить и скачать обновления и для проверки версии в **Настройки → Помощь**. Отчёты об устройствах и запросы в поддержку открывают в браузере заполненную форму GitHub, и ничего не отправляется, пока вы сами её не отправите. История заряда и настройки хранятся в `%APPDATA%\\battery-hub-rust`.',
     contrib: 'Запросы на поддержку устройств, переводы и pull request-ы приветствуются. Смотрите [CONTRIBUTING.md](CONTRIBUTING.md), чтобы начать, [CHANGELOG.md](CHANGELOG.md) с историей релизов и [SECURITY.md](SECURITY.md), чтобы сообщить о проблеме безопасности.',
     thanks: 'Протоколы устройств основаны на работе этих проектов с открытым исходным кодом, и каждый драйвер указывает свои источники:',
     linux: 'HID-драйверы ядра Linux',
@@ -396,6 +403,14 @@ function downloadSvg(text, rtl) {
 `;
 }
 
+function storeSvg() {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="190" height="44" viewBox="0 0 190 44" role="img" aria-label="Microsoft Store">
+  <rect x="0.5" y="0.5" width="189" height="43" rx="8.5" fill="#30363D" stroke="#484F58"/>
+  <text x="95" y="28" text-anchor="middle" font-family="${FONT}" font-size="16" font-weight="700" fill="#FFFFFF">Microsoft Store</text>
+</svg>
+`;
+}
+
 function coffeeSvg(text, rtl) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="250" height="44" viewBox="0 0 250 44" role="img" aria-label="${esc(text)}">
   <rect width="250" height="44" rx="9" fill="#FFDD00"/>
@@ -427,6 +442,7 @@ ${langButtons}
 
 <p>
   <a href="${REPO}/releases/latest"><img src="${ART}/download-${code}.svg" height="44" alt="${t.download}" /></a>
+  <a href="${STORE}"><img src="${ART}/store.svg" height="44" alt="Microsoft Store" /></a>
   <a href="${COFFEE}"><img src="${ART}/coffee-${code}.svg" height="44" alt="${t.alt.coffee}" /></a>
 </p>
 
@@ -446,21 +462,27 @@ ${langButtons}
   ${nav}
 </p>
 
+<img src="${ART}/tour-${code}.png" width="100%" alt="${t.alt.tour}" />
+
 ## ${t.h.features}
 
 ${t.features.map(([a, b]) => `- **${a}**: ${b}`).join('\n')}
 
 ## ${t.h.install}
 
+**Microsoft Store**
+
+${t.storeText}
+
+**${t.installer}**
+
+${t.installerText}
+
 **${t.winget}**
 
 ${fence}powershell
 winget install DORON177.BatteryHub
 ${fence}
-
-**${t.installer}**
-
-${t.installerText}
 
 > [!NOTE]
 > ${t.smartscreen}
@@ -561,6 +583,7 @@ function rtlMarks(md) {
 }
 
 fs.mkdirSync(path.join(ROOT, ART), { recursive: true });
+fs.writeFileSync(path.join(ROOT, ART, 'store.svg'), storeSvg());
 for (const [code, name, file] of LANGS) {
   const rtl = !!T[code].rtl;
   fs.writeFileSync(path.join(ROOT, ART, `lang-${code}.svg`), langSvg(name, false, rtl));

@@ -49,7 +49,7 @@ test('a child carries the device type from the pairing info', () => {
   assert.ok(!('deviceType' in lightspeed.childOf(parent, { slot: 3, wpid: 0x4001, kind: 4, name: null })));
 });
 
-test('only the c547 and Bolt c548 receivers with both HID++ collections are targets', () => {
+test('only receivers that hold several devices, with both HID++ collections, are targets', () => {
   const ch = [{ usagePage: 0xff00, usage: 1 }, { usagePage: 0xff00, usage: 2 }];
   assert.equal(lightspeed.isTarget({ vendorId: 0x046d, productId: 0xc547, channels: ch }), true);
   assert.equal(lightspeed.isTarget({ vendorId: 0x046d, productId: 0xc548, channels: ch }), true);
@@ -304,4 +304,30 @@ test('two c547 receivers without a serial (one id): each is asked for its own de
   const third = await lightspeed.expandReceivers([one], { ask });
   assert.deepEqual(third.map((d) => d.id), ['1133:50503:', '1133:50503::4093']);
   assert.equal(asked.length, 3);
+});
+
+// Issue #619: a PRO X2 SUPERSTRIKE on its c54d receiver and on its cable (c0a8) stayed two cards, because the
+// receiver's card said nothing about which mouse it was. Split per device, the mouse is asked in its slot, and
+// its unit id is the one the cable gives (49a0f6c0, also the cable's USB serial). The wireless PID is made up.
+test('a mouse on a c54d receiver and on its own cable becomes one card (#619)', async () => {
+  const { identityFromInfo } = require('../src/main/hid/drivers/hidpp');
+  lightspeed._reset();
+  const receiver = { ...RECEIVER, id: '1133:50509:365E39523036', productId: 0xc54d, serialNumber: '365E39523036' };
+  const mouse = { pairing: hex('20 07 08 40 b1 11 00 02 b3'), name: [0x40, 11, ...Buffer.from('PRO X2 SUPE')] };
+  const live = await lightspeed.expandReceivers([receiver], { ask: receiverAnswering([mouse]) });
+  const child = live.find((d) => d.receiver);
+  assert.equal(child.id, '1133:50509:365E39523036:40b1');
+
+  const old = { id: receiver.id, driverId: 'hidpp', product: 'USB Receiver', identity: 'mac:365e39523036' };
+  const cable = { id: '1133:49320:49A0F6C0', driverId: 'hidpp', product: 'PRO X2 SUPERSTRIKE' };
+  const moves = planReceiverMoves({ [old.id]: old, [cable.id]: cable }, live);
+  assert.deepEqual(moves.map((m) => [m.from.id, m.to.id]), [[old.id, child.id]]);
+
+  const identity = identityFromInfo(hex('03 49 a0 f6 c0 00 06 40 b1 c0 a8 00 00 01'));
+  const moved = { ...old, id: child.id, product: child.product, identity: null };
+  assert.equal(identityOf(moved), null); // the receiver's serial no longer stands for the mouse
+  const cards = { [child.id]: { ...moved, identity }, [cable.id]: { ...cable, identity } };
+  const plans = planMerges(cards);
+  assert.equal(plans.length, 1);
+  assert.deepEqual([plans[0].keep.id, ...plans[0].drop.map((c) => c.id)].sort(), [cable.id, child.id].sort());
 });

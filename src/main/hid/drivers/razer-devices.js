@@ -99,4 +99,34 @@ module.exports = [
   [0x02d4, 0x1f, "blackwidow v4 low profile tenkeyless hyperspeed wired"],
   [0x02d5, 0x9f, "blackwidow v4 tenkeyless hyperspeed wireless"],
   [0x02d7, 0x1f, "blackwidow v4 tenkeyless hyperspeed wired"],
+  // Ids and battery support from Razer's own Synapse manifests (read 2026-12-22), the transaction ids by family:
+  // 1f for mice and keyboards on a cable, 9f for a keyboard behind its receiver. OpenRazer PRs name the same for the BlackWidow V4 Low
+  // Profile (#2700, owners report it works) and the Pro Type Ergo and Ultra. The rest nobody has confirmed.
+  [0x02c9, 0x9f, "blackwidow v4 low profile hyperspeed wireless"],
+  [0x02cc, 0x1f, "blackwidow v4 low profile hyperspeed wired"],
+  [0x02b4, 0x9f, "blackwidow v4 pro 75% wireless"],
+  [0x02b3, 0x1f, "blackwidow v4 pro 75% wired"],
+  [0x02c2, 0x9f, "pro type ergo wireless"],
+  [0x02c4, 0x1f, "pro type ergo wired"],
+  [0x027b, 0x9f, "pro type ultra wireless"],
+  [0x0277, 0x1f, "pro type ultra wired"],
+  [0x02f5, 0x9f, "reclusa mini wireless"],
+  [0x02f4, 0x1f, "reclusa mini wired"],
+  [0x00ef, 0x1f, "deathadder v4 pro carbon fiber edition wired"],
+  [0x00f0, 0x1f, "deathadder v4 pro carbon fiber edition wireless"],
+  [0xb005, 0x1f, "viper v4 hyperspeed"],
+  [0xb007, 0x1f, "deathadder v4 hyperspeed"],
+  [0xb00a, 0x1f, "basilisk v3 pro 35k xbox edition wired"],
+  [0xb00b, 0x1f, "basilisk v3 pro 35k xbox edition wireless"],
+  // Controllers, from Razer's own web app (products 2636, 2676, 2647, 4133, 4144); the V3 Pro was read on a real pad
+  // (T13nou/wolverine-v3-pro-battery). They number the report: see PADS in razer.js.
+  [0x0a4c, 0x1f, "wolverine v3 pro"],
+  [0x0a57, 0x1f, "wolverine v3 pro pc wired"],
+  [0x0a59, 0x1f, "wolverine v3 pro pc wireless"],
+  [0x0a74, 0x1f, "wolverine v4 pro wired"],
+  [0x0a78, 0x1f, "wolverine v4 pro wireless"],
+  [0x1025, 0x1f, "wolverine v3 pro playstation wired"],
+  [0x1027, 0x1f, "wolverine v3 pro playstation wireless"],
+  [0x1030, 0x1f, "raiju v3 pro signature wired"],
+  [0x1032, 0x1f, "raiju v3 pro signature wireless"],
 ];

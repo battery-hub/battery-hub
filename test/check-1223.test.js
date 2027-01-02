@@ -1,4 +1,4 @@
-// Issue check of 2026-12-23: #466 (two collections with the same page and usage).
+// Issue check of 2026-12-23: #466 (two collections with the same page and usage) and #611 (Lunacy Another One).
 const test = require('node:test');
 const assert = require('node:assert');
 const Module = require('node:module');
@@ -31,6 +31,8 @@ Module._load = function (request, ...rest) {
 };
 const generic = require('../src/main/hid/drivers/generic');
 const { detectDriver } = require('../src/main/hid/drivers');
+const { parsePixart } = require('../src/main/hid/drivers/cosmic-byte');
+const { isUnconfirmed } = require('../src/main/hid/unconfirmed');
 Module._load = load;
 
 let count = 0;
@@ -70,6 +72,22 @@ test('#466: a profile hears only the collections with its own page and usage', a
   const d = rapoo({ ...FF00, frames: [scanned] }, { usagePage: 0xff00, usage: 0x0e, frames: [[0xbb, 0xb0, 0x51, 0, 0x19, 1, 12]] });
   assert.equal((await generic.readBattery(d, profile)).capacity, 99);
   assert.equal(hids.get(d.channels[1].path).opens, undefined);
+});
+
+test('Lunacy Another One 093a:522c (#611): report 9 on FF05, byte 1 the level, only listened to', async () => {
+  const FF05 = { usagePage: 0xff05, usage: 0x01 };
+  const push = (level, second = 0x10) => [0x09, level, second, 8, 0, 0x1f, 0x1f, 1];
+  const d = device(0x093a, 0x522c, 'Lunacy Another One', [{ ...FF05, frames: [push(39)] }]);
+  assert.equal(detectDriver(d).id, 'cosmic-byte');
+  assert.deepEqual(await detectDriver(d).readBattery(d), { capacity: 39, charging: false }); // its owner saw 39 %
+  const listening = device(0x093a, 0x522c, 'Lunacy Another One', [{ ...FF05, frames: [[], push(39)] }]);
+  assert.equal((await detectDriver(listening).readBattery(listening)).capacity, 39);
+  assert.equal(hids.get(listening.channels[0].path).writes, undefined);
+  assert.deepEqual(parsePixart(push(0xe1)), { capacity: 97, charging: true }); // OpenMouse's charge cycle
+  for (const f of [push(0), push(0x80), push(101), push(0xe5), push(0x89, 0xff), [0x09], [0x05, 39, 0x10]]) assert.equal(parsePixart(f), null);
+  // Incott, AULA SC900 and others share the id and may use another layout
+  for (const name of ['Incott 8K Receiver', 'LB-M9PRO', '']) assert.equal(detectDriver({ ...d, product: name }), null);
+  assert.ok(isUnconfirmed(`${0x093a}:${0x522c}:`));
 });
 
 test('an "off" from an optional question after the level keeps the level; before it, it is off', async () => {

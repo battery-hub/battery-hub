@@ -120,11 +120,10 @@ test('Corsair dongles read the OpenLinkHub frame, and fall back to the headset f
   assert.equal(slip.steps[0].parse([0x00, 0x02, 0x00, 0xe8, 0x03]), null); // the receiver answering iCUE for itself
 });
 
-test('NIGHTSWORD v2 on its cable speaks Slipstream V2; the VANGUARD keyboards wait for a capture', () => {
+test('NIGHTSWORD v2 on its cable speaks Slipstream V2; so do the VANGUARD keyboards', () => {
   const ns = table.find({ vendorId: 0x1b1c, productId: 0x2b1c });
   assert.equal(ns.name, 'Corsair NIGHTSWORD v2 (cable)');
   assert.deepEqual(ns.steps[0].request.slice(0, 6), [0x00, 0x00, 0x01, 0x01, 0x02, 0x0f]);
   assert.deepEqual(ns.steps[0].parse([0x00, 0x00, 0x01, 0x02, 0x00, 0xe8, 0x03]), { capacity: 100 });
-  assert.equal(table.find({ vendorId: 0x1b1c, productId: 0x2b0f }), null);
-  assert.equal(table.find({ vendorId: 0x1b1c, productId: 0x2b21 }), null);
+  for (const productId of [0x2b0f, 0x2b21]) assert.equal(table.find({ vendorId: 0x1b1c, productId }).name, 'Corsair VANGUARD (cable)');
 });

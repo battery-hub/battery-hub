@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseReport, hardwareOf, decide, boardBody, isOlder } = require('../.github/scripts/triage');
+const { SHARED_IDS, parseReport, hardwareOf, decide, boardBody, isOlder } = require('../.github/scripts/triage');
 
 const form = ({ ids = 'VID_040B / PID_0897', scan = 'Channels: ff00:0001\nScan 1: nothing captured', actual = '_No response_', version = '2.0.3' } = {}) => [
   '### Device', '', 'XiiSound Fuxi-H3', '',
@@ -118,6 +118,22 @@ test('a device someone confirmed works leaves the ranking and the closed list', 
   const [top, once, works] = body.split('<details>');
   assert.ok(!/06BE/.test(top) && !/06BE/.test(once));
   assert.match(works, /\| 1 \| Cloud III S \| `03F0:06BE` \| #33 \|/);
+});
+
+test('an id that several makers share is only the same device under the same name (#627)', () => {
+  const body = form({ ids: 'VID_291D / PID_385D', version: '2.1.4' });
+  const mchose = { hardware: '291D:385D', name: 'C-Media Electronics Inc. V9 PRO', number: 43, state: 'open', supported: true };
+  const fantech = parseReport({ title: '[Device] Harmony Pro', body: body.replace('XiiSound Fuxi-H3', 'C-Media Electronics Inc. Harmony Pro') });
+  assert.equal(decide(fantech, [mchose], 'v2.1.4').close, false);
+  assert.equal(decide(fantech, [mchose, { ...fantech, number: 627, state: 'open' }], 'v2.1.4').close, true);
+  assert.match(decide({ ...fantech, name: mchose.name }, [mchose], 'v2.1.4').comment, /already reads this device .*#43/);
+
+  const { DEVICES } = require('../src/main/hid/drivers/table');
+  const hex = (n) => n.toString(16).padStart(4, '0').toUpperCase();
+  const ids = (entries) => new Set(entries.flatMap((d) => d.productIds.map((p) => `${hex(d.vendorId)}:${hex(p)}`)));
+  const anyName = ids(DEVICES.filter((d) => !d.product));
+  const byName = [...ids(DEVICES.filter((d) => d.product))].filter((id) => !anyName.has(id));
+  assert.deepEqual([...SHARED_IDS].sort(), byName.sort(), 'the bot list matches the table');
 });
 
 test('devices Battery Hub reads now get their own section, and a new report of one points there', () => {

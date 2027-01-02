@@ -8,12 +8,18 @@ function pad(bytes, length) {
   return bytes.concat(new Array(Math.max(0, length - bytes.length)).fill(0));
 }
 
-async function exchange(channel, request, accept, timeoutMs = 1500) {
+// againMs: ask again that often while waiting, for a device that misses most questions.
+async function exchange(channel, request, accept, timeoutMs = 1500, againMs = Infinity) {
   const dev = await session.acquire(channel.path);
   await session.readQueued(channel.path, dev); // a late reply to an old request is stale
   await session.write(channel.path, dev, request);
   const deadline = Date.now() + timeoutMs;
+  let asked = Date.now();
   while (Date.now() < deadline) {
+    if (Date.now() - asked >= againMs) {
+      asked = Date.now();
+      await session.write(channel.path, dev, request);
+    }
     const frame = await session.read(channel.path, dev, READ_SLICE_MS);
     if (frame.length === 0) continue;
     const result = accept(frame);

@@ -42,7 +42,7 @@ test('every table entry has a request to send and a parser', () => {
     for (const step of [...d.steps, ...(d.fallbackSteps || [])]) {
       // A feature step may only read (getFeatureReport), with nothing to send first.
       const sends = typeof step.request === 'function' || (step.request && step.request.length > 0);
-      assert.ok((sends || step.via === 'feature') && typeof step.parse === 'function', d.name);
+      assert.ok((sends || step.via === 'feature' || step.via === 'listen') && typeof step.parse === 'function', d.name);
     }
   }
 });
@@ -489,7 +489,7 @@ test('the Compx keyboard receiver gets its own driver, not the Kysona mouse one'
 test('Corsair Bragi headsets read the battery in tenths, and know a missing headset', () => {
   const steps = entry(0x1b1c, 0x2a08).steps;
   assert.equal(entry(0x1b1c, 0x0a97), entry(0x1b1c, 0x2a08));
-  const battery = steps[steps.length - 1];
+  const battery = steps[steps.length - 2]; // the last one asks whether it charges
   assert.deepEqual(battery.request.slice(0, 5), [0x02, 0x09, 0x02, 0x0f, 0x00]);
   assert.equal(battery.request.length, 64);
   assert.deepEqual(battery.parse(frame([0x01, 0x01, 0x02, 0x00, 0x52, 0x03])), { capacity: 85 }); // 850 tenths
@@ -1026,9 +1026,9 @@ test('ASUS ROG mice, MSI VERSA 300, Waizowl OGM 8K and the Void v2 on its cable'
   assert.equal(ogm.request.slice(1).reduce((a, b) => a + b, 0) & 0xff, 0xa1);
   const reply = new Array(64).fill(0); reply[0] = 0x01; reply[2] = 0x8c; reply[3] = 0x01; reply[6] = 72;
   reply[63] = (0xa1 - reply.slice(0, 63).reduce((a, b) => a + b, 0)) & 0xff;
-  assert.deepEqual(ogm.parse(reply), { capacity: 72 });
+  assert.deepEqual(ogm.parse(reply), { capacity: 72, charging: false });
   reply[63] = (reply[63] + 1) & 0xff; // an answer's bytes needn't add up (HaloBattery PR #613)
-  assert.deepEqual(ogm.parse(reply), { capacity: 72 });
+  assert.deepEqual(ogm.parse(reply), { capacity: 72, charging: false });
   assert.equal(entry(0x1b1c, 0x2a09).steps.length, 1);
 });
 

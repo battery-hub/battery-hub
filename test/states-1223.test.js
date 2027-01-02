@@ -143,7 +143,7 @@ test("SteelSeries mice: only the answer to our own question counts, 40 FF is the
 });
 
 test('Corsair: a charging answer meant for iCUE is no 0 %, the SABRE v3 PRO is asked for charging', () => {
-  const headset = step(0x1b1c, 0x2a02, entry(0x1b1c, 0x2a02).steps.length - 1);
+  const headset = step(0x1b1c, 0x2a02, entry(0x1b1c, 0x2a02).steps.length - 2);
   assert.equal(headset([0x01, 0x01, 0x02, 0x00, 0x02, 0x00]), null);
   assert.deepEqual(headset([0x01, 0x01, 0x02, 0x00, 0x70, 0x03]), { capacity: 88 });
   assert.equal(step(0x1b1c, 0x2b42)([0x01, 0, 0x01, 0x02, 0, 0x02, 0]), null);
@@ -188,9 +188,9 @@ test('SONiX keyboards: charging state 2 is charging too', () => {
 
 test('Waizowl OGM 8K, Darmoshark: an answer whose bytes do not add up is still the level', () => {
   const f = pad([0x41, 0x00, 0x8c, 0x01, 0, 0, 0x1d, 0, 0x01, 0x03, 0x06], 64); f[63] = 0x2c;
-  assert.deepEqual(entry(0x1915, 0x0728).steps[0].parse(f), { capacity: 29 });
+  assert.deepEqual(entry(0x1915, 0x0728).steps[0].parse(f), { capacity: 29, charging: false });
   f[3] = 0x03;
-  assert.deepEqual(entry(0x1915, 0x0728).steps[0].parse(f), { capacity: 29 });
+  assert.deepEqual(entry(0x1915, 0x0728).steps[0].parse(f), { capacity: 29, charging: false });
   assert.equal(entry(0x1915, 0x0728).steps[0].parse(entry(0x1915, 0x0728).steps[0].request.slice(1)), null, 'our own question');
 });
 

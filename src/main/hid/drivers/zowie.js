@@ -9,7 +9,7 @@
 const session = require('../session');
 
 const VENDOR = 0x04a5;
-const RECEIVER = 0x800a;
+const RECEIVERS = new Set([0x800a, 0x8008]); // 8008: the standard receiver of the U2 (two projects)
 const CABLE = 0x800d;
 const LENGTH = 16;
 const REQUEST = [0x08, 0xb4, 0x15].concat(new Array(LENGTH - 3).fill(0));
@@ -21,7 +21,7 @@ const commandChannel = (d) => d.channels.find((c) => c.usagePage === 0xff03);
 const replyChannel = (d) => d.channels.find((c) => c.usagePage === 0xff04);
 
 function matches(d) {
-  return d.vendorId === VENDOR && (d.productId === RECEIVER || d.productId === CABLE)
+  return d.vendorId === VENDOR && (RECEIVERS.has(d.productId) || d.productId === CABLE)
     && !!commandChannel(d) && !!replyChannel(d);
 }
 

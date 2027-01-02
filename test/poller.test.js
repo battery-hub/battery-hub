@@ -710,6 +710,23 @@ test('on a known cable id that cannot be read: the last level, charging, not "of
   });
 });
 
+test('a wired keyboard whose id many models share does not make a wireless one show as charging', async () => {
+  const dongle = { id: '3141:65276:', vendorId: 0x0c45, productId: 0xfefc, product: 'AULA', channels: [] };
+  const wired = { id: '3141:32777:', vendorId: 0x0c45, productId: 0x8009, product: 'Another keyboard', channels: [] };
+  await withCards([{ id: dongle.id, driverId: 'tabled', product: 'AULA' }], async () => {
+    hidClient.enumerate = async () => [dongle, wired];
+    driverImpl.detectDriver = () => ({ id: 'tabled', matches: () => true });
+    driverImpl.driverById = () => ({ id: 'tabled', matches: () => true });
+    let onCable = () => { throw new Error('timeout waiting for battery response'); };
+    hidClient.readBattery = async (driverId, device) => (device.id === wired.id ? onCable() : { capacity: 60, charging: false });
+    await poller.pollOnce(() => {}, { force: true });
+    assert.deepEqual(devices[dongle.id].lastReading, { capacity: 60, charging: false });
+    onCable = () => ({ capacity: 61, charging: true }); // its own cable gives a level
+    await poller.pollOnce(() => {}, { force: true });
+    assert.deepEqual(devices[dongle.id].lastReading, { capacity: 61, charging: true });
+  });
+});
+
 test('the MCHOSE headset on its cable: charging, the dongle\'s "off" ignored, back to normal when pulled out', async () => {
   await withCards([{ id: '14391:24586:0123456789AB', driverId: 'mchose', lastReading: { capacity: 40, charging: false }, lastReadingAt: Date.now() }], async () => {
     const hs = '14391:24586:0123456789AB';
@@ -888,4 +905,22 @@ test('#601: a 0 % from the receiver of a sleeping headset reads as off and keeps
   assert.equal(devices.mouse.online, true);
   assert.equal(devices.mouse.lastReading.capacity, 0);
   delete devices.mouse;
+});
+
+test('a "charging" from before the app started is dropped when the device does not answer, one from this run stays', async () => {
+  const { enumerate } = hidClient;
+  const saved = { capacity: 67, charging: true };
+  hidClient.enumerate = async () => [{ id: 'restarted' }];
+  devices.restarted = { id: 'restarted', driverId: 'generic', product: 'Headset', lastReading: saved, lastReadingAt: Date.now() - 60000 };
+  const silent = () => finishRead.reject(new Error('waiting for the headset to send its level'));
+  try {
+    await pollWithChangeMidRead(() => {}, silent);
+    assert.deepEqual(devices.restarted.lastReading, { capacity: 67, charging: false });
+    await pollWithChangeMidRead(() => {}, () => finishRead.resolve({ ...saved }));
+    await pollWithChangeMidRead(() => {}, silent);
+    assert.deepEqual(devices.restarted.lastReading, saved);
+  } finally {
+    hidClient.enumerate = enumerate;
+    delete devices.restarted;
+  }
 });
