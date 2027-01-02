@@ -68,17 +68,30 @@ async function ask(d, slot, parse) {
   throw lastError || new Error('no command channel');
 }
 
+// Which of the two questions got the answer, per device id: the receiver itself says nothing of what is
+// on it, so the poller names the card after it (a keyboard on a SPEEDNOVA receiver is an Azoth 96 HE).
+const answeredBy = new Map();
+
 async function readBattery(d) {
   let answered = false;
   for (const [slot, parse] of [[MOUSE, parseMouse], [KEYBOARD, parseKeyboard]]) {
     try {
       const result = await ask(d, slot, parse);
       answered = true;
-      if (result !== ASLEEP) return result;
+      if (result !== ASLEEP) { answeredBy.set(d.id, slot === KEYBOARD ? 'keyboard' : 'mouse'); return result; }
     } catch (_) { /* this slot didn't answer; try the other */ }
   }
   // FF AA from both slots: nothing awake on the receiver, which the card shows as turned off.
   throw new Error(answered ? 'device is off' : 'receiver is not answering');
 }
 
-module.exports = { id: 'rog-omni', matches, readBattery, parseMouse, parseKeyboard, ASLEEP };
+// A keyboard on the SPEEDNOVA receiver is the Azoth 96 HE (HaloBattery #238, an owner's own keyboard here).
+const SPEEDNOVA_KEYBOARD = 'ROG AZOTH 96 HE';
+function onReceiver(d) {
+  if (!d || d.vendorId !== ASUS || (d.productId !== OMNI && d.productId !== SPEEDNOVA)) return null;
+  const kind = answeredBy.get(d.id);
+  if (!kind) return null;
+  return { deviceType: kind, product: kind === 'keyboard' && d.productId === SPEEDNOVA ? SPEEDNOVA_KEYBOARD : null };
+}
+
+module.exports = { id: 'rog-omni', matches, readBattery, onReceiver, parseMouse, parseKeyboard, ASLEEP };

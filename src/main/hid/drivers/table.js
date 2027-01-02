@@ -1056,7 +1056,7 @@ const ASUS_NEW_MICE = [
 const ASUS_NEW_KEYBOARDS = [
   [[0x1df1, 0x1e3d], [0x1def, 0x1e3b], 'ROG Falchion Ace HE'], [[0x1e05, 0x1e41], [0x1e03, 0x1e3f], 'ROG Falchion Ace TKL HE'],
   [[], [0x1c2f], 'ROG Falcata', 'omni'], [[], [0x1ce8, 0x1e0a, 0x1e5b], 'ROG Strix Morph 96', 'omni'],
-  [[0x1da0], [0x1d9e], 'ROG Azoth II'], [[], [0x1da2], 'ROG Azoth Extreme Edition 20', 'omni'], [[], [0x1c10], 'ROG Azoth 96 HE', 'omni'],
+  [[0x1da0], [0x1d9e], 'ROG Azoth II'], [[], [0x1da2], 'ROG Azoth Extreme Edition 20', 'omni'], // the Azoth 96 HE (1c10) has its own entry below, read on hardware
   [[0x1d6a], [0x1d68], 'TX75 Analog'], [[], [0x1d45], 'ProArt Keyboard KD300', 'omni'],
 ];
 function asusMice() {
@@ -1639,6 +1639,16 @@ const DEVICES = [
     // 1aae, Scope II 96 RX 1b78, Scope RX TKL Wireless 1a07.
     name: 'ASUS ROG Claymore II, Azoth, Strix Scope', kind: 'keyboard', vendorId: 0x0b05,
     productIds: [0x196b, 0x1a83, 0x1a85, 0x1c24, 0x1c25, 0x1b3f, 0x1cef, 0x1aae, 0x1b78, 0x1a07],
+    channel: { usagePage: 0xff00, usage: 0x01 },
+    steps: [{ request: pad([0x00, 0x12, 0x01], 65), parse: (f) => asusKeyboard(f, 5) }],
+  },
+  {
+    // ASUS ROG Azoth 96 HE on its charging cable (0b05:1c10), seen on hardware: with the keyboard's switch
+    // on "off" the cable is the only identity Windows sees; its SPEEDNOVA 8K receiver (1ad0, rog-omni.js)
+    // shows nothing then. The same 12 01 on interface 1 (FF00/0001) answers 12 01 .. .. .. 47 .. .. 01 =
+    // 71 % and charging. It pairs with the receiver's card through the receiver's family (cable.js).
+    name: 'ASUS ROG Azoth 96 HE (cable)', family: 'ASUS ROG Harpe II Ace', kind: 'keyboard', wired: true,
+    vendorId: 0x0b05, productIds: [0x1c10],
     channel: { usagePage: 0xff00, usage: 0x01 },
     steps: [{ request: pad([0x00, 0x12, 0x01], 65), parse: (f) => asusKeyboard(f, 5) }],
   },

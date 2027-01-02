@@ -6,6 +6,11 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- Per-device tray icons: a device that goes offline keeps its icon for 30 seconds, greyed out with the level it had, before it is gone like any other offline device. Switching a keyboard from its dongle to its cable no longer makes the icon vanish and return. The card stays one card.
+- A keyboard read on a ROG SPEEDNOVA receiver is named ROG AZOTH 96 HE (not "ROG Speednova 8K Receiver") and gets the keyboard icon.
+- ASUS ROG Azoth 96 HE on its charging cable (0b05:1c10): level and charging, read on hardware (71 %, charging). With the keyboard's switch on "off" only the cable shows up, so Set up found nothing to scan. The cable joins the card of its SPEEDNOVA 8K receiver.
+
 ## [3.0.0] - 2026-12-30
 
 The app is rewritten in Rust. Its source is at the `v3.0.0` tag, in `rust/`.

@@ -23,6 +23,7 @@ Module._load = function (request, ...rest) {
   return load.call(this, request, ...rest);
 };
 const tray = require('../src/main/tray');
+tray.setGraceMs(0); // these tests look at the icons without the grace time
 Module._load = load;
 tray.start();
 

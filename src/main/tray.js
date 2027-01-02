@@ -76,6 +76,27 @@ function imageFor(fill, charging, offline, kind = null) {
   return { img, file };
 }
 
+// The picture of a device that is away for a moment: the one it had, level bar included, greyed out
+// (no colour, half as strong), so the icon doesn't vanish and the level it had stays readable.
+function dimmed(file, img) {
+  const key = `dim|${file}`;
+  if (imageCache.has(key)) return imageCache.get(key);
+  let out = img;
+  try {
+    const { width, height } = img.getSize();
+    const src = img.toBitmap();
+    const buf = Buffer.from(src);
+    for (let i = 0; i < buf.length; i += 4) {
+      const grey = Math.round(0.114 * src[i] + 0.587 * src[i + 1] + 0.299 * src[i + 2]);
+      buf[i] = buf[i + 1] = buf[i + 2] = grey;
+      buf[i + 3] = Math.round(src[i + 3] * 0.5);
+    }
+    out = nativeImage.createFromBitmap(buf, { width, height });
+  } catch (_) { /* no bitmap to work on: the plain picture */ }
+  imageCache.set(key, out);
+  return out;
+}
+
 // Windows keeps the taskbar's own light/dark choice apart from the apps' one: "Choose your default
 // Windows mode" sets SystemUsesLightTheme, which Electron's nativeTheme doesn't follow.
 const PERSONALIZE = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`;
@@ -130,7 +151,30 @@ function ordered() {
     ? (a.order ?? 1e9) - (b.order ?? 1e9)
     : urgencyCompare(asCard(a), asCard(b))) || (idA < idB ? -1 : idA > idB ? 1 : 0));
 }
-const isShown = (info) => !info.offline && info.capacity != null;
+const isOnline = (info) => !info.offline && info.capacity != null;
+
+// A device that just went offline keeps its icon for a while, drawn as "not connected": switching a
+// keyboard from dongle to cable, or replugging a receiver, takes a few seconds, and the icon should not
+// vanish and come back. After the time it is offline like any other device. Only per-device icons.
+let graceMs = 30 * 1000;
+const setGraceMs = (ms) => { graceMs = ms; }; // tests
+const graceUntil = new Map();  // id -> time its icon may stay while offline
+const graceTimers = new Map(); // id -> the timer that draws it away
+function endGrace(id) {
+  graceUntil.delete(id);
+  clearTimeout(graceTimers.get(id));
+  graceTimers.delete(id);
+}
+function startGrace(id) {
+  endGrace(id);
+  if (graceMs <= 0) return;
+  graceUntil.set(id, Date.now() + graceMs);
+  const timer = setTimeout(() => { endGrace(id); render(); }, graceMs);
+  if (timer.unref) timer.unref();
+  graceTimers.set(id, timer);
+}
+const inGrace = (id) => (graceUntil.get(id) || 0) > Date.now();
+const isShown = (info) => isOnline(info);
 
 function render() {
   if (!active) return;
@@ -142,7 +186,10 @@ function render() {
 // Kept while the tray is off too (an update can arrive just after it was turned off); shown only
 // while it is on.
 function updateDevice(id, info) {
+  const before = devices.get(id);
   devices.set(id, { ...info });
+  if (isOnline(info)) endGrace(id);
+  else if (before && isOnline(before) && active && !graceUntil.has(id)) startGrace(id);
   render();
 }
 
@@ -155,6 +202,7 @@ function setDeviceIcon(id, icon) {
 }
 
 function removeDevice(id) {
+  endGrace(id);
   devices.delete(id);
   render();
 }
@@ -284,9 +332,13 @@ function leftToRight(n) {
 // ---- per-device mode ----
 
 function paintDevice(slot, info) {
-  const { img, file } = imageFor(info.capacity, info.charging, false, kindOf(info));
+  const away = !isOnline(info) && info.capacity != null; // in its grace time, with the level it had
+  const plain = imageFor(info.capacity, away ? false : info.charging, !isOnline(info) && !away, kindOf(info));
+  const img = away ? dimmed(plain.file, plain.img) : plain.img;
+  const file = away ? `dim|${plain.file}` : plain.file;
   // The tooltip and menu show the exact level, which changes within one 5% picture.
-  const status = statusText(info);
+  // In its grace time the tooltip says so: it is away, perhaps only while the cable goes in or the dongle moves.
+  const status = away ? `${tr('Disconnected')} · ${tr('last')} ${info.capacity}%` : statusText(info);
   const open = tr('Open Battery Hub');
   const quit = tr('Quit Battery Hub');
   // The words too: a change of language repaints the menu.
@@ -318,7 +370,7 @@ function paintApp(slot) {
 }
 
 function renderPerDevice() {
-  const shown = ordered().filter(([, info]) => isShown(info)).map(([, info]) => info);
+  const shown = ordered().filter(([id, info]) => isOnline(info) || inGrace(id)).map(([, info]) => info);
   const want = Math.max(shown.length, 1);
   ensureSlots(want);
   showFirst(want);
@@ -402,4 +454,4 @@ function hideAll() {
 // Every device, in the cards' order (the flyout lists them all, connected or not).
 const list = () => ordered().map(([, info]) => info);
 
-module.exports = { setHandlers, setMode, setShowType, setSortMode, setOrders, setDeviceIcon, updateDevice, removeDevice, sync, start, hideAll, list, watchTaskbarTheme, parseLightTaskbar, imageFile, guidFor };
+module.exports = { setGraceMs, setHandlers, setMode, setShowType, setSortMode, setOrders, setDeviceIcon, updateDevice, removeDevice, sync, start, hideAll, list, watchTaskbarTheme, parseLightTaskbar, imageFile, guidFor };

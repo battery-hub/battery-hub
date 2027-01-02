@@ -418,22 +418,34 @@ const SYSTEM_SOURCE = { bluetooth: 'Bluetooth', xinput: 'Xbox wireless', misiom:
 // The device type a table entry knows, for devices the table reader reads (issue #499).
 const tableKindOf = (d) => {
   const driver = detectDriver(d);
+  if (driver && driver.id === 'razer') return require('./hid/drivers/razer').kindOf(d.productId);
   return driver && driver.id === 'tabled' ? require('./hid/drivers/table').iconKind(d) : null;
 };
+
+// A ROG receiver says what is on it only when asked (a keyboard or a mouse), so Add device asks the same
+// read-only question the card will: the icon and the name are right from the start. Never fails.
+async function receiverKind(d) {
+  const rogOmni = require('./hid/drivers/rog-omni');
+  if (!rogOmni.matches(d)) return null;
+  try {
+    await Promise.race([rogOmni.readBattery(d), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 3000))]);
+  } catch (_) { /* asleep or silent: the card learns it at its first reading */ }
+  return rogOmni.onReceiver(d);
+}
 
 ipcMain.handle('devices:list-live', async () => {
   const [devices, systemDevices] = await Promise.all([hidClient.enumerate({ fresh: true }), system.scan()]);
   // A receiver split into its devices is offered as those devices, not as itself.
-  const hid = devices.filter((d) => !d.expanded).map((d) => ({
+  const hid = (await Promise.all(devices.filter((d) => !d.expanded).map(async (d) => ({ d, named: await receiverKind(d) })))).map(({ d, named }) => ({
     id: d.id,
     serialNumber: d.serialNumber,
     vendorId: d.vendorId,
     productId: d.productId,
-    product: d.product,
+    product: (named && named.product) || d.product,
     manufacturer: d.manufacturer,
     channelCount: d.channels.length,
     suggestedDriver: detectDriver(d) ? detectDriver(d).id : null,
-    ...((d.deviceType || tableKindOf(d)) ? { deviceType: d.deviceType || tableKindOf(d) } : {}), // a receiver's device, or what its table entry reads
+    ...((d.deviceType || (named && named.deviceType) || tableKindOf(d)) ? { deviceType: d.deviceType || (named && named.deviceType) || tableKindOf(d) } : {}), // a receiver's device, or what its table entry reads
   }));
   const fromWindows = systemDevices.map((d) => ({
     id: d.id,
